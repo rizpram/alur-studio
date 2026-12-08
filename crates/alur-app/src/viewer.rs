@@ -65,6 +65,7 @@ pub struct NativeViewer {
     pub adapter: String,
     pub backend: String,
     pub surface_format: String,
+    pub present_mode: String,
 }
 
 fn pipeline(
@@ -143,9 +144,16 @@ impl NativeViewer {
             .ok_or(anyhow!("surface not supported by adapter"))?;
         config.format = format;
         config.alpha_mode = alpha;
-        config.present_mode = wgpu::PresentMode::Fifo;
+        // Fifo (vsync) by default; ALUR_PRESENT_MODE lets the self-test
+        // compare on machines where vsync behaves oddly (headless runners)
+        config.present_mode = match std::env::var("ALUR_PRESENT_MODE").as_deref() {
+            Ok("immediate") => wgpu::PresentMode::AutoNoVsync,
+            Ok("mailbox") if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
+            _ => wgpu::PresentMode::Fifo,
+        };
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
+        let present_mode = format!("{:?}", config.present_mode);
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewer"),
@@ -250,6 +258,7 @@ impl NativeViewer {
             adapter: format!("{} ({:?})", info.name, info.device_type),
             backend: format!("{:?}", info.backend),
             surface_format: format!("{format:?}"),
+            present_mode,
         })
     }
 

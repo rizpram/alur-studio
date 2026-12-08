@@ -92,6 +92,9 @@ jobs:
           fi
           wait $APP_PID; code=$?
           cat work/viewer/report.json || true
+          # second run without vsync, to separate vsync waits from render cost
+          ALUR_PRESENT_MODE=immediate ALUR_SELFTEST_HOLD_S=1 ALUR_VIEWER_SELFTEST=$PWD/work/viewer/report-novsync.json ALUR_SELFTEST_MEDIA=$PWD/work/fixture/camA.mp4 ./target/release/alur-app > work/viewer/app-novsync.log 2>&1 || true
+          cat work/viewer/report-novsync.json || true
           exit $code
       - name: Viewer self-test (Windows)
         if: runner.os == 'Windows'
@@ -121,7 +124,16 @@ jobs:
           } catch { Write-Host "screenshot failed: $_" }
           $p.WaitForExit()
           Get-Content work/viewer/report.json
-          exit $p.ExitCode
+          $code = $p.ExitCode
+          # second run without vsync, to separate vsync waits from render cost
+          $env:ALUR_VIEWER_SELFTEST = "$PWD\work\viewer\report-novsync.json"
+          $env:ALUR_PRESENT_MODE = "immediate"
+          $env:ALUR_SELFTEST_HOLD_S = "1"
+          $q = Start-Process -FilePath .\target\release\alur-app.exe -PassThru
+          $null = $q.Handle
+          $q.WaitForExit()
+          Get-Content work/viewer/report-novsync.json
+          exit $code
       - if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -757,7 +757,7 @@ fn viewer_info(st: S) -> Value {
     let g = st.viewer.lock().unwrap();
     match g.as_ref() {
         Some(v) => {
-            json!({ "native": true, "adapter": v.adapter, "backend": v.backend, "format": v.surface_format })
+            json!({ "native": true, "adapter": v.adapter, "backend": v.backend, "format": v.surface_format, "present_mode": v.present_mode })
         }
         None => json!({ "native": false, "error": *st.viewer_error.lock().unwrap() }),
     }
