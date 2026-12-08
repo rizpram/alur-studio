@@ -78,8 +78,13 @@ impl AudioOut {
             .spawn(move || {
                 let r = (|| -> Result<(cpal::Stream, u32, u16, String), String> {
                     let host = cpal::default_host();
-                    let dev = host.default_output_device().ok_or("tidak ada perangkat output audio")?;
-                    let name = dev.description().map(|d| d.to_string()).unwrap_or_else(|_| "default".into());
+                    let dev = host
+                        .default_output_device()
+                        .ok_or("tidak ada perangkat output audio")?;
+                    let name = dev
+                        .description()
+                        .map(|d| d.to_string())
+                        .unwrap_or_else(|_| "default".into());
                     let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
                     let (rate, ch) = (cfg.sample_rate(), cfg.channels());
                     let sc: cpal::StreamConfig = cfg.config();
@@ -87,10 +92,30 @@ impl AudioOut {
                     let err = |e: cpal::Error| eprintln!("audio stream: {e}");
                     let s2 = sh.clone();
                     let stream = match cfg.sample_format() {
-                        cpal::SampleFormat::F32 => dev.build_output_stream(sc, move |d: &mut [f32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2), err, None),
-                        cpal::SampleFormat::I16 => dev.build_output_stream(sc, move |d: &mut [i16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2), err, None),
-                        cpal::SampleFormat::I32 => dev.build_output_stream(sc, move |d: &mut [i32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2), err, None),
-                        cpal::SampleFormat::U16 => dev.build_output_stream(sc, move |d: &mut [u16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2), err, None),
+                        cpal::SampleFormat::F32 => dev.build_output_stream(
+                            sc,
+                            move |d: &mut [f32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+                            err,
+                            None,
+                        ),
+                        cpal::SampleFormat::I16 => dev.build_output_stream(
+                            sc,
+                            move |d: &mut [i16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+                            err,
+                            None,
+                        ),
+                        cpal::SampleFormat::I32 => dev.build_output_stream(
+                            sc,
+                            move |d: &mut [i32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+                            err,
+                            None,
+                        ),
+                        cpal::SampleFormat::U16 => dev.build_output_stream(
+                            sc,
+                            move |d: &mut [u16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+                            err,
+                            None,
+                        ),
                         f => return Err(format!("format sampel {f} belum didukung")),
                     }
                     .map_err(|e| e.to_string())?;
@@ -112,8 +137,16 @@ impl AudioOut {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let (rate, channels, device) = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "perangkat audio tidak merespons".to_string())??;
-        Ok(AudioOut { shared, rate, channels, device, mix: Arc::new(Mutex::new(AudioMix::new(rate))) })
+        let (rate, channels, device) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "perangkat audio tidak merespons".to_string())??;
+        Ok(AudioOut {
+            shared,
+            rate,
+            channels,
+            device,
+            mix: Arc::new(Mutex::new(AudioMix::new(rate))),
+        })
     }
 
     pub fn set_source(&self, asset: alur_core::model::Id, path: PathBuf) {
@@ -169,6 +202,10 @@ impl AudioOut {
     /// (timeline sample now being heard, running, underrun callbacks)
     pub fn position(&self) -> (i64, bool, u64) {
         let sh = &self.shared;
-        (sh.start.load(Ordering::SeqCst) + sh.played.load(Ordering::SeqCst) as i64, sh.playing.load(Ordering::SeqCst), sh.underruns.load(Ordering::SeqCst))
+        (
+            sh.start.load(Ordering::SeqCst) + sh.played.load(Ordering::SeqCst) as i64,
+            sh.playing.load(Ordering::SeqCst),
+            sh.underruns.load(Ordering::SeqCst),
+        )
     }
 }

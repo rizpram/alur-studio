@@ -553,7 +553,13 @@ fn ripple_delete(
 
 /// Roll / slip / slide by a number of frames on the selected clip.
 #[tauri::command]
-fn trim_clip(app: tauri::AppHandle, st: S, op: String, clip_id: Id, frames: i64) -> Result<Value, String> {
+fn trim_clip(
+    app: tauri::AppHandle,
+    st: S,
+    op: String,
+    clip_id: Id,
+    frames: i64,
+) -> Result<Value, String> {
     let delta = frames_to_time(frames, seq_fps(&st)?);
     let (label, cmd) = match op.as_str() {
         "roll" => ("Geser titik potong", Command::Roll { clip_id, delta }),
@@ -701,7 +707,9 @@ fn frame_response(st: &AppState, k: i64) -> tauri::http::Response<Vec<u8>> {
 #[tauri::command]
 fn audio_info(st: S) -> Value {
     match st.audio.lock().unwrap().as_ref() {
-        Some(a) => json!({ "ok": true, "device": a.device, "rate": a.rate, "channels": a.channels }),
+        Some(a) => {
+            json!({ "ok": true, "device": a.device, "rate": a.rate, "channels": a.channels })
+        }
         None => json!({ "ok": false, "error": *st.audio_error.lock().unwrap() }),
     }
 }
@@ -715,7 +723,9 @@ fn audio_play(st: S, from_frame: i64) -> Result<Value, String> {
     };
     let g = st.audio.lock().unwrap();
     let a = g.as_ref().ok_or("Audio tidak tersedia")?;
-    let from = frames_to_time(from_frame, plan.frame_rate).mul(Rational::int(a.rate as i64)).floor();
+    let from = frames_to_time(from_frame, plan.frame_rate)
+        .mul(Rational::int(a.rate as i64))
+        .floor();
     a.play(plan, from);
     Ok(json!({ "ok": true }))
 }
@@ -765,14 +775,23 @@ fn viewer_info(st: S) -> Value {
     }
 }
 
-/// Viewer panel rectangle in physical pixels, reported by the UI on layout.
+/// Viewer panel rectangle in physical pixels, reported by the UI on layout,
+/// with the page height. On macOS the surface starts at the top of the
+/// window frame while the page starts below the title bar (CI screenshot:
+/// picture shifted up by the title bar), so the panel is moved down by the
+/// difference. Elsewhere the difference is 0.
 #[tauri::command]
-fn viewer_rect(st: S, x: f64, y: f64, w: f64, h: f64) {
+fn viewer_rect(st: S, x: f64, y: f64, w: f64, h: f64, page_h: Option<f64>) {
+    *st.last_rect_call.lock().unwrap() =
+        Some(json!({ "x": x, "y": y, "w": w, "h": h, "page_h": page_h }));
     let mut g = st.viewer.lock().unwrap();
     if let Some(v) = g.as_mut() {
+        let dy = page_h
+            .map(|ph| (v.surface_size().1 as f64 - ph).max(0.0))
+            .unwrap_or(0.0);
         v.set_rect([
             x.max(0.0).round() as u32,
-            y.max(0.0).round() as u32,
+            (y + dy).max(0.0).round() as u32,
             w.max(0.0).round() as u32,
             h.max(0.0).round() as u32,
         ]);
@@ -830,7 +849,11 @@ fn viewer_show(st: S, k: i64) -> Result<Value, String> {
 fn disable_app_nap() {
     use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
     let info = NSProcessInfo::processInfo();
-    let act = info.beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | NSActivityOptions::LatencyCritical, &NSString::from_str("Video playback and editing"));
+    let act = info.beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | NSActivityOptions::LatencyCritical,
+        &NSString::from_str("Video playback and editing"),
+    );
     // held for the life of the process
     std::mem::forget(act);
 }
@@ -1038,7 +1061,8 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             let slot = t0 + Duration::from_millis(40 * k as u64);
             if let Some(d) = slot.checked_duration_since(Instant::now()) {
                 std::thread::sleep(d);
-                oversleep = oversleep.max(Instant::now().saturating_duration_since(slot).as_secs_f64() * 1e3);
+                oversleep = oversleep
+                    .max(Instant::now().saturating_duration_since(slot).as_secs_f64() * 1e3);
             }
             let a = Instant::now();
             let r = show_native(&st, k)?;

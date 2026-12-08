@@ -148,7 +148,9 @@ impl NativeViewer {
         // compare on machines where vsync behaves oddly (headless runners)
         config.present_mode = match std::env::var("ALUR_PRESENT_MODE").as_deref() {
             Ok("immediate") => wgpu::PresentMode::AutoNoVsync,
-            Ok("mailbox") if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
+            Ok("mailbox") if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) => {
+                wgpu::PresentMode::Mailbox
+            }
             _ => wgpu::PresentMode::Fifo,
         };
         config.desired_maximum_frame_latency = 2;
