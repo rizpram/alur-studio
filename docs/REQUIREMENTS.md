@@ -46,4 +46,4 @@ Nothing is Implemented or Verified yet: there is no app UI and no Mac/Windows ru
 | INT-01 | Timeline interchange | Planned | (an MLT XML writer exists in the spike for comparison only) | – | evaluate FCPXML/OTIO/EDL against a target NLE |
 | AST-01 | Asset source/licence tracking | Planned | – | – | all |
 | REL-01 | Save/recovery/version history | Prototype · Tested (unit) | atomic save (tmp+fsync+rename), `.bak`, write-ahead journal, torn-line recovery, newer-format refusal, backup before migration, deterministic ids for replay | `save_journal_crash_recover` | autosave timer, snapshots UI, real crash/kill test |
-| DST-01 | Git setup & installers | Designed | CI workflow + setup scripts written, **never run on Mac/Windows** | – | everything on real machines |
+| DST-01 | Git setup & installers | Designed | CI builds + tests on macos-15 (ARM) and windows-latest (x64) pass; setup scripts not yet run on a real machine | CI run 48091648489 | everything on real machines |
