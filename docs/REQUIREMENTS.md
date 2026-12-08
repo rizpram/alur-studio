@@ -9,17 +9,18 @@ Status scale, lowest to highest:
 * **Tested (host)** – automated test or measured run passed on the named host.
 * **Verified (platform)** – accepted on Mac ARM and/or Windows x64 reference devices.
 
-Nothing is Implemented or Verified yet: the G2 Edit workspace is a draft without visual direction, run only on Linux (built, not run, on macOS/Windows CI).
+Nothing is Implemented or Verified yet: the G2 Edit workspace is a draft without visual direction. Its UI is clicked through only on Linux; on macOS/Windows CI runners the app is built and a self-test runs the native viewer without a person looking at it.
 "Linux-cloud" = 4-vCPU Ubuntu 24.04 VM without GPU, synthetic fixture only.
 
 | ID | Requirement | Status | What exists | Evidence | Missing for acceptance |
 |---|---|---|---|---|---|
 | MED-01 | Import, bin, metadata, favorites, search | Prototype (draft UI: import, bin, metadata, offline, rejection reason) · Tested (Linux click-through) | `alur-media::probe`: streams, codec, fps, VFR flag, rotation, colour tags, channels, sample rate, fingerprint | spike `import` section | Bin, favourites, search, unsupported-file reasons in UI, persistence of organisation |
 | MED-02 | Proxy, relink, archive | Prototype · Tested (Linux-cloud) | 5 proxy codecs, frame count preserved (2900/2900), atomic `.partial` rename; playback uses proxy, export uses original | spike `proxies_camA_720p` | Proxy/original toggle in UI, relink by fingerprint, archive |
-| NLE-01 | Multitrack, blade, trim, ripple/roll/slip/slide | Prototype (core + draft UI: blade, lock) · Tested (unit, Linux click-through) | blade, trim in/out normal + ripple, track lock, undo to identical content | `tests/timeline.rs` | roll, slip, slide; UI |
-| NLE-02 | Insert, overwrite, replace, ripple delete | Prototype (core + draft UI: insert, ripple delete In/Out, delete clip) · Tested (unit, Linux click-through) | insert (sync-ripples all unlocked tracks), overwrite, ripple delete, linked A/V | `tests/timeline.rs` | replace edit; UI |
+| NLE-01 | Multitrack, blade, trim, ripple/roll/slip/slide | Prototype (core + draft UI: blade, lock, roll/slip/slide by keyboard) · Tested (unit, Linux click-through) | blade, trim in/out normal + ripple, track lock, roll (cut moves, linked tracks follow), slip (source only, media bounds), slide (neighbours absorb), AI story-lock checks, undo to identical content | `tests/timeline.rs` (16 tests); click-through steps "Alt+. slips", ". slides", "] rolls", "Three undos restore" | mouse trim handles, ripple trim in UI, Mac/Windows runs |
+| NLE-02 | Insert, overwrite, replace, ripple delete | Prototype (core + draft UI: insert, ripple delete In/Out, delete clip; replace in core only) · Tested (unit, Linux click-through) | insert (sync-ripples all unlocked tracks), overwrite, ripple delete, linked A/V | `tests/timeline.rs` | replace edit; UI |
 | NLE-03 | Nest/compound, copy attributes | Planned | – | – | all |
-| NAV-01 | Scrub, J/K/L, in/out, loop, marker, shortcuts | Prototype (draft UI: J/K/L, frame step, In/Out, click-to-seek) · Tested (Linux click-through) | frame-accurate seek (100 % exact over 120 random seeks per codec); markers (content/absolute) in core | spike seek rows | J/K/L, loop, shortcuts, layout – needs UI |
+| NAV-01 | Scrub, J/K/L, in/out, loop, marker, shortcuts | Prototype (draft UI: J/K/L, frame step, In/Out, click-to-seek, keyboard clip selection) · Tested (Linux click-through) | frame-accurate seek (100 % exact over 120 random seeks per codec); markers (content/absolute) in core | spike seek rows | J/K/L, loop, shortcuts, layout – needs UI |
+| PLAY-01 | Real-time preview at proxy resolution | Prototype · Tested (CI runners + Linux VM, see ADR-0002) | native viewer: frames go from the decoder into a wgpu surface under a transparent webview (macOS, Windows); Linux keeps the canvas path | self-test `gpu_readback`: frame code intact after the GPU pass, 25/25 on Linux (Vulkan, llvmpipe), macOS 15 ARM (Metal, paravirtual GPU), Windows (DX12, software WARP) | playback numbers on the M2 and Legion; screenshot proof of layering on both OSes; audio-led playback on the native path |
 | VIS-01 | Transform, crop, opacity, blend, mask, chroma key | Planned | – | – | all |
 | VIS-02 | Speed ramp, reverse, freeze | Planned | – | – | all |
 | MOT-01 | Title, lower third, transition, easing | Planned | – | – | all |
@@ -32,7 +33,7 @@ Nothing is Implemented or Verified yet: the G2 Edit workspace is a draft without
 | CUT-01 | Silence detection & linked removal | Designed | ripple delete across all tracks + subtitle/marker/lock mapping | unit tests | VAD, soft-speech/applause protection, preview, automation mapping |
 | COL-01 | Primary, curves, wheels, LUT, scopes | Planned | colour tags read at ingest | – | all |
 | COL-02 | AI camera match | Planned | – | – | all |
-| AUD-01 | Channel mapping, gain/pan, fades, J/L cuts | Prototype (gain only) · Tested (Linux-cloud) | clip + track gain, two audio tracks mixed in export | spike export | pan, fades, channel mapping, click-free joins |
+| AUD-01 | Channel mapping, gain/pan, fades, J/L cuts | Prototype (gain; mono preview playback) · Tested (unit, Linux device run) | clip + track gain, two audio tracks mixed in export; preview mixer (`alur-media::audio`) streams each source mono at the device rate with seeks; forward playback follows the samples the device has played | `tests/audio_mix.rs` (WAV + AAC marker placement within 1 ms, sequential and after seeks); self-test `audio_run` on Linux through a PulseAudio null sink: 4.0 s device = 4.0 s wall, 0 underruns | stereo/channel mapping, pan, fades, click-free joins, audio heard on Mac/Windows, A/V offset measured on a real device |
 | AUD-02 | Mixer, bus, EQ/dynamics, automation | Planned | – | – | all |
 | AUD-03 | Cleanup, de-reverb, mic repair, phase review | Planned | – | – | all |
 | AUD-04 | Leveling, ducking, mastering, stems | Planned | – | – | all |

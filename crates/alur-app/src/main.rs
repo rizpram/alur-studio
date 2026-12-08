@@ -821,7 +821,23 @@ fn viewer_show(st: S, k: i64) -> Result<Value, String> {
     )
 }
 
+/// macOS App Nap throttles timers of apps that are not in front; the CI
+/// self-test saw the playback thread wake up to 85 ms late. An editor must
+/// keep time while it plays even behind another window.
+#[cfg(target_os = "macos")]
+fn disable_app_nap() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    let info = NSProcessInfo::processInfo();
+    let act = info.beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | NSActivityOptions::LatencyCritical, &NSString::from_str("Video playback and editing"));
+    // held for the life of the process
+    std::mem::forget(act);
+}
+
 fn init_viewer(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    if std::env::var("ALUR_APP_NAP").as_deref() != Ok("allow") {
+        disable_app_nap();
+    }
     let st: S = app.state();
     if std::env::var("ALUR_VIEWER").as_deref() == Ok("canvas") {
         *st.viewer_error.lock().unwrap() = Some("dimatikan lewat ALUR_VIEWER=canvas".into());

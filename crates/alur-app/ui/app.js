@@ -233,7 +233,7 @@ let nativeViewer = false;
 function reportViewerRect() {
   const r = document.querySelector('.screen').getBoundingClientRect();
   const d = window.devicePixelRatio || 1;
-  invoke('viewer_rect', { x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d });
+  invoke('viewer_rect', { x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d, pageH: window.innerHeight * d });
 }
 invoke('viewer_info').then((v) => {
   nativeViewer = !!v.native;

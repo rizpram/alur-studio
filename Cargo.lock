@@ -68,6 +68,7 @@ dependencies = [
  "alur-media",
  "anyhow",
  "cpal",
+ "objc2-foundation",
  "pollster",
  "serde",
  "serde_json",
