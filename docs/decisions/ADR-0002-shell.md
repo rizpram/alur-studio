@@ -66,6 +66,12 @@ window frame (681 px) while the page starts below it (653 px). The panel is
 now moved down by the difference; the second macOS shot (`61c71f6`) shows
 the picture filling the panel exactly. Windows needed no offset.
 
+One Windows run read back 24/25: the check uploaded a frame, released the
+viewer, and the page's own refresh (after autosave) uploaded frame 0 before
+the read-back. Upload and read-back now happen under one lock (`self-test
+race fix`); the GPU path itself was not at fault (decoded 210, read back 0,
+which is the page's frame).
+
 What this does and does not show:
 
 * Layering, transparency and pixel exactness of the GPU path: shown on both OSes.

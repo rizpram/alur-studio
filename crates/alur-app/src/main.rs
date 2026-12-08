@@ -1018,15 +1018,29 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
         let (mut checked, mut exact) = (0, 0);
         let mut mismatches = vec![];
         for k in (0..total.min(250)).step_by(10) {
-            let shown = show_native(&st, k)?;
-            let (rgba, w, h) = st
-                .viewer
+            // decode, upload and read back under one viewer lock, so a frame
+            // the page asks for in between (autosave refresh) cannot replace
+            // the texture; a Windows run read back frame 0 that way
+            let plan = {
+                let g = st.session.lock().unwrap();
+                let s = g.as_ref().unwrap();
+                render::plan(s.editor.sequence(s.seq).unwrap())
+            };
+            let f = st
+                .preview
                 .lock()
                 .unwrap()
-                .as_ref()
+                .as_mut()
                 .unwrap()
-                .readback()
+                .frame(&plan, k)
                 .map_err(err)?;
+            let shown_source = f.source_frame;
+            let (rgba, w, h) = {
+                let mut g = st.viewer.lock().unwrap();
+                let v = g.as_mut().unwrap();
+                v.upload(&f.rgba, f.width, f.height);
+                v.readback().map_err(err)?
+            };
             let gray: Vec<u8> = rgba
                 .chunks(4)
                 .map(|p| ((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3) as u8)
@@ -1040,11 +1054,10 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             };
             let code = alur_media::verify::read_code(&vf).map(|(f, _)| f as i64);
             checked += 1;
-            if code.is_some() && code == shown.source_frame {
+            if code.is_some() && code == shown_source {
                 exact += 1;
             } else {
-                mismatches
-                    .push(json!({ "k": k, "decoded": shown.source_frame, "read_back": code }));
+                mismatches.push(json!({ "k": k, "decoded": shown_source, "read_back": code }));
             }
         }
         report["gpu_readback"] =
