@@ -1,0 +1,9 @@
+/target
+/work
+*.mp4
+*.mov
+*.wav
+*.mxf
+.env
+*.key
+/cache

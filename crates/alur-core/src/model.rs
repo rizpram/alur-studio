@@ -1,0 +1,268 @@
+//! Project data model. Identity is always a stable UUID, never a file name.
+
+use crate::time::{FrameRate, Rational, Time, TimeRange};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+pub type Id = Uuid;
+
+pub fn new_id() -> Id {
+    Uuid::new_v4()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamKind {
+    Video,
+    Audio,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MediaStream {
+    pub index: u32,
+    pub kind: StreamKind,
+    pub codec: String,
+    /// Video: nominal frame rate. None for audio.
+    pub frame_rate: Option<FrameRate>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u32>,
+    pub duration: Time,
+    /// Set when the stream looks variable frame rate (avg != nominal).
+    pub vfr_suspected: bool,
+    #[serde(default)]
+    pub rotation_deg: i32,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProxyVariant {
+    pub path: String,
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    /// Fingerprint of the original this proxy was made from.
+    pub source_fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: Id,
+    pub name: String,
+    /// Path as stored: relative to a relink root when possible, '/' separators.
+    pub path: String,
+    pub fingerprint: String,
+    pub size_bytes: u64,
+    pub container: String,
+    pub streams: Vec<MediaStream>,
+    pub proxies: Vec<ProxyVariant>,
+    #[serde(default)]
+    pub offline: bool,
+}
+
+impl Asset {
+    pub fn stream(&self, kind: StreamKind) -> Option<&MediaStream> {
+        self.streams.iter().find(|s| s.kind == kind)
+    }
+    pub fn duration(&self, kind: StreamKind) -> Option<Time> {
+        self.stream(kind).map(|s| s.duration)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: Id,
+    pub asset_id: Id,
+    pub kind: StreamKind,
+    /// Position on the sequence.
+    pub start: Time,
+    /// Position inside the source media.
+    pub source_in: Time,
+    pub duration: Time,
+    /// Clips sharing a link id move/trim/delete together (linked A/V).
+    pub link: Option<Id>,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Clip {
+    pub fn range(&self) -> TimeRange {
+        TimeRange::new(self.start, self.duration)
+    }
+    pub fn end(&self) -> Time {
+        self.start + self.duration
+    }
+    pub fn source_range(&self) -> TimeRange {
+        TimeRange::new(self.source_in, self.duration)
+    }
+    /// Map a sequence time inside this clip to source time.
+    pub fn to_source(&self, t: Time) -> Time {
+        self.source_in + (t - self.start)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: Id,
+    pub name: String,
+    pub kind: StreamKind,
+    pub locked: bool,
+    pub muted: bool,
+    pub solo: bool,
+    #[serde(default)]
+    pub gain_db: f32,
+    /// Sorted by start, non-overlapping.
+    pub clips: Vec<Clip>,
+}
+
+impl Track {
+    pub fn new(name: &str, kind: StreamKind) -> Self {
+        Track { id: new_id(), name: name.into(), kind, locked: false, muted: false, solo: false, gain_db: 0.0, clips: vec![] }
+    }
+    pub fn clip_at(&self, t: Time) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.range().contains(t))
+    }
+    pub fn end(&self) -> Time {
+        self.clips.last().map(|c| c.end()).unwrap_or(Rational::ZERO)
+    }
+}
+
+/// A range protected from AI cutting.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoryLock {
+    pub id: Id,
+    pub label: String,
+    pub range: TimeRange,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Subtitle {
+    pub id: Id,
+    pub range: TimeRange,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerAnchor {
+    /// Moves with the content under it during ripple edits.
+    Content,
+    /// Stays at its absolute sequence time.
+    Absolute,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: Id,
+    pub time: Time,
+    pub label: String,
+    pub anchor: MarkerAnchor,
+}
+
+/// Cameras/recorders synchronised to a master clock.
+/// For member asset `a`: asset_time = master_time + offset[a].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncGroup {
+    pub id: Id,
+    pub name: String,
+    pub master_audio: Id,
+    pub offsets: BTreeMap<Id, Time>,
+    /// Confidence 0..1 per asset reported by the sync analysis.
+    #[serde(default)]
+    pub confidence: BTreeMap<Id, f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sequence {
+    pub id: Id,
+    pub name: String,
+    pub frame_rate: FrameRate,
+    pub width: u32,
+    pub height: u32,
+    pub sample_rate: u32,
+    pub revision: u64,
+    pub tracks: Vec<Track>,
+    pub locks: Vec<StoryLock>,
+    pub subtitles: Vec<Subtitle>,
+    pub markers: Vec<Marker>,
+}
+
+impl Sequence {
+    pub fn new(name: &str, frame_rate: FrameRate, width: u32, height: u32, sample_rate: u32) -> Self {
+        Sequence {
+            id: new_id(),
+            name: name.into(),
+            frame_rate,
+            width,
+            height,
+            sample_rate,
+            revision: 0,
+            tracks: vec![],
+            locks: vec![],
+            subtitles: vec![],
+            markers: vec![],
+        }
+    }
+    pub fn track(&self, id: Id) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+    pub fn track_mut(&mut self, id: Id) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|t| t.id == id)
+    }
+    pub fn find_clip(&self, id: Id) -> Option<(usize, usize)> {
+        for (ti, t) in self.tracks.iter().enumerate() {
+            if let Some(ci) = t.clips.iter().position(|c| c.id == id) {
+                return Some((ti, ci));
+            }
+        }
+        None
+    }
+    pub fn clip(&self, id: Id) -> Option<&Clip> {
+        self.find_clip(id).map(|(t, c)| &self.tracks[t].clips[c])
+    }
+    pub fn duration(&self) -> Time {
+        self.tracks.iter().map(|t| t.end()).max().unwrap_or(Rational::ZERO)
+    }
+    /// Topmost enabled video clip at `t` (later tracks are on top).
+    pub fn video_at(&self, t: Time) -> Option<&Clip> {
+        self.tracks
+            .iter()
+            .rev()
+            .filter(|tr| tr.kind == StreamKind::Video && !tr.muted)
+            .find_map(|tr| tr.clip_at(t).filter(|c| c.enabled))
+    }
+}
+
+pub const PROJECT_FORMAT_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format_version: u32,
+    pub id: Id,
+    pub name: String,
+    pub assets: BTreeMap<Id, Asset>,
+    pub sequences: BTreeMap<Id, Sequence>,
+    pub sync_groups: BTreeMap<Id, SyncGroup>,
+}
+
+impl Project {
+    pub fn new(name: &str) -> Self {
+        Project {
+            format_version: PROJECT_FORMAT_VERSION,
+            id: new_id(),
+            name: name.into(),
+            assets: BTreeMap::new(),
+            sequences: BTreeMap::new(),
+            sync_groups: BTreeMap::new(),
+        }
+    }
+}

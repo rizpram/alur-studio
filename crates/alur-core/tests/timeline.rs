@@ -1,0 +1,324 @@
+use alur_core::edit::*;
+use alur_core::history::*;
+use alur_core::model::*;
+use alur_core::persist;
+use alur_core::proposal::*;
+use alur_core::render;
+use alur_core::time::*;
+use std::collections::BTreeMap;
+
+fn r(n: i64, d: i64) -> Rational {
+    Rational::new(n, d)
+}
+fn s(n: i64) -> Rational {
+    Rational::int(n)
+}
+fn f(n: i64) -> Rational {
+    frames_to_time(n, s(25))
+}
+
+fn asset(name: &str, secs: i64) -> Asset {
+    Asset {
+        id: new_id(),
+        name: name.into(),
+        path: format!("media/{name}.mp4"),
+        fingerprint: "x".into(),
+        size_bytes: 1,
+        container: "mp4".into(),
+        streams: vec![
+            MediaStream { index: 0, kind: StreamKind::Video, codec: "h264".into(), frame_rate: Some(s(25)), width: Some(1920), height: Some(1080), sample_rate: None, channels: None, duration: s(secs), vfr_suspected: false, rotation_deg: 0, color: None },
+            MediaStream { index: 1, kind: StreamKind::Audio, codec: "aac".into(), frame_rate: None, width: None, height: None, sample_rate: Some(48000), channels: Some(2), duration: s(secs), vfr_suspected: false, rotation_deg: 0, color: None },
+        ],
+        proxies: vec![],
+        offline: false,
+    }
+}
+
+struct Fx {
+    ed: Editor,
+    seq: Id,
+    v1: Id,
+    a1: Id,
+    a2: Id,
+    cam_a: Id,
+    cam_b: Id,
+    rec: Id,
+    group: Id,
+}
+
+fn tx(seq: Id, origin: Origin, commands: Vec<Command>) -> Transaction {
+    Transaction { sequence_id: seq, label: "t".into(), origin, commands }
+}
+
+fn fixture() -> Fx {
+    let mut p = Project::new("HER IMPACT test");
+    let (ca, cb, rec) = (asset("camA", 120), asset("camB", 120), asset("rec", 130));
+    let (cam_a, cam_b, rec_id) = (ca.id, cb.id, rec.id);
+    for a in [ca, cb, rec] {
+        p.assets.insert(a.id, a);
+    }
+    let group = new_id();
+    let mut offsets = BTreeMap::new();
+    offsets.insert(cam_a, r(3, 2)); // camA started 1.5 s before master
+    offsets.insert(cam_b, r(-1, 4));
+    offsets.insert(rec_id, s(0));
+    p.sync_groups.insert(group, SyncGroup { id: group, name: "interview".into(), master_audio: rec_id, offsets, confidence: BTreeMap::new() });
+    let seq = Sequence::new("main", s(25), 1920, 1080, 48000);
+    let seq_id = seq.id;
+    p.sequences.insert(seq.id, seq);
+    let mut ed = Editor::new(p);
+    let (v1, a1, a2) = (new_id(), new_id(), new_id());
+    ed.commit(tx(seq_id, Origin::User, vec![
+        Command::AddTrack { track_id: v1, name: "V1".into(), kind: StreamKind::Video },
+        Command::AddTrack { track_id: a1, name: "A1 master".into(), kind: StreamKind::Audio },
+        Command::AddTrack { track_id: a2, name: "A2".into(), kind: StreamKind::Audio },
+    ])).unwrap();
+    Fx { ed, seq: seq_id, v1, a1, a2, cam_a, cam_b, rec: rec_id, group }
+}
+
+/// camA picture linked with master recorder audio, 0..20 s of master time
+fn place_main(fx: &mut Fx) -> (Id, Id) {
+    let (vc, ac) = (new_id(), new_id());
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::PlaceClips {
+        clips: vec![
+            ClipSpec { clip_id: vc, track_id: fx.v1, asset_id: fx.cam_a, kind: StreamKind::Video, source_in: r(3, 2) },
+            ClipSpec { clip_id: ac, track_id: fx.a1, asset_id: fx.rec, kind: StreamKind::Audio, source_in: s(0) },
+        ],
+        at: s(0), duration: s(20), mode: PlaceMode::Overwrite,
+    }])).unwrap();
+    (vc, ac)
+}
+
+fn seq(fx: &Fx) -> &Sequence {
+    fx.ed.sequence(fx.seq).unwrap()
+}
+
+#[test]
+fn insert_ripples_and_undo_restores_identical_state() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let before = seq(&fx).clone();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::PlaceClips {
+        clips: vec![ClipSpec { clip_id: new_id(), track_id: fx.v1, asset_id: fx.cam_b, kind: StreamKind::Video, source_in: s(10) }],
+        at: s(5), duration: s(2), mode: PlaceMode::Insert,
+    }])).unwrap();
+    let sq = seq(&fx);
+    assert_eq!(sq.duration(), s(22));
+    // audio track was rippled too, so A/V stays in sync after the insert
+    let a = &sq.track(fx.a1).unwrap().clips;
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[1].start, s(7));
+    assert_eq!(a[1].source_in, s(5));
+    let v = &sq.track(fx.v1).unwrap().clips;
+    assert_eq!(v[2].start, s(7));
+    assert_eq!(v[2].source_in, r(3, 2) + s(5));
+    assert_eq!(v[2].link, a[1].link, "right halves stay linked");
+    fx.ed.undo().unwrap();
+    assert!(same_content(seq(&fx), &before));
+    fx.ed.redo().unwrap();
+    assert_eq!(seq(&fx).duration(), s(22));
+}
+
+#[test]
+fn overwrite_replaces_only_its_track() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::PlaceClips {
+        clips: vec![ClipSpec { clip_id: new_id(), track_id: fx.v1, asset_id: fx.cam_b, kind: StreamKind::Video, source_in: s(10) }],
+        at: s(5), duration: s(2), mode: PlaceMode::Overwrite,
+    }])).unwrap();
+    let sq = seq(&fx);
+    assert_eq!(sq.duration(), s(20));
+    assert_eq!(sq.track(fx.v1).unwrap().clips.len(), 3);
+    assert_eq!(sq.track(fx.a1).unwrap().clips.len(), 1);
+}
+
+#[test]
+fn ripple_delete_keeps_sync_and_moves_subtitles() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![
+        Command::AddSubtitle { subtitle_id: new_id(), range: TimeRange::new(s(1), s(2)), text: "halo".into() },
+        Command::AddSubtitle { subtitle_id: new_id(), range: TimeRange::new(s(4), s(2)), text: "dipotong".into() },
+        Command::AddSubtitle { subtitle_id: new_id(), range: TimeRange::new(s(12), s(2)), text: "geser".into() },
+        Command::AddMarker { marker_id: new_id(), time: s(15), label: "konten".into(), anchor: MarkerAnchor::Content },
+        Command::AddMarker { marker_id: new_id(), time: s(15), label: "absolut".into(), anchor: MarkerAnchor::Absolute },
+    ])).unwrap();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::RippleDelete { range: TimeRange::new(s(5), s(4)) }])).unwrap();
+    let sq = seq(&fx);
+    assert_eq!(sq.duration(), s(16));
+    for t in [fx.v1, fx.a1] {
+        let c = &sq.track(t).unwrap().clips;
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[1].start, s(5));
+    }
+    // video and audio source points still describe the same master time
+    let v = &sq.track(fx.v1).unwrap().clips[1];
+    let a = &sq.track(fx.a1).unwrap().clips[1];
+    assert_eq!(v.source_in - r(3, 2), a.source_in);
+    assert_eq!(sq.subtitles.len(), 3);
+    assert_eq!(sq.subtitles[1].range, TimeRange::new(s(4), s(1)), "partly removed subtitle shrinks");
+    assert_eq!(sq.subtitles[2].range.start, s(8));
+    let m: Vec<_> = sq.markers.iter().map(|m| (m.label.as_str(), m.time)).collect();
+    assert!(m.contains(&("konten", s(11))) && m.contains(&("absolut", s(15))));
+}
+
+#[test]
+fn locked_track_is_respected() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SetTrackState { track_id: fx.a1, locked: Some(true), muted: None, solo: None }])).unwrap();
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::RippleDelete { range: TimeRange::new(s(5), s(4)) }])).unwrap_err();
+    assert!(matches!(e, TxError::Command { source: EditError::RippleWouldDesyncLockedTrack(_), .. }));
+    let vc = seq(&fx).track(fx.v1).unwrap().clips[0].id;
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Trim { clip_id: vc, edge: Edge::Out, delta: s(-1), ripple: false }])).unwrap_err();
+    assert!(matches!(e, TxError::Command { source: EditError::TrackLocked(_), .. }), "linked clip on locked track blocks trim");
+}
+
+#[test]
+fn transaction_is_atomic() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let before = seq(&fx).clone();
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![
+        Command::RippleDelete { range: TimeRange::new(s(1), s(1)) },
+        Command::Blade { at: r(1, 50), track_ids: None }, // half frame: invalid
+    ]));
+    assert!(e.is_err());
+    assert_eq!(seq(&fx), &before, "failed transaction leaves no trace");
+}
+
+#[test]
+fn trim_validates_source_bounds_and_ripples() {
+    let mut fx = fixture();
+    let (vc, ac) = place_main(&mut fx);
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Trim { clip_id: vc, edge: Edge::In, delta: s(-2), ripple: false }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::SourceOutOfRange { .. }, .. })), "{e:?}");
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Trim { clip_id: vc, edge: Edge::In, delta: f(25), ripple: true }])).unwrap();
+    let sq = seq(&fx);
+    let (v, a) = (sq.clip(vc).unwrap(), sq.clip(ac).unwrap());
+    assert_eq!((v.start, v.duration, v.source_in), (s(0), s(19), r(5, 2)));
+    assert_eq!((a.start, a.duration, a.source_in), (s(0), s(19), s(1)));
+}
+
+#[test]
+fn select_angle_maps_source_and_keeps_master_audio() {
+    let mut fx = fixture();
+    let (_, ac) = place_main(&mut fx);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SelectAngle {
+        track_id: fx.v1, range: TimeRange::new(s(4), s(6)), sync_group: fx.group, angle_asset: fx.cam_b,
+    }])).unwrap();
+    let sq = seq(&fx);
+    let v = &sq.track(fx.v1).unwrap().clips;
+    assert_eq!(v.len(), 3);
+    assert_eq!(v[1].asset_id, fx.cam_b);
+    // master time 4 s -> camB time 4 - 0.25
+    assert_eq!(v[1].source_in, s(4) - r(1, 4));
+    assert_eq!(sq.clip(ac).unwrap().duration, s(20), "master audio untouched");
+    let plan = render::plan(sq);
+    assert_eq!(plan.video.len(), 3);
+    assert_eq!((plan.video[1].start_frame, plan.video[1].frames), (100, 150));
+}
+
+fn proposal(fx: &Fx, ops: Vec<Command>) -> AiProposal {
+    AiProposal {
+        id: new_id(),
+        project_id: fx.ed.project.id,
+        sequence_id: fx.seq,
+        base_revision: seq(fx).revision,
+        source_refs: vec![SourceRef { asset_id: fx.rec, kind: StreamKind::Audio, range: TimeRange::new(s(0), s(5)), note: Some("kutipan".into()) }],
+        operations: ops.into_iter().map(|c| ProposedOp { op_id: new_id(), enabled: true, command: c, rationale: None }).collect(),
+        warnings: vec![],
+    }
+}
+
+#[test]
+fn ai_proposals_respect_lock_revision_and_allowlist() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let lock = new_id();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::AddStoryLock { lock_id: lock, label: "pesan wajib".into(), range: TimeRange::new(s(8), s(4)) }])).unwrap();
+
+    // touches the locked range -> invalid
+    let p = proposal(&fx, vec![Command::RippleDelete { range: TimeRange::new(s(10), s(1)) }]);
+    let rep = validate(&fx.ed, &p);
+    assert_eq!(rep.state, ProposalState::Invalid);
+    assert!(rep.errors[0].contains("pesan wajib"));
+    // a user can still do it manually
+    assert!(fx.ed.check(&tx(fx.seq, Origin::User, vec![Command::RippleDelete { range: TimeRange::new(s(10), s(1)) }])).is_ok());
+
+    // AI may not remove locks
+    let p = proposal(&fx, vec![Command::RemoveStoryLock { lock_id: lock }]);
+    assert_eq!(validate(&fx.ed, &p).state, ProposalState::Invalid);
+
+    // source reference outside the media -> invalid
+    let mut p = proposal(&fx, vec![]);
+    p.source_refs[0].range = TimeRange::new(s(129), s(5));
+    assert_eq!(validate(&fx.ed, &p).state, ProposalState::Invalid);
+
+    // valid cut before the lock; lock shifts with content
+    let p = proposal(&fx, vec![
+        Command::RippleDelete { range: TimeRange::new(s(2), s(1)) },
+        Command::RippleDelete { range: TimeRange::new(s(14), s(2)) },
+    ]);
+    let stale = p.clone();
+    assert_eq!(validate(&fx.ed, &p).state, ProposalState::Ready);
+    let before = seq(&fx).clone();
+    apply_proposal(&mut fx.ed, &p).unwrap();
+    assert_eq!(seq(&fx).locks[0].range, TimeRange::new(s(7), s(4)));
+    assert_eq!(seq(&fx).duration(), s(17));
+    // stale now
+    assert!(matches!(apply_proposal(&mut fx.ed, &stale), Err(ApplyError::NotReady(ProposalState::Stale, _))));
+    // whole proposal is one undo step
+    fx.ed.undo().unwrap();
+    assert!(same_content(seq(&fx), &before));
+    // undo bumps revision, so the old proposal is still stale
+    assert_eq!(validate(&fx.ed, &stale).state, ProposalState::Stale);
+}
+
+#[test]
+fn save_journal_crash_recover() {
+    let dir = std::env::temp_dir().join(format!("alur-test-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("proj.alur");
+    let mut fx = fixture();
+    place_main(&mut fx);
+    persist::save(&path, &mut fx.ed).unwrap();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::RippleDelete { range: TimeRange::new(s(1), s(1)) }])).unwrap();
+    persist::append_journal(&path, &mut fx.ed).unwrap();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::RippleDelete { range: TimeRange::new(s(1), s(1)) }])).unwrap();
+    persist::append_journal(&path, &mut fx.ed).unwrap();
+    let expected = seq(&fx).clone();
+    // simulate a crash in the middle of writing a third entry
+    use std::io::Write;
+    let mut j = std::fs::OpenOptions::new().append(true).open(persist::journal_path(&path)).unwrap();
+    j.write_all(b"{\"sequence_id\":\"trunc").unwrap();
+    drop(j);
+    let (ed2, rep) = persist::open_with_recovery(&path).unwrap();
+    assert_eq!(rep.replayed, 2);
+    assert_eq!(rep.skipped_torn_lines, 1);
+    assert!(same_content(ed2.sequence(fx.seq).unwrap(), &expected));
+
+    // corrupt manifest falls back to .bak after a second save
+    persist::save(&path, &mut fx.ed).unwrap();
+    std::fs::write(&path, b"{ not json").unwrap();
+    let (_, rep) = persist::open_with_recovery(&path).unwrap();
+    assert!(rep.used_backup);
+
+    // newer format is refused, not silently downgraded
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("proj.alur.bak")).unwrap()).unwrap();
+    v["format_version"] = 99.into();
+    let newer = dir.join("newer.alur");
+    std::fs::write(&newer, serde_json::to_vec(&v).unwrap()).unwrap();
+    assert!(matches!(persist::open_with_recovery(&newer), Err(persist::PersistError::NewerFormat { found: 99, .. })));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn half_frame_edits_rejected() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Blade { at: r(1, 50), track_ids: None }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::NotOnFrameBoundary(_), .. })));
+    let _ = fx.a2;
+}

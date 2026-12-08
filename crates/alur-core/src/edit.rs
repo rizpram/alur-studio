@@ -1,0 +1,644 @@
+//! Timeline commands. Every change to a sequence goes through `Command`,
+//! which is also the allowlist that AI proposals are restricted to.
+
+use crate::model::*;
+use crate::time::{is_on_frame_boundary, Rational, Time, TimeRange};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    User,
+    Ai,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceMode {
+    /// Pushes later material on all unlocked tracks to make room.
+    Insert,
+    /// Replaces whatever is under the new clip on its own track.
+    Overwrite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    In,
+    Out,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipSpec {
+    pub clip_id: Id,
+    pub track_id: Id,
+    pub asset_id: Id,
+    pub kind: StreamKind,
+    pub source_in: Time,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command {
+    AddTrack { track_id: Id, name: String, kind: StreamKind },
+    /// Place one or more clips of equal duration at `at`. More than one clip
+    /// are linked together (e.g. camera video + its audio).
+    PlaceClips { clips: Vec<ClipSpec>, at: Time, duration: Time, mode: PlaceMode },
+    /// Cut clips at `at`. `track_ids: None` means every unlocked track.
+    Blade { at: Time, track_ids: Option<Vec<Id>> },
+    Trim { clip_id: Id, edge: Edge, delta: Time, ripple: bool },
+    /// Remove a range from every unlocked track and close the gap.
+    RippleDelete { range: TimeRange },
+    DeleteClip { clip_id: Id, ripple: bool },
+    SetClipGain { clip_id: Id, gain_db: f32 },
+    SetTrackState { track_id: Id, locked: Option<bool>, muted: Option<bool>, solo: Option<bool> },
+    /// Multicam: show another synchronised angle over `range` without
+    /// touching the master audio.
+    SelectAngle { track_id: Id, range: TimeRange, sync_group: Id, angle_asset: Id },
+    AddStoryLock { lock_id: Id, label: String, range: TimeRange },
+    RemoveStoryLock { lock_id: Id },
+    AddSubtitle { subtitle_id: Id, range: TimeRange, text: String },
+    AddMarker { marker_id: Id, time: Time, label: String, anchor: MarkerAnchor },
+}
+
+impl Command {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::AddTrack { .. } => "add_track",
+            Command::PlaceClips { .. } => "place_clips",
+            Command::Blade { .. } => "blade",
+            Command::Trim { .. } => "trim",
+            Command::RippleDelete { .. } => "ripple_delete",
+            Command::DeleteClip { .. } => "delete_clip",
+            Command::SetClipGain { .. } => "set_clip_gain",
+            Command::SetTrackState { .. } => "set_track_state",
+            Command::SelectAngle { .. } => "select_angle",
+            Command::AddStoryLock { .. } => "add_story_lock",
+            Command::RemoveStoryLock { .. } => "remove_story_lock",
+            Command::AddSubtitle { .. } => "add_subtitle",
+            Command::AddMarker { .. } => "add_marker",
+        }
+    }
+
+    /// Commands an AI proposal may contain. Locks and track state are
+    /// user-only so a model can never unlock what it is told to protect.
+    pub fn allowed_for_ai(&self) -> bool {
+        !matches!(
+            self,
+            Command::AddStoryLock { .. }
+                | Command::RemoveStoryLock { .. }
+                | Command::SetTrackState { .. }
+                | Command::AddTrack { .. }
+        )
+    }
+}
+
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum EditError {
+    #[error("track {0} not found")]
+    TrackNotFound(Id),
+    #[error("clip {0} not found")]
+    ClipNotFound(Id),
+    #[error("asset {0} not found")]
+    AssetNotFound(Id),
+    #[error("sync group {0} not found")]
+    SyncGroupNotFound(Id),
+    #[error("track '{0}' is locked")]
+    TrackLocked(String),
+    #[error("ripple would desync locked track '{0}'")]
+    RippleWouldDesyncLockedTrack(String),
+    #[error("stream kind does not match track")]
+    KindMismatch,
+    #[error("asset has no {0:?} stream")]
+    MissingStream(StreamKind),
+    #[error("source range {range:?} outside media duration {media:?}")]
+    SourceOutOfRange { range: TimeRange, media: Time },
+    #[error("time {0} is not on a frame boundary")]
+    NotOnFrameBoundary(Time),
+    #[error("duration must be positive")]
+    InvalidDuration,
+    #[error("story lock '{0}' protects this range")]
+    StoryLockViolation(String),
+    #[error("command '{0}' is not allowed in AI proposals")]
+    NotAllowedForAi(&'static str),
+    #[error("edit would overlap clips on track '{0}'")]
+    Overlap(String),
+    #[error("ripple conflicts with other material on track '{0}'")]
+    RippleConflict(String),
+    #[error("duplicate id {0}")]
+    DuplicateId(Id),
+    #[error("invariant broken: {0}")]
+    Invariant(String),
+}
+
+pub type EditResult<T = ()> = Result<T, EditError>;
+
+/// Read-only context needed to validate commands.
+pub struct Ctx<'a> {
+    pub assets: &'a std::collections::BTreeMap<Id, Asset>,
+    pub sync_groups: &'a std::collections::BTreeMap<Id, SyncGroup>,
+}
+
+fn check_frame(t: Time, seq: &Sequence) -> EditResult {
+    if is_on_frame_boundary(t, seq.frame_rate) {
+        Ok(())
+    } else {
+        Err(EditError::NotOnFrameBoundary(t))
+    }
+}
+
+fn check_source(ctx: &Ctx, asset_id: Id, kind: StreamKind, r: TimeRange) -> EditResult {
+    let a = ctx.assets.get(&asset_id).ok_or(EditError::AssetNotFound(asset_id))?;
+    let d = a.duration(kind).ok_or(EditError::MissingStream(kind))?;
+    if r.start.is_negative() || r.end() > d {
+        return Err(EditError::SourceOutOfRange { range: r, media: d });
+    }
+    Ok(())
+}
+
+fn check_locks(seq: &Sequence, r: TimeRange) -> EditResult {
+    for l in &seq.locks {
+        if l.range.overlaps(&r) {
+            return Err(EditError::StoryLockViolation(l.label.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn check_point_not_inside_lock(seq: &Sequence, t: Time) -> EditResult {
+    for l in &seq.locks {
+        if l.range.start < t && t < l.range.end() {
+            return Err(EditError::StoryLockViolation(l.label.clone()));
+        }
+    }
+    Ok(())
+}
+
+// ---------- track primitives ----------
+
+pub fn derive_id(parent: Id, salt: &str) -> Id {
+    uuid::Uuid::new_v5(&parent, salt.as_bytes())
+}
+
+/// Linked clips must cover the same range. When a single-track edit breaks
+/// that (e.g. overwriting part of the picture), the pieces are unlinked
+/// rather than left half-linked.
+fn normalize_links(seq: &mut Sequence) {
+    let mut ranges: HashMap<Id, Vec<TimeRange>> = HashMap::new();
+    for c in seq.tracks.iter().flat_map(|t| t.clips.iter()) {
+        if let Some(l) = c.link {
+            ranges.entry(l).or_default().push(c.range());
+        }
+    }
+    let broken: Vec<Id> = ranges
+        .into_iter()
+        .filter(|(_, v)| v.len() < 2 || v.iter().any(|r| *r != v[0]))
+        .map(|(l, _)| l)
+        .collect();
+    for c in seq.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+        if c.link.is_some_and(|l| broken.contains(&l)) {
+            c.link = None;
+        }
+    }
+}
+
+/// Split the clip under `t` (strictly inside). Right halves get fresh ids;
+/// links are remapped through `link_map` so linked pieces stay linked.
+fn split_track_at(track: &mut Track, t: Time, link_map: &mut HashMap<Id, Id>) {
+    if let Some(i) = track.clips.iter().position(|c| c.start < t && t < c.end()) {
+        let c = track.clips[i].clone();
+        let left_d = t - c.start;
+        let mut right = c.clone();
+        // deterministic ids so journal replay reproduces the same state
+        right.id = derive_id(c.id, &format!("split@{t:?}"));
+        right.start = t;
+        right.source_in = c.source_in + left_d;
+        right.duration = c.duration - left_d;
+        right.link = c.link.map(|l| *link_map.entry(l).or_insert_with(|| derive_id(l, &format!("split@{t:?}"))));
+        track.clips[i].duration = left_d;
+        track.clips.insert(i + 1, right);
+    }
+}
+
+fn remove_range_on_track(track: &mut Track, r: TimeRange, link_map: &mut HashMap<Id, Id>) {
+    split_track_at(track, r.start, link_map);
+    split_track_at(track, r.end(), link_map);
+    track.clips.retain(|c| !(c.start >= r.start && c.end() <= r.end()));
+}
+
+fn shift_track(track: &mut Track, from: Time, delta: Time, exclude: &[Id]) {
+    for c in track.clips.iter_mut() {
+        if c.start >= from && !exclude.contains(&c.id) {
+            c.start = c.start + delta;
+        }
+    }
+}
+
+fn insert_sorted(track: &mut Track, clip: Clip) -> EditResult {
+    if track.clips.iter().any(|c| c.range().overlaps(&clip.range())) {
+        return Err(EditError::Overlap(track.name.clone()));
+    }
+    let pos = track.clips.iter().position(|c| c.start > clip.start).unwrap_or(track.clips.len());
+    track.clips.insert(pos, clip);
+    Ok(())
+}
+
+/// Ripple-time mapping used for subtitles, markers and locks.
+fn map_ripple_delete(t: Time, r: &TimeRange) -> Time {
+    if t < r.start {
+        t
+    } else if t >= r.end() {
+        t - r.duration
+    } else {
+        r.start
+    }
+}
+
+fn map_range_ripple_delete(x: TimeRange, r: &TimeRange) -> Option<TimeRange> {
+    let s = map_ripple_delete(x.start, r);
+    let e = if x.end() > r.start && x.end() <= r.end() { r.start } else { map_ripple_delete(x.end(), r) };
+    (e > s).then(|| TimeRange::from_bounds(s, e))
+}
+
+fn map_insert(t: Time, at: Time, d: Time) -> Time {
+    if t >= at {
+        t + d
+    } else {
+        t
+    }
+}
+
+fn ripple_insert_metadata(seq: &mut Sequence, at: Time, d: Time) {
+    for s in seq.subtitles.iter_mut() {
+        s.range.start = map_insert(s.range.start, at, d);
+    }
+    for m in seq.markers.iter_mut().filter(|m| m.anchor == MarkerAnchor::Content) {
+        m.time = map_insert(m.time, at, d);
+    }
+    for l in seq.locks.iter_mut() {
+        l.range.start = map_insert(l.range.start, at, d);
+    }
+}
+
+fn ripple_delete_metadata(seq: &mut Sequence, r: &TimeRange) {
+    seq.subtitles = seq
+        .subtitles
+        .drain(..)
+        .filter_map(|mut s| {
+            map_range_ripple_delete(s.range, r).map(|nr| {
+                s.range = nr;
+                s
+            })
+        })
+        .collect();
+    for m in seq.markers.iter_mut().filter(|m| m.anchor == MarkerAnchor::Content) {
+        m.time = map_ripple_delete(m.time, r);
+    }
+    seq.locks = seq
+        .locks
+        .drain(..)
+        .filter_map(|mut l| {
+            map_range_ripple_delete(l.range, r).map(|nr| {
+                l.range = nr;
+                l
+            })
+        })
+        .collect();
+}
+
+/// Every unlocked track will be rippled from `from`; a locked track with
+/// material at/after `from` would drift out of sync, so refuse.
+fn check_ripple_locked(seq: &Sequence, from: Time) -> EditResult {
+    for t in &seq.tracks {
+        if t.locked && t.clips.iter().any(|c| c.end() > from) {
+            return Err(EditError::RippleWouldDesyncLockedTrack(t.name.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn link_group(seq: &Sequence, clip_id: Id) -> EditResult<Vec<Id>> {
+    let c = seq.clip(clip_id).ok_or(EditError::ClipNotFound(clip_id))?;
+    Ok(match c.link {
+        None => vec![clip_id],
+        Some(l) => seq.tracks.iter().flat_map(|t| t.clips.iter()).filter(|x| x.link == Some(l)).map(|x| x.id).collect(),
+    })
+}
+
+fn track_of_clip(seq: &Sequence, clip_id: Id) -> EditResult<&Track> {
+    let (ti, _) = seq.find_clip(clip_id).ok_or(EditError::ClipNotFound(clip_id))?;
+    Ok(&seq.tracks[ti])
+}
+
+/// Apply one command in place. Callers run this on a scratch copy inside a
+/// transaction so a failure leaves the real sequence untouched.
+pub fn apply(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> EditResult {
+    apply_inner(seq, ctx, cmd, origin)?;
+    normalize_links(seq);
+    Ok(())
+}
+
+fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> EditResult {
+    if origin == Origin::Ai && !cmd.allowed_for_ai() {
+        return Err(EditError::NotAllowedForAi(cmd.name()));
+    }
+    let ai = origin == Origin::Ai;
+    match cmd {
+        Command::AddTrack { track_id, name, kind } => {
+            if seq.track(*track_id).is_some() {
+                return Err(EditError::DuplicateId(*track_id));
+            }
+            let mut t = Track::new(name, *kind);
+            t.id = *track_id;
+            seq.tracks.push(t);
+        }
+        Command::PlaceClips { clips, at, duration, mode } => {
+            check_frame(*at, seq)?;
+            check_frame(*duration, seq)?;
+            if *duration <= Rational::ZERO || at.is_negative() {
+                return Err(EditError::InvalidDuration);
+            }
+            let range = TimeRange::new(*at, *duration);
+            for s in clips {
+                let tr = seq.track(s.track_id).ok_or(EditError::TrackNotFound(s.track_id))?;
+                if tr.locked {
+                    return Err(EditError::TrackLocked(tr.name.clone()));
+                }
+                if tr.kind != s.kind {
+                    return Err(EditError::KindMismatch);
+                }
+                if seq.clip(s.clip_id).is_some() {
+                    return Err(EditError::DuplicateId(s.clip_id));
+                }
+                check_source(ctx, s.asset_id, s.kind, TimeRange::new(s.source_in, *duration))?;
+            }
+            let link = (clips.len() > 1).then(|| derive_id(clips[0].clip_id, "link"));
+            let mut lm = HashMap::new();
+            match mode {
+                PlaceMode::Insert => {
+                    if ai {
+                        check_point_not_inside_lock(seq, *at)?;
+                    }
+                    check_ripple_locked(seq, *at)?;
+                    for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+                        split_track_at(t, *at, &mut lm);
+                        shift_track(t, *at, *duration, &[]);
+                    }
+                    ripple_insert_metadata(seq, *at, *duration);
+                }
+                PlaceMode::Overwrite => {
+                    if ai {
+                        check_locks(seq, range)?;
+                    }
+                    for s in clips {
+                        let t = seq.track_mut(s.track_id).unwrap();
+                        remove_range_on_track(t, range, &mut lm);
+                    }
+                }
+            }
+            for s in clips {
+                let clip = Clip {
+                    id: s.clip_id,
+                    asset_id: s.asset_id,
+                    kind: s.kind,
+                    start: *at,
+                    source_in: s.source_in,
+                    duration: *duration,
+                    link,
+                    gain_db: 0.0,
+                    enabled: true,
+                };
+                let t = seq.track_mut(s.track_id).unwrap();
+                insert_sorted(t, clip)?;
+            }
+        }
+        Command::Blade { at, track_ids } => {
+            check_frame(*at, seq)?;
+            if ai {
+                check_point_not_inside_lock(seq, *at)?;
+            }
+            let mut lm = HashMap::new();
+            for t in seq.tracks.iter_mut() {
+                let selected = match track_ids {
+                    None => !t.locked,
+                    Some(ids) => ids.contains(&t.id),
+                };
+                if !selected {
+                    continue;
+                }
+                if t.locked {
+                    return Err(EditError::TrackLocked(t.name.clone()));
+                }
+                split_track_at(t, *at, &mut lm);
+            }
+        }
+        Command::Trim { clip_id, edge, delta, ripple } => {
+            check_frame(*delta, seq)?;
+            let group = link_group(seq, *clip_id)?;
+            let first = seq.clip(*clip_id).unwrap().clone();
+            for id in &group {
+                let tr = track_of_clip(seq, *id)?;
+                if tr.locked {
+                    return Err(EditError::TrackLocked(tr.name.clone()));
+                }
+            }
+            // affected range for lock checks
+            let affected = match edge {
+                Edge::In => TimeRange::from_bounds(first.start.min(first.start + *delta), first.start.max(first.start + *delta)),
+                Edge::Out => TimeRange::from_bounds(first.end().min(first.end() + *delta), first.end().max(first.end() + *delta)),
+            };
+            if ai && !delta.is_zero() {
+                check_locks(seq, affected)?;
+            }
+            let old_end = first.end();
+            if *ripple {
+                check_ripple_locked(seq, old_end)?;
+            }
+            for id in &group {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let c = &mut seq.tracks[ti].clips[ci];
+                match (edge, ripple) {
+                    (Edge::In, false) => {
+                        c.start = c.start + *delta;
+                        c.source_in = c.source_in + *delta;
+                        c.duration = c.duration - *delta;
+                    }
+                    (Edge::In, true) => {
+                        c.source_in = c.source_in + *delta;
+                        c.duration = c.duration - *delta;
+                    }
+                    (Edge::Out, _) => {
+                        c.duration = c.duration + *delta;
+                    }
+                }
+                if c.duration <= Rational::ZERO {
+                    return Err(EditError::InvalidDuration);
+                }
+                let (a, k, r) = (c.asset_id, c.kind, c.source_range());
+                check_source(ctx, a, k, r)?;
+            }
+            if *ripple {
+                let shift = match edge {
+                    Edge::In => -*delta,
+                    Edge::Out => *delta,
+                };
+                for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+                    shift_track(t, old_end, shift, &group);
+                }
+                if shift.is_negative() {
+                    ripple_delete_metadata(seq, &TimeRange::new(old_end + shift, -shift));
+                } else {
+                    ripple_insert_metadata(seq, old_end, shift);
+                }
+            }
+        }
+        Command::RippleDelete { range } => {
+            check_frame(range.start, seq)?;
+            check_frame(range.duration, seq)?;
+            if range.duration <= Rational::ZERO {
+                return Err(EditError::InvalidDuration);
+            }
+            if ai {
+                check_locks(seq, *range)?;
+            }
+            check_ripple_locked(seq, range.start)?;
+            let mut lm = HashMap::new();
+            for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+                remove_range_on_track(t, *range, &mut lm);
+                shift_track(t, range.end(), -range.duration, &[]);
+            }
+            ripple_delete_metadata(seq, range);
+        }
+        Command::DeleteClip { clip_id, ripple } => {
+            let group = link_group(seq, *clip_id)?;
+            let c = seq.clip(*clip_id).unwrap().clone();
+            if ai {
+                check_locks(seq, c.range())?;
+            }
+            for id in &group {
+                let tr = track_of_clip(seq, *id)?;
+                if tr.locked {
+                    return Err(EditError::TrackLocked(tr.name.clone()));
+                }
+            }
+            if *ripple {
+                for t in &seq.tracks {
+                    if t.clips.iter().any(|x| !group.contains(&x.id) && x.range().overlaps(&c.range())) {
+                        return Err(EditError::RippleConflict(t.name.clone()));
+                    }
+                }
+                check_ripple_locked(seq, c.start)?;
+            }
+            for t in seq.tracks.iter_mut() {
+                t.clips.retain(|x| !group.contains(&x.id));
+            }
+            if *ripple {
+                for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+                    shift_track(t, c.end(), -c.duration, &[]);
+                }
+                ripple_delete_metadata(seq, &c.range());
+            }
+        }
+        Command::SetClipGain { clip_id, gain_db } => {
+            let (ti, ci) = seq.find_clip(*clip_id).ok_or(EditError::ClipNotFound(*clip_id))?;
+            if seq.tracks[ti].locked {
+                return Err(EditError::TrackLocked(seq.tracks[ti].name.clone()));
+            }
+            seq.tracks[ti].clips[ci].gain_db = *gain_db;
+        }
+        Command::SetTrackState { track_id, locked, muted, solo } => {
+            let t = seq.track_mut(*track_id).ok_or(EditError::TrackNotFound(*track_id))?;
+            if let Some(v) = locked {
+                t.locked = *v;
+            }
+            if let Some(v) = muted {
+                t.muted = *v;
+            }
+            if let Some(v) = solo {
+                t.solo = *v;
+            }
+        }
+        Command::SelectAngle { track_id, range, sync_group, angle_asset } => {
+            check_frame(range.start, seq)?;
+            check_frame(range.duration, seq)?;
+            let g = ctx.sync_groups.get(sync_group).ok_or(EditError::SyncGroupNotFound(*sync_group))?;
+            let new_off = *g.offsets.get(angle_asset).ok_or(EditError::AssetNotFound(*angle_asset))?;
+            let tr = seq.track(*track_id).ok_or(EditError::TrackNotFound(*track_id))?;
+            if tr.locked {
+                return Err(EditError::TrackLocked(tr.name.clone()));
+            }
+            if tr.kind != StreamKind::Video {
+                return Err(EditError::KindMismatch);
+            }
+            let mut lm = HashMap::new();
+            let t = seq.track_mut(*track_id).unwrap();
+            split_track_at(t, range.start, &mut lm);
+            split_track_at(t, range.end(), &mut lm);
+            for c in t.clips.iter_mut().filter(|c| c.start >= range.start && c.end() <= range.end()) {
+                let Some(old_off) = g.offsets.get(&c.asset_id) else { continue };
+                let master = c.source_in - *old_off;
+                c.source_in = master + new_off;
+                c.asset_id = *angle_asset;
+                // the picture now comes from another camera; it is no longer
+                // linked to the old camera's audio
+                c.link = None;
+                check_source(ctx, c.asset_id, c.kind, c.source_range())?;
+            }
+        }
+        Command::AddStoryLock { lock_id, label, range } => {
+            seq.locks.push(StoryLock { id: *lock_id, label: label.clone(), range: *range });
+        }
+        Command::RemoveStoryLock { lock_id } => {
+            seq.locks.retain(|l| l.id != *lock_id);
+        }
+        Command::AddSubtitle { subtitle_id, range, text } => {
+            seq.subtitles.push(Subtitle { id: *subtitle_id, range: *range, text: text.clone() });
+            seq.subtitles.sort_by_key(|s| s.range.start);
+        }
+        Command::AddMarker { marker_id, time, label, anchor } => {
+            seq.markers.push(Marker { id: *marker_id, time: *time, label: label.clone(), anchor: *anchor });
+        }
+    }
+    Ok(())
+}
+
+/// Structural invariants checked after every transaction.
+pub fn check_invariants(seq: &Sequence) -> EditResult {
+    for t in &seq.tracks {
+        for w in t.clips.windows(2) {
+            if w[0].start > w[1].start {
+                return Err(EditError::Invariant(format!("track '{}' not sorted", t.name)));
+            }
+            if w[0].end() > w[1].start {
+                return Err(EditError::Overlap(t.name.clone()));
+            }
+        }
+        for c in &t.clips {
+            if c.duration <= Rational::ZERO || c.start.is_negative() {
+                return Err(EditError::Invariant(format!("bad clip {} on '{}'", c.id, t.name)));
+            }
+            if c.kind != t.kind {
+                return Err(EditError::KindMismatch);
+            }
+            if !is_on_frame_boundary(c.start, seq.frame_rate) || !is_on_frame_boundary(c.duration, seq.frame_rate) {
+                return Err(EditError::Invariant(format!("clip {} off frame grid", c.id)));
+            }
+        }
+    }
+    // linked clips must stay aligned
+    let mut links: HashMap<Id, (Time, Time)> = HashMap::new();
+    for c in seq.tracks.iter().flat_map(|t| t.clips.iter()) {
+        if let Some(l) = c.link {
+            if let Some(&(s, d)) = links.get(&l) {
+                if s != c.start || d != c.duration {
+                    return Err(EditError::Invariant(format!("linked clips out of sync ({l})")));
+                }
+            } else {
+                links.insert(l, (c.start, c.duration));
+            }
+        }
+    }
+    Ok(())
+}
