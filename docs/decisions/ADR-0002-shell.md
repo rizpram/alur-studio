@@ -56,14 +56,15 @@ frames at 1280×720 paced to 25 fps, then holds a frame for a screenshot.
 | Host (none is a reference device) | Adapter | GPU readback | Work per frame p50 / p95 | Frames late | Why late |
 |---|---|---|---|---|---|
 | Linux VM, Xvfb | llvmpipe (Vulkan, CPU) | 25/25 exact | 9.3 / 13.5 ms | 0 / 250 | – |
-| GitHub macos-15 ARM VM | Apple Paravirtual device (Metal) | 25/25 exact | 4.3 / 9.3 ms | 91 / 250 | thread wake-ups up to 85 ms late; same with vsync off and with App Nap held off, so a VM timer effect, not render cost |
+| GitHub macos-15 ARM VM | Apple Paravirtual device (Metal) | 25/25 exact | 3.9 / 10.0 ms | 91–108 / 250 over four runs | thread wake-ups up to 85 ms late; same with vsync off and with App Nap held off, so a VM timer effect, not render cost |
 | GitHub windows-latest x64 VM | Microsoft Basic Render Driver (DX12 WARP, CPU, no GPU) | 25/25 exact | 217 / 237 ms | 248 / 250 | present on the software rasteriser costs ~190–210 ms with or without vsync |
 
 Screenshots from the runners (`docs/screens/g2-native-viewer-*.png`) show
 the picture under the UI on both OSes. The first macOS shot showed the
-picture shifted up by the title bar: the Metal layer spans the window frame
-while the page starts below it. The surface is now sized to the frame and
-the panel shifted by the difference (fix `502e3f0`, check in the next run).
+picture shifted up by the title bar: the surface starts at the top of the
+window frame (681 px) while the page starts below it (653 px). The panel is
+now moved down by the difference; the second macOS shot (`61c71f6`) shows
+the picture filling the panel exactly. Windows needed no offset.
 
 What this does and does not show:
 
