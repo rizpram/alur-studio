@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/alur-core"]
+members = ["crates/alur-core", "crates/alur-media", "crates/alur-spike"]
 
 [workspace.package]
 version = "0.1.0-spike"

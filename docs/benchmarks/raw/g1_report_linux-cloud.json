@@ -1,0 +1,479 @@
+{
+  "edit": {
+    "ai_proposal_into_lock": {
+      "errors": [
+        "command #0 (ripple_delete) failed: story lock 'pesan wajib' protects this range"
+      ],
+      "state": "invalid"
+    },
+    "ai_proposal_valid_applied_revision": 6,
+    "audio_segments": 6,
+    "duration_s": 86.16,
+    "lock_after_edits": [
+      [
+        30.0,
+        40.0
+      ]
+    ],
+    "revision": 7,
+    "ripple_trim_into_continuous_audio_refused": "command #0 (invariants) failed: edit would overlap clips on track 'A1 recorder'",
+    "video_segments": 15
+  },
+  "export": {
+    "result": {
+      "path": "/home/claude/work/export_g1.mp4",
+      "realtime_factor": 2.3087561063349646,
+      "segments_audio": 6,
+      "segments_video": 15,
+      "wall_s": 37.318796803
+    },
+    "verification": {
+      "audio_marker_error_ms_max_abs": 0.1899509803915862,
+      "audio_marker_error_samples_max_abs": 9.117647058796138,
+      "audio_markers_checked": 12,
+      "audio_markers_missing": 0,
+      "av_marker_position_in_frame": {
+        "max": 0.700000000000145,
+        "min": 0.4999999999999005,
+        "note": "position (in frames) of the output frame's start inside the camera frame shown; 0 <= x < 1 is perfect, anything else is A/V error"
+      },
+      "detector_bias_samples": 0.11764705882352941,
+      "first_errors": [],
+      "frames_expected": 2154,
+      "frames_in_file": 2154,
+      "video_exact": 2154,
+      "video_off_by_one": 0,
+      "video_unreadable": 0,
+      "video_wrong": 0
+    }
+  },
+  "fixture": {
+    "cameras": [
+      {
+        "audio_rate": 48000,
+        "codec": "H.264 long-GOP (B-frames) + AAC",
+        "drift_ppm": 0.0,
+        "fps": 25,
+        "name": "camA",
+        "res": "1920x1080",
+        "true_offset_s": 1.5
+      },
+      {
+        "audio_rate": 44100,
+        "codec": "H.264 long-GOP (B-frames) + AAC",
+        "drift_ppm": 0.0,
+        "fps": 25,
+        "name": "camB",
+        "res": "1920x1080",
+        "true_offset_s": -2.372
+      }
+    ],
+    "markers": 17,
+    "master_duration_s": 120.0,
+    "speech_regions": 25
+  },
+  "host": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "distro": "Ubuntu 24.04.5 LTS",
+    "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
+    "gpu": "none",
+    "label": "cloud CI-style VM - NOT the Mac mini M2 8 GB or Lenovo Legion reference devices",
+    "logical_cpus": 4,
+    "os": "Linux 6.18.44-fc-v1362 x86_64",
+    "ram": "15Gi"
+  },
+  "import": {
+    "assets": [
+      {
+        "container": "wav",
+        "fingerprint": "13dd0d6f774378fbb104f10f9cd6b2ce",
+        "name": "recorder_master",
+        "streams": [
+          {
+            "channels": 1,
+            "codec": "pcm_s16le",
+            "color": null,
+            "duration": [
+              120,
+              1
+            ],
+            "frame_rate": null,
+            "height": null,
+            "index": 0,
+            "kind": "audio",
+            "rotation_deg": 0,
+            "sample_rate": 48000,
+            "vfr_suspected": false,
+            "width": null
+          }
+        ]
+      },
+      {
+        "container": "mov,mp4,m4a,3gp,3g2,mj2",
+        "fingerprint": "78f79f3dcea6ad49714308b3e5b1a382",
+        "name": "camA",
+        "streams": [
+          {
+            "channels": null,
+            "codec": "h264",
+            "color": "Unspecified/Unspecified/Unspecified",
+            "duration": [
+              116,
+              1
+            ],
+            "frame_rate": [
+              25,
+              1
+            ],
+            "height": 1080,
+            "index": 0,
+            "kind": "video",
+            "rotation_deg": 0,
+            "sample_rate": null,
+            "vfr_suspected": false,
+            "width": 1920
+          },
+          {
+            "channels": 2,
+            "codec": "aac",
+            "color": null,
+            "duration": [
+              116,
+              1
+            ],
+            "frame_rate": null,
+            "height": null,
+            "index": 1,
+            "kind": "audio",
+            "rotation_deg": 0,
+            "sample_rate": 48000,
+            "vfr_suspected": false,
+            "width": null
+          }
+        ]
+      },
+      {
+        "container": "mov,mp4,m4a,3gp,3g2,mj2",
+        "fingerprint": "f3a17a0a5cdea386d69cfa6b11d91b12",
+        "name": "camB",
+        "streams": [
+          {
+            "channels": null,
+            "codec": "h264",
+            "color": "Unspecified/Unspecified/Unspecified",
+            "duration": [
+              114,
+              1
+            ],
+            "frame_rate": [
+              25,
+              1
+            ],
+            "height": 1080,
+            "index": 0,
+            "kind": "video",
+            "rotation_deg": 0,
+            "sample_rate": null,
+            "vfr_suspected": false,
+            "width": 1920
+          },
+          {
+            "channels": 2,
+            "codec": "aac",
+            "color": null,
+            "duration": [
+              114,
+              1
+            ],
+            "frame_rate": null,
+            "height": null,
+            "index": 1,
+            "kind": "audio",
+            "rotation_deg": 0,
+            "sample_rate": 44100,
+            "vfr_suspected": false,
+            "width": null
+          }
+        ]
+      }
+    ],
+    "probe_ms_total": 44.240595
+  },
+  "mlt_comparison": {
+    "melt": "7.22.0 (Ubuntu package)",
+    "note": "MLT entry in/out are whole frames, so sub-frame camera offsets are rounded",
+    "verification": {
+      "audio_marker_error_ms_max_abs": 0.1899509803915862,
+      "audio_marker_error_samples_max_abs": 9.117647058796138,
+      "audio_markers_checked": 12,
+      "audio_markers_missing": 0,
+      "av_marker_position_in_frame": {
+        "max": 0.700000000000145,
+        "min": 0.4999999999999005,
+        "note": "position (in frames) of the output frame's start inside the camera frame shown; 0 <= x < 1 is perfect, anything else is A/V error"
+      },
+      "detector_bias_samples": 0.11764705882352941,
+      "first_errors": [],
+      "frames_expected": 2154,
+      "frames_in_file": 2154,
+      "video_exact": 2154,
+      "video_off_by_one": 0,
+      "video_unreadable": 0,
+      "video_wrong": 0
+    },
+    "wall_s": 46.252005566
+  },
+  "playback": [
+    {
+      "case": "2x proxy MJPEG 720p + recorder audio",
+      "stats": {
+        "audio_underruns": 0,
+        "cpu_pct_of_one_core": 20.11104163217719,
+        "decode_ms_p50": 3.326756,
+        "decode_ms_p95": 4.420116,
+        "dropped_pct": 0.0,
+        "dropped_ticks": 0,
+        "height": 720,
+        "peak_rss_mb": 73.19921875,
+        "seconds": 5.0,
+        "start_latency_ms": 10.428043,
+        "streams": 2,
+        "ticks": 125,
+        "width": 1280
+      }
+    },
+    {
+      "case": "2x original H.264 1080p + recorder audio",
+      "stats": {
+        "audio_underruns": 0,
+        "cpu_pct_of_one_core": 84.3647680172955,
+        "decode_ms_p50": 3.507374,
+        "decode_ms_p95": 6.190484,
+        "dropped_pct": 0.0,
+        "dropped_ticks": 0,
+        "height": 720,
+        "peak_rss_mb": 145.04296875,
+        "seconds": 5.0,
+        "start_latency_ms": 193.922029,
+        "streams": 2,
+        "ticks": 125,
+        "width": 1280
+      }
+    },
+    {
+      "case": "4x proxy MJPEG 720p -> 640x360 (multicam grid; 2 cams opened twice)",
+      "stats": {
+        "audio_underruns": 0,
+        "cpu_pct_of_one_core": 35.576051298812,
+        "decode_ms_p50": 3.0639399999999997,
+        "decode_ms_p95": 4.50859,
+        "dropped_pct": 0.0,
+        "dropped_ticks": 0,
+        "height": 360,
+        "peak_rss_mb": 67.0078125,
+        "seconds": 5.0,
+        "start_latency_ms": 11.541673,
+        "streams": 4,
+        "ticks": 125,
+        "width": 640
+      }
+    },
+    {
+      "case": "1x proxy H.264 long-GOP 720p",
+      "stats": {
+        "audio_underruns": 0,
+        "cpu_pct_of_one_core": 13.239424594218422,
+        "decode_ms_p50": 1.397316,
+        "decode_ms_p95": 1.891592,
+        "dropped_pct": 0.0,
+        "dropped_ticks": 0,
+        "height": 720,
+        "peak_rss_mb": 70.50390625,
+        "seconds": 5.0,
+        "start_latency_ms": 24.721587,
+        "streams": 1,
+        "ticks": 125,
+        "width": 1280
+      }
+    }
+  ],
+  "proxies_camA_720p": [
+    {
+      "proxy": {
+        "codec": "H264LongGop",
+        "encode_s": 19.92204606,
+        "frames_proxy": 2900,
+        "frames_source": 2900,
+        "height": 720,
+        "mb_per_min": 37.80168362068965,
+        "path": "/home/claude/work/proxy/camA.h264_lgop.720p.mp4",
+        "size_mb": 73.083255
+      },
+      "seek_720p_to_gray640": {
+        "exact": 120,
+        "ms_max": 21.619492,
+        "ms_p50": 10.508676,
+        "ms_p95": 16.396604,
+        "seeks": 120,
+        "wrong_frame": 0
+      }
+    },
+    {
+      "proxy": {
+        "codec": "H264Intra",
+        "encode_s": 20.224697219,
+        "frames_proxy": 2900,
+        "frames_source": 2900,
+        "height": 720,
+        "mb_per_min": 48.901879655172415,
+        "path": "/home/claude/work/proxy/camA.h264_intra.720p.mp4",
+        "size_mb": 94.543634
+      },
+      "seek_720p_to_gray640": {
+        "exact": 120,
+        "ms_max": 20.580524,
+        "ms_p50": 8.327964999999999,
+        "ms_p95": 12.738553999999999,
+        "seeks": 120,
+        "wrong_frame": 0
+      }
+    },
+    {
+      "proxy": {
+        "codec": "Mjpeg",
+        "encode_s": 16.619431801,
+        "frames_proxy": 2900,
+        "frames_source": 2900,
+        "height": 720,
+        "mb_per_min": 79.51055224137932,
+        "path": "/home/claude/work/proxy/camA.mjpeg.720p.mov",
+        "size_mb": 153.720401
+      },
+      "seek_720p_to_gray640": {
+        "exact": 120,
+        "ms_max": 5.312253999999999,
+        "ms_p50": 1.951047,
+        "ms_p95": 2.481849,
+        "seeks": 120,
+        "wrong_frame": 0
+      }
+    },
+    {
+      "proxy": {
+        "codec": "ProResProxy",
+        "encode_s": 58.356440227,
+        "frames_proxy": 2900,
+        "frames_source": 2900,
+        "height": 720,
+        "mb_per_min": 57.92700672413793,
+        "path": "/home/claude/work/proxy/camA.prores_proxy.720p.mov",
+        "size_mb": 111.992213
+      },
+      "seek_720p_to_gray640": {
+        "exact": 120,
+        "ms_max": 7.965336,
+        "ms_p50": 4.203695000000001,
+        "ms_p95": 6.198811,
+        "seeks": 120,
+        "wrong_frame": 0
+      }
+    },
+    {
+      "proxy": {
+        "codec": "DnxhrLb",
+        "encode_s": 16.040689403,
+        "frames_proxy": 2900,
+        "frames_source": 2900,
+        "height": 720,
+        "mb_per_min": 134.4182094827586,
+        "path": "/home/claude/work/proxy/camA.dnxhr_lb.720p.mov",
+        "size_mb": 259.875205
+      },
+      "seek_720p_to_gray640": {
+        "exact": 120,
+        "ms_max": 11.475457,
+        "ms_p50": 5.3359510000000006,
+        "ms_p95": 7.264113,
+        "seeks": 120,
+        "wrong_frame": 0
+      }
+    }
+  ],
+  "seek_original_1080p_h264": {
+    "exact": 60,
+    "ms_max": 222.631585,
+    "ms_p50": 127.562746,
+    "ms_p95": 203.487991,
+    "seeks": 60,
+    "wrong_frame": 0
+  },
+  "sync": {
+    "cameras": [
+      {
+        "camera": "camA",
+        "error_frames_25fps": 3.671170589747419e-8,
+        "error_ms": 1.4684682358989676e-6,
+        "estimated_offset_s": 1.5000000014684682,
+        "result": {
+          "checks": [
+            {
+              "master_time_s": 5.0,
+              "ncc": 0.9957418441772461,
+              "offset_s": 1.5000000076867364
+            },
+            {
+              "master_time_s": 57.2553125,
+              "ncc": 0.9974820613861084,
+              "offset_s": 1.4999999955994232
+            },
+            {
+              "master_time_s": 109.51064583333333,
+              "ncc": 0.9968805313110352,
+              "offset_s": 1.4999999908679165
+            }
+          ],
+          "confidence": 0.9974892139434814,
+          "drift_ppm": -0.0001609292503959049,
+          "ncc": 0.9974892139434814,
+          "needs_review": false,
+          "offset_s": 1.5000000014684682,
+          "peak_to_sidelobe": 121.90546417236328
+        },
+        "true_offset_s": 1.5
+      },
+      {
+        "camera": "camB",
+        "error_frames_25fps": -3.484277533161162e-7,
+        "error_ms": -0.000013937110132644648,
+        "estimated_offset_s": -2.37200001393711,
+        "result": {
+          "checks": [
+            {
+              "master_time_s": 7.372,
+              "ncc": 0.9964619278907776,
+              "offset_s": -2.372000006674932
+            },
+            {
+              "master_time_s": 54.745333333333335,
+              "ncc": 0.9972887635231018,
+              "offset_s": -2.372000008595865
+            },
+            {
+              "master_time_s": 102.11866666666667,
+              "ncc": 0.9961791038513184,
+              "offset_s": -2.3719999836493515
+            }
+          ],
+          "confidence": 0.9972332119941711,
+          "drift_ppm": 0.00024302259238675916,
+          "ncc": 0.9972332715988159,
+          "needs_review": false,
+          "offset_s": -2.37200001393711,
+          "peak_to_sidelobe": 101.44982147216797
+        },
+        "true_offset_s": -2.372
+      }
+    ],
+    "wall_ms": 1036.3817660000002
+  }
+}

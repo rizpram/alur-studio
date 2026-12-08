@@ -1,0 +1,40 @@
+# Not yet run: the repository has not been pushed anywhere.
+name: ci
+on: [push, pull_request]
+jobs:
+  core:
+    strategy:
+      matrix:
+        os: [macos-14, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo test -p alur-core --locked
+  media-macos-arm64:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      # Homebrew's ffmpeg is a GPL build: fine for CI, not for shipping.
+      - run: brew install ffmpeg pkg-config
+      - run: cargo build --release -p alur-spike --locked
+      - run: cargo run --release -p alur-spike -- run --dir work --secs 120 --play-secs 20 --skip-mlt
+      - uses: actions/upload-artifact@v4
+        with: { name: g1-report-macos-arm64, path: work/g1_report.json }
+  media-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: FFmpeg shared libs (LGPL build) + ffmpeg CLI
+        shell: pwsh
+        run: |
+          # Placeholder source, verify before relying on it.
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip"
+          Invoke-WebRequest $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
+          $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
+          "FFMPEG_DIR=$dir" | Out-File -Append $env:GITHUB_ENV
+          "$dir\bin" | Out-File -Append $env:GITHUB_PATH
+      - run: cargo build --release -p alur-spike --locked
+      # LGPL ffmpeg has no libx264, so fixtures must use another encoder on Windows (TODO).
+      - run: cargo test -p alur-media --locked

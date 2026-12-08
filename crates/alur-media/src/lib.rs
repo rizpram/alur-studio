@@ -1,0 +1,12 @@
+//! Alur Studio media engine spike: ingest, proxy, decode/seek, audio sync,
+//! export and objective verification. FFmpeg libraries are used through
+//! dynamic linking; see docs/decisions/ADR-0001.
+
+pub mod bench;
+pub mod decode;
+pub mod export;
+pub mod fixture;
+pub mod probe;
+pub mod proxy;
+pub mod sync;
+pub mod verify;

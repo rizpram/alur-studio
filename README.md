@@ -1,0 +1,54 @@
+# Alur Studio
+
+*Dari naskah ke cerita.* Desktop video editor (macOS Apple Silicon + Windows x64)
+with an NLE core and Alur AI assistance. Product spec: `docs/blueprint/`.
+
+**Current state: G1 engine spike.** There is no app UI yet. What exists is a
+tested project core and a media-engine spike that proves
+import → metadata → proxy → two-camera sync → command-based edit → seek/playback
+→ export → objective frame/audio verification. See
+[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) for honest per-feature status.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/alur-core` | Rational time, data model, timeline commands, transactions/undo, Story Lock, AI proposal validation, atomic save/journal/recovery. No media deps. |
+| `crates/alur-media` | FFmpeg-library engine spike: probe, fingerprint, proxies, frame-accurate seek, audio sync, export, verification, benchmarks, synthetic fixtures. |
+| `crates/alur-spike` | CLI that runs the whole G1 pipeline and writes `g1_report.json`. |
+| `docs/decisions` | Decision records (ADR-0001: engine/stack). |
+| `docs/benchmarks` | Measured results with host specs. |
+| `docs/ROADMAP.md` | G2–G7 plan and risks. |
+
+## Requirements
+
+* Rust 1.97 (pinned by `rust-toolchain.toml`; rustup installs it).
+* FFmpeg ≥ 6 shared libraries + headers, `pkg-config`, `ffmpeg`/`ffprobe` CLI.
+  * Ubuntu 24.04: `sudo apt install libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg`
+  * macOS (unverified): `brew install ffmpeg pkg-config`
+  * Windows (unverified): LGPL shared FFmpeg build, set `FFMPEG_DIR`, add its `bin` to `PATH`; LLVM/libclang for bindgen.
+* Optional: `melt` (MLT) for the engine comparison.
+* The synthetic fixture generator uses `libx264` (present in Ubuntu/Homebrew ffmpeg). It is a test-only tool.
+
+## Run
+
+```sh
+cargo test -p alur-core                     # core unit/integration tests (no FFmpeg needed)
+cargo run --release -p alur-spike -- run --dir work --secs 120 --play-secs 60
+# add --skip-mlt if melt is not installed
+```
+
+The spike generates ~600 MB of fixtures/proxies/exports under `work/` (git-ignored)
+and prints a JSON report path. First run takes ~6 minutes on a 4-vCPU VM.
+
+`scripts/setup.command` (macOS) and `scripts/setup.ps1` (Windows) check
+prerequisites and build. **Neither has been run on a Mac or Windows machine yet.**
+
+## Rules kept by the code
+
+* Media originals are never modified; proxies/exports are written to a
+  `.partial` file and renamed only on success.
+* All timeline changes go through `Command` inside a `Transaction`
+  (atomic, undoable, revisioned). AI proposals can only contain allowlisted
+  commands, must match the current revision, and cannot touch Story Locks.
+* No API keys, client media, caches or renders in Git (`.gitignore`).
