@@ -58,8 +58,11 @@ pub fn probe(path: &Path) -> Result<Asset> {
                 let nominal = rat(st.rate());
                 let vfr = matches!((avg, nominal), (Some(a), Some(n)) if a != n);
                 let rotation = unsafe {
-                    let sd = ff::sys::av_stream_get_side_data(st.as_ptr(), ff::sys::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX, std::ptr::null_mut());
-                    if sd.is_null() { 0 } else { -(ff::sys::av_display_rotation_get(sd as *const i32).round() as i32) }
+                    // codecpar side data API: FFmpeg >= 6.1 (the stream-level
+                    // av_stream_get_side_data was removed in FFmpeg 8)
+                    let par = (*st.as_ptr()).codecpar;
+                    let sd = ff::sys::av_packet_side_data_get((*par).coded_side_data, (*par).nb_coded_side_data, ff::sys::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX);
+                    if sd.is_null() { 0 } else { -(ff::sys::av_display_rotation_get((*sd).data as *const i32).round() as i32) }
                 };
                 streams.push(MediaStream {
                     index: st.index() as u32,

@@ -29,3 +29,33 @@ fn markers_detected_within_a_millisecond() {
         assert!((f - m).abs() < 48, "{f} vs {m}");
     }
 }
+
+#[test]
+fn probe_reads_rotation_and_streams() {
+    let dir = std::env::temp_dir().join(format!("alur-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("src.mov");
+    let rot = dir.join("rot.mov");
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=320x240:r=25", "-c:v", "mjpeg"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-display_rotation", "90", "-i"])
+        .arg(&src)
+        .args(["-c", "copy"])
+        .arg(&rot)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let a = alur_media::probe::probe(&rot).unwrap();
+    let v = a.stream(alur_core::model::StreamKind::Video).unwrap();
+    assert_eq!((v.width, v.height), (Some(320), Some(240)));
+    assert_eq!(v.frame_rate, Some(alur_core::time::Rational::int(25)));
+    assert_eq!(v.rotation_deg.rem_euclid(360), 270, "display matrix read (90 ccw = 270 cw)");
+    std::fs::remove_dir_all(dir).ok();
+}
