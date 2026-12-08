@@ -225,6 +225,32 @@ function viewerNote() {
   if (S && S.duration_frames === 0) return note('Timeline masih kosong. Sisipkan media dari panel Media.');
   note('');
 }
+// Native viewer: the backend draws into a GPU surface under this page and
+// the .screen panel is transparent; only the panel rectangle and the wanted
+// frame number cross the bridge. Otherwise frames come over alur:// into the
+// canvas (Linux, or when the GPU surface could not be created).
+let nativeViewer = false;
+function reportViewerRect() {
+  const r = document.querySelector('.screen').getBoundingClientRect();
+  const d = window.devicePixelRatio || 1;
+  invoke('viewer_rect', { x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d });
+}
+invoke('viewer_info').then((v) => {
+  nativeViewer = !!v.native;
+  window.__ALUR_VIEWER = v;
+  if (!nativeViewer) return;
+  document.documentElement.classList.add('native');
+  new ResizeObserver(reportViewerRect).observe(document.querySelector('.screen'));
+  window.addEventListener('resize', reportViewerRect);
+  reportViewerRect();
+  if (S && S.open) requestFrame(playhead);
+});
+function showNative(k, t0) {
+  return invoke('viewer_show', { k }).then((r) => {
+    decodeMs.push(r.decode_ms);
+    fetchMs.push(performance.now() - t0);
+  });
+}
 function requestFrame(k) {
   if (!S || !S.open) return;
   if (inflight) { pending = k; return; }
@@ -232,7 +258,7 @@ function requestFrame(k) {
   const t0 = performance.now();
   clearTimeout(loadingTimer);
   loadingTimer = setTimeout(() => note('Memuat frame ' + tc(k) + ' ...'), 300);
-  fetch(frameUrl(k)).then(async (r) => {
+  const job = nativeViewer ? showNative(k, t0) : fetch(frameUrl(k)).then(async (r) => {
     if (!r.ok) throw new Error(r.headers.get('X-Error') || ('HTTP ' + r.status));
     const w = +r.headers.get('X-Width'), h = +r.headers.get('X-Height');
     const buf = await r.arrayBuffer();
@@ -242,10 +268,12 @@ function requestFrame(k) {
     }
     fetchMs.push(performance.now() - t0);
     decodeMs.push(+r.headers.get('X-Decode-Ms'));
+  });
+  job.then(() => {
     if (playing) shownDuringPlay.add(k);
     lastShown = k;
     frameErr = null;
-  }).catch((e) => { frameErr = e.message; })
+  }).catch((e) => { frameErr = e.message || String(e); })
     .finally(() => {
       clearTimeout(loadingTimer);
       viewerNote();
@@ -277,7 +305,7 @@ function stop() {
   $('play').setAttribute('aria-label', 'Putar');
   const pq = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.round((s.length - 1) * p))] : null; };
   const q = (p) => pq(fetchMs, p);
-  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, width: screen.width, height: screen.height, fetch_ms_p50: q(0.5), fetch_ms_p95: q(0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95) } });
+  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? 1280 : screen.width, height: nativeViewer ? 720 : screen.height, fetch_ms_p50: q(0.5), fetch_ms_p95: q(0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95) } });
 }
 function tick() {
   if (!playing) return;

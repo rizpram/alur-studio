@@ -3,11 +3,31 @@
   "productName": "Alur Studio",
   "version": "0.1.0",
   "identifier": "studio.alur.app",
-  "build": { "frontendDist": "ui" },
+  "build": {
+    "frontendDist": "ui"
+  },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "Alur Studio (draft)", "width": 1440, "height": 900, "minWidth": 1024, "minHeight": 640 }],
-    "security": { "csp": "default-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost alur: http://alur.localhost; style-src 'self'; script-src 'self'" }
+    "windows": [
+      {
+        "title": "Alur Studio (draft)",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "transparent": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost alur: http://alur.localhost; style-src 'self'; script-src 'self'"
+    },
+    "macOSPrivateApi": true
   },
-  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
+  }
 }

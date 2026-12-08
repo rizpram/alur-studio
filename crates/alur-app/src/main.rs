@@ -1,6 +1,7 @@
 //! Alur Studio desktop shell (G2 draft). The UI is a thin view: every edit is
 //! a core `Command` committed through `Editor`, frames come from the media
-//! engine over the `alur://` protocol.
+//! engine. With a GPU surface (macOS, Windows) frames are drawn natively by
+//! `viewer`; otherwise they go to a canvas over the `alur://` protocol.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -19,8 +20,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
+mod viewer;
+use viewer::NativeViewer;
+
+/// Canvas fallback: frames cross into the webview, so keep them small
+/// (see ADR-0002 handoff numbers).
 const PREVIEW_W: u32 = 640;
 const PREVIEW_H: u32 = 360;
+/// Native surface: decode at proxy resolution.
+const NATIVE_W: u32 = 1280;
+const NATIVE_H: u32 = 720;
 
 struct Session {
     editor: Editor,
@@ -48,6 +57,14 @@ struct AppState {
     preview: Mutex<Option<Preview>>,
     jobs: Mutex<Vec<Job>>,
     metrics: Mutex<Vec<Value>>,
+    viewer: Mutex<Option<NativeViewer>>,
+    viewer_error: Mutex<Option<String>>,
+}
+
+impl AppState {
+    fn native(&self) -> bool {
+        self.viewer.lock().unwrap().is_some()
+    }
 }
 
 type S<'a> = State<'a, Arc<AppState>>;
@@ -57,23 +74,40 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 fn cache_dir(p: &Path) -> PathBuf {
-    p.parent().unwrap_or(Path::new(".")).join("cache").join("proxy")
+    p.parent()
+        .unwrap_or(Path::new("."))
+        .join("cache")
+        .join("proxy")
 }
 
 fn preview_source(a: &Asset) -> Option<PreviewSource> {
     let v = a.stream(StreamKind::Video)?;
-    let path = a.proxies.first().map(|p| PathBuf::from(&p.path)).unwrap_or_else(|| PathBuf::from(&a.path));
-    Some(PreviewSource { path, fps: v.frame_rate.unwrap_or(Rational::int(25)) })
+    let path = a
+        .proxies
+        .first()
+        .map(|p| PathBuf::from(&p.path))
+        .unwrap_or_else(|| PathBuf::from(&a.path));
+    Some(PreviewSource {
+        path,
+        fps: v.frame_rate.unwrap_or(Rational::int(25)),
+    })
 }
 
 fn snapshot(st: &AppState) -> Value {
     let g = st.session.lock().unwrap();
     let jobs = st.jobs.lock().unwrap().clone();
-    let Some(s) = g.as_ref() else { return json!({ "open": false }) };
+    let Some(s) = g.as_ref() else {
+        return json!({ "open": false });
+    };
     let seq = s.editor.sequence(s.seq).unwrap();
     let fps = seq.frame_rate;
     let mut sorted: Vec<&Asset> = s.editor.project.assets.values().collect();
-    sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    sorted.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.id.cmp(&b.id))
+    });
     let assets: Vec<Value> = sorted
         .into_iter()
         .map(|a| {
@@ -132,7 +166,12 @@ fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result
     {
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
-        let tx = Transaction { sequence_id: s.seq, label: label.into(), origin: Origin::User, commands };
+        let tx = Transaction {
+            sequence_id: s.seq,
+            label: label.into(),
+            origin: Origin::User,
+            commands,
+        };
         s.editor.commit(tx).map_err(err)?;
         s.dirty = true;
         if let Err(e) = persist::append_journal(&s.path, &mut s.editor) {
@@ -144,11 +183,30 @@ fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result
 }
 
 fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), String> {
-    let seq = *editor.project.sequences.keys().next().ok_or("Proyek tidak punya sequence")?;
+    let seq = *editor
+        .project
+        .sequences
+        .keys()
+        .next()
+        .ok_or("Proyek tidak punya sequence")?;
     let sq = editor.sequence(seq).unwrap();
-    let v1 = sq.tracks.iter().find(|t| t.kind == StreamKind::Video).map(|t| t.id).ok_or("Sequence tanpa track video")?;
-    let a1 = sq.tracks.iter().find(|t| t.kind == StreamKind::Audio).map(|t| t.id).ok_or("Sequence tanpa track audio")?;
-    let mut pv = Preview::new(PREVIEW_W, PREVIEW_H);
+    let v1 = sq
+        .tracks
+        .iter()
+        .find(|t| t.kind == StreamKind::Video)
+        .map(|t| t.id)
+        .ok_or("Sequence tanpa track video")?;
+    let a1 = sq
+        .tracks
+        .iter()
+        .find(|t| t.kind == StreamKind::Audio)
+        .map(|t| t.id)
+        .ok_or("Sequence tanpa track audio")?;
+    let mut pv = if st.native() {
+        Preview::new(NATIVE_W, NATIVE_H)
+    } else {
+        Preview::new(PREVIEW_W, PREVIEW_H)
+    };
     for a in editor.project.assets.values() {
         if let Some(src) = preview_source(a) {
             pv.set_source(a.id, src);
@@ -156,22 +214,48 @@ fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), S
     }
     *st.preview.lock().unwrap() = Some(pv);
     st.jobs.lock().unwrap().clear();
-    *st.session.lock().unwrap() = Some(Session { editor, path, seq, v1, a1, dirty: false, last_save: Instant::now(), last_save_error: None });
+    *st.session.lock().unwrap() = Some(Session {
+        editor,
+        path,
+        seq,
+        v1,
+        a1,
+        dirty: false,
+        last_save: Instant::now(),
+        last_save_error: None,
+    });
     Ok(())
 }
 
 #[tauri::command]
-fn create_project(app: tauri::AppHandle, st: S, folder: String, name: String) -> Result<Value, String> {
+fn create_project(
+    app: tauri::AppHandle,
+    st: S,
+    folder: String,
+    name: String,
+) -> Result<Value, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Nama proyek belum diisi".into());
     }
-    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let dir = PathBuf::from(folder).join(&safe);
     std::fs::create_dir_all(&dir).map_err(err)?;
     let path = dir.join(format!("{safe}.alur"));
     if path.exists() {
-        return Err(format!("Proyek {} sudah ada di folder ini. Pakai Buka proyek.", path.display()));
+        return Err(format!(
+            "Proyek {} sudah ada di folder ini. Pakai Buka proyek.",
+            path.display()
+        ));
     }
     let mut p = Project::new(name);
     let mut seq = Sequence::new("Sequence 1", Rational::int(25), 1920, 1080, 48_000);
@@ -209,28 +293,50 @@ fn import_media(app: tauri::AppHandle, st: S, paths: Vec<String>) -> Result<Valu
         let asset = match probe::probe(&pb) {
             Ok(a) => a,
             Err(e) => {
-                errors.push(json!({"path": p, "error": format!("Tidak bisa dibaca sebagai media: {e}")}));
+                errors.push(
+                    json!({"path": p, "error": format!("Tidak bisa dibaca sebagai media: {e}")}),
+                );
                 continue;
             }
         };
         if asset.streams.is_empty() {
-            errors.push(json!({"path": p, "error": "File ini tidak berisi stream video atau audio"}));
+            errors
+                .push(json!({"path": p, "error": "File ini tidak berisi stream video atau audio"}));
             continue;
         }
-        let (id, name, has_video) = (asset.id, asset.name.clone(), asset.stream(StreamKind::Video).is_some());
-        let dur = asset.duration(StreamKind::Video).or(asset.duration(StreamKind::Audio)).map(|d| d.to_f64()).unwrap_or(0.0);
+        let (id, name, has_video) = (
+            asset.id,
+            asset.name.clone(),
+            asset.stream(StreamKind::Video).is_some(),
+        );
+        let dur = asset
+            .duration(StreamKind::Video)
+            .or(asset.duration(StreamKind::Audio))
+            .map(|d| d.to_f64())
+            .unwrap_or(0.0);
         let out_dir = {
             let mut g = st.session.lock().unwrap();
             let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
             if let Some(src) = preview_source(&asset) {
-                st.preview.lock().unwrap().as_mut().unwrap().set_source(id, src);
+                st.preview
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .set_source(id, src);
             }
             s.editor.project.assets.insert(id, asset);
             s.dirty = true;
             cache_dir(&s.path)
         };
         if has_video {
-            st.jobs.lock().unwrap().push(Job { asset_id: id, name: name.clone(), state: "queued", progress: 0.0, error: None });
+            st.jobs.lock().unwrap().push(Job {
+                asset_id: id,
+                name: name.clone(),
+                state: "queued",
+                progress: 0.0,
+                error: None,
+            });
             spawn_proxy(app.clone(), id, pb, out_dir, dur);
         }
     }
@@ -254,13 +360,20 @@ fn spawn_proxy(app: tauri::AppHandle, id: Id, src: PathBuf, out_dir: PathBuf, du
         set_job(&app, id, |j| j.state = "running");
         notify(&app);
         let mut last = Instant::now();
-        let res = proxy::make_proxy_with_progress(&src, &out_dir, proxy::ProxyCodec::Mjpeg, 720, dur, |p| {
-            set_job(&app, id, |j| j.progress = p);
-            if last.elapsed() > Duration::from_millis(250) {
-                last = Instant::now();
-                notify(&app);
-            }
-        });
+        let res = proxy::make_proxy_with_progress(
+            &src,
+            &out_dir,
+            proxy::ProxyCodec::Mjpeg,
+            720,
+            dur,
+            |p| {
+                set_job(&app, id, |j| j.progress = p);
+                if last.elapsed() > Duration::from_millis(250) {
+                    last = Instant::now();
+                    notify(&app);
+                }
+            },
+        );
         let st: S = app.state();
         match res {
             Ok(r) if r.frames_proxy == r.frames_source => {
@@ -268,14 +381,25 @@ fn spawn_proxy(app: tauri::AppHandle, id: Id, src: PathBuf, out_dir: PathBuf, du
                     let mut g = st.session.lock().unwrap();
                     g.as_mut().and_then(|s| {
                         let a = s.editor.project.assets.get_mut(&id)?;
-                        a.proxies = vec![ProxyVariant { path: r.path.to_string_lossy().replace('\\', "/"), codec: "mjpeg".into(), width: 0, height: 720, source_fingerprint: a.fingerprint.clone() }];
+                        a.proxies = vec![ProxyVariant {
+                            path: r.path.to_string_lossy().replace('\\', "/"),
+                            codec: "mjpeg".into(),
+                            width: 0,
+                            height: 720,
+                            source_fingerprint: a.fingerprint.clone(),
+                        }];
                         s.dirty = true;
                         Some(a.clone())
                     })
                 };
                 if let Some(a) = fp {
                     if let Some(src) = preview_source(&a) {
-                        st.preview.lock().unwrap().as_mut().unwrap().set_source(id, src);
+                        st.preview
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .unwrap()
+                            .set_source(id, src);
                     }
                 }
                 set_job(&app, id, |j| {
@@ -283,13 +407,17 @@ fn spawn_proxy(app: tauri::AppHandle, id: Id, src: PathBuf, out_dir: PathBuf, du
                     j.progress = 1.0
                 });
             }
-            Ok(r) => set_job(&app, id, |j| {
-                j.state = "failed";
-                j.error = Some(format!("Jumlah frame proxy ({}) berbeda dari sumber ({}). Preview memakai file asli.", r.frames_proxy, r.frames_source));
-            }),
+            Ok(r) => {
+                set_job(&app, id, |j| {
+                    j.state = "failed";
+                    j.error = Some(format!("Jumlah frame proxy ({}) berbeda dari sumber ({}). Preview memakai file asli.", r.frames_proxy, r.frames_source));
+                })
+            }
             Err(e) => set_job(&app, id, |j| {
                 j.state = "failed";
-                j.error = Some(format!("Proxy gagal dibuat: {e}. Preview memakai file asli."));
+                j.error = Some(format!(
+                    "Proxy gagal dibuat: {e}. Preview memakai file asli."
+                ));
             }),
         }
         save_now(&app);
@@ -302,8 +430,19 @@ fn retry_proxy(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<(), String>
     let (src, out, dur) = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
-        let a = s.editor.project.assets.get(&asset_id).ok_or("Media tidak ditemukan")?;
-        (PathBuf::from(&a.path), cache_dir(&s.path), a.duration(StreamKind::Video).map(|d| d.to_f64()).unwrap_or(0.0))
+        let a = s
+            .editor
+            .project
+            .assets
+            .get(&asset_id)
+            .ok_or("Media tidak ditemukan")?;
+        (
+            PathBuf::from(&a.path),
+            cache_dir(&s.path),
+            a.duration(StreamKind::Video)
+                .map(|d| d.to_f64())
+                .unwrap_or(0.0),
+        )
     };
     set_job(&app, asset_id, |j| {
         j.state = "queued";
@@ -315,17 +454,33 @@ fn retry_proxy(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<(), String>
 }
 
 #[tauri::command]
-fn insert_asset(app: tauri::AppHandle, st: S, asset_id: Id, at_frame: i64) -> Result<Value, String> {
+fn insert_asset(
+    app: tauri::AppHandle,
+    st: S,
+    asset_id: Id,
+    at_frame: i64,
+) -> Result<Value, String> {
     let cmd = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
-        let a = s.editor.project.assets.get(&asset_id).ok_or("Media tidak ditemukan")?;
+        let a = s
+            .editor
+            .project
+            .assets
+            .get(&asset_id)
+            .ok_or("Media tidak ditemukan")?;
         let fps = s.editor.sequence(s.seq).unwrap().frame_rate;
         let mut clips = vec![];
         let mut dur = None;
         for (kind, track) in [(StreamKind::Video, s.v1), (StreamKind::Audio, s.a1)] {
             if let Some(d) = a.duration(kind) {
-                clips.push(ClipSpec { clip_id: new_id(), track_id: track, asset_id, kind, source_in: Rational::ZERO });
+                clips.push(ClipSpec {
+                    clip_id: new_id(),
+                    track_id: track,
+                    asset_id,
+                    kind,
+                    source_in: Rational::ZERO,
+                });
                 dur = Some(dur.map_or(d, |x: Rational| x.min(d)));
             }
         }
@@ -333,7 +488,12 @@ fn insert_asset(app: tauri::AppHandle, st: S, asset_id: Id, at_frame: i64) -> Re
         if frames <= 0 {
             return Err("Media lebih pendek dari satu frame".into());
         }
-        Command::PlaceClips { clips, at: frames_to_time(at_frame.max(0), fps), duration: frames_to_time(frames, fps), mode: PlaceMode::Insert }
+        Command::PlaceClips {
+            clips,
+            at: frames_to_time(at_frame.max(0), fps),
+            duration: frames_to_time(frames, fps),
+            mode: PlaceMode::Insert,
+        }
     };
     commit(&app, "Sisipkan klip", vec![cmd])
 }
@@ -341,26 +501,65 @@ fn insert_asset(app: tauri::AppHandle, st: S, asset_id: Id, at_frame: i64) -> Re
 #[tauri::command]
 fn blade(app: tauri::AppHandle, st: S, at_frame: i64) -> Result<Value, String> {
     let fps = seq_fps(&st)?;
-    commit(&app, "Potong", vec![Command::Blade { at: frames_to_time(at_frame, fps), track_ids: None }])
+    commit(
+        &app,
+        "Potong",
+        vec![Command::Blade {
+            at: frames_to_time(at_frame, fps),
+            track_ids: None,
+        }],
+    )
 }
 
 #[tauri::command]
-fn ripple_delete(app: tauri::AppHandle, st: S, in_frame: i64, out_frame: i64) -> Result<Value, String> {
+fn ripple_delete(
+    app: tauri::AppHandle,
+    st: S,
+    in_frame: i64,
+    out_frame: i64,
+) -> Result<Value, String> {
     if out_frame <= in_frame {
         return Err("Titik Out harus setelah titik In".into());
     }
     let fps = seq_fps(&st)?;
-    commit(&app, "Hapus rentang", vec![Command::RippleDelete { range: TimeRange::from_bounds(frames_to_time(in_frame, fps), frames_to_time(out_frame, fps)) }])
+    commit(
+        &app,
+        "Hapus rentang",
+        vec![Command::RippleDelete {
+            range: TimeRange::from_bounds(
+                frames_to_time(in_frame, fps),
+                frames_to_time(out_frame, fps),
+            ),
+        }],
+    )
 }
 
 #[tauri::command]
 fn delete_clip(app: tauri::AppHandle, clip_id: Id, ripple: bool) -> Result<Value, String> {
-    commit(&app, "Hapus klip", vec![Command::DeleteClip { clip_id, ripple }])
+    commit(
+        &app,
+        "Hapus klip",
+        vec![Command::DeleteClip { clip_id, ripple }],
+    )
 }
 
 #[tauri::command]
-fn set_track(app: tauri::AppHandle, track_id: Id, locked: Option<bool>, muted: Option<bool>) -> Result<Value, String> {
-    commit(&app, "Status track", vec![Command::SetTrackState { track_id, locked, muted, solo: None }])
+fn set_track(
+    app: tauri::AppHandle,
+    track_id: Id,
+    locked: Option<bool>,
+    muted: Option<bool>,
+) -> Result<Value, String> {
+    commit(
+        &app,
+        "Status track",
+        vec![Command::SetTrackState {
+            track_id,
+            locked,
+            muted,
+            solo: None,
+        }],
+    )
 }
 
 fn seq_fps(st: &AppState) -> Result<Rational, String> {
@@ -382,7 +581,12 @@ fn history_step(app: &tauri::AppHandle, st: &AppState, undo: bool) -> Result<Val
     {
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
-        if undo { s.editor.undo() } else { s.editor.redo() }.map_err(err)?;
+        if undo {
+            s.editor.undo()
+        } else {
+            s.editor.redo()
+        }
+        .map_err(err)?;
         // undo/redo are not journal entries; persist the whole manifest now
         s.dirty = true;
     }
@@ -427,28 +631,331 @@ fn frame_response(st: &AppState, k: i64) -> tauri::http::Response<Vec<u8>> {
     let t = Instant::now();
     let plan = {
         let g = st.session.lock().unwrap();
-        g.as_ref().map(|s| render::plan(s.editor.sequence(s.seq).unwrap()))
+        g.as_ref()
+            .map(|s| render::plan(s.editor.sequence(s.seq).unwrap()))
     };
     let resp = |status: u16, body: Vec<u8>, w: u32, h: u32, extra: &str| {
         tauri::http::Response::builder()
             .status(status)
             .header("Content-Type", "application/octet-stream")
             .header("Access-Control-Allow-Origin", "*")
-            .header("Access-Control-Expose-Headers", "X-Width, X-Height, X-Decode-Ms, X-Error")
+            .header(
+                "Access-Control-Expose-Headers",
+                "X-Width, X-Height, X-Decode-Ms, X-Error",
+            )
             .header("X-Width", w.to_string())
             .header("X-Height", h.to_string())
-            .header("X-Decode-Ms", format!("{:.2}", t.elapsed().as_secs_f64() * 1e3))
+            .header(
+                "X-Decode-Ms",
+                format!("{:.2}", t.elapsed().as_secs_f64() * 1e3),
+            )
             .header("X-Error", extra)
             .body(body)
             .unwrap()
     };
-    let Some(plan) = plan else { return resp(409, vec![], 0, 0, "no project") };
+    let Some(plan) = plan else {
+        return resp(409, vec![], 0, 0, "no project");
+    };
     let mut pg = st.preview.lock().unwrap();
-    let Some(pv) = pg.as_mut() else { return resp(409, vec![], 0, 0, "no preview") };
+    let Some(pv) = pg.as_mut() else {
+        return resp(409, vec![], 0, 0, "no preview");
+    };
     match pv.frame(&plan, k) {
         Ok(f) => resp(200, f.rgba, f.width, f.height, ""),
         Err(e) => resp(500, vec![], 0, 0, &e.to_string().replace(['\n', '\r'], " ")),
     }
+}
+
+// ---------- native viewer ----------
+
+#[tauri::command]
+fn viewer_info(st: S) -> Value {
+    let g = st.viewer.lock().unwrap();
+    match g.as_ref() {
+        Some(v) => {
+            json!({ "native": true, "adapter": v.adapter, "backend": v.backend, "format": v.surface_format })
+        }
+        None => json!({ "native": false, "error": *st.viewer_error.lock().unwrap() }),
+    }
+}
+
+/// Viewer panel rectangle in physical pixels, reported by the UI on layout.
+#[tauri::command]
+fn viewer_rect(st: S, x: f64, y: f64, w: f64, h: f64) {
+    let mut g = st.viewer.lock().unwrap();
+    if let Some(v) = g.as_mut() {
+        v.set_rect([
+            x.max(0.0).round() as u32,
+            y.max(0.0).round() as u32,
+            w.max(0.0).round() as u32,
+            h.max(0.0).round() as u32,
+        ]);
+        let _ = v.present();
+    }
+}
+
+struct Shown {
+    decode_ms: f64,
+    upload_ms: f64,
+    present_ms: f64,
+    source_frame: Option<i64>,
+}
+
+/// Decode timeline frame `k` and draw it on the native surface.
+fn show_native(st: &AppState, k: i64) -> Result<Shown, String> {
+    let plan = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
+        render::plan(s.editor.sequence(s.seq).unwrap())
+    };
+    let t0 = Instant::now();
+    let f = {
+        let mut pg = st.preview.lock().unwrap();
+        let pv = pg.as_mut().ok_or("Preview belum siap")?;
+        pv.frame(&plan, k).map_err(err)?
+    };
+    let t1 = Instant::now();
+    let mut vg = st.viewer.lock().unwrap();
+    let v = vg.as_mut().ok_or("Viewer native tidak aktif")?;
+    v.upload(&f.rgba, f.width, f.height);
+    let t2 = Instant::now();
+    v.present().map_err(err)?;
+    let t3 = Instant::now();
+    Ok(Shown {
+        decode_ms: (t1 - t0).as_secs_f64() * 1e3,
+        upload_ms: (t2 - t1).as_secs_f64() * 1e3,
+        present_ms: (t3 - t2).as_secs_f64() * 1e3,
+        source_frame: f.source_frame,
+    })
+}
+
+#[tauri::command(async)]
+fn viewer_show(st: S, k: i64) -> Result<Value, String> {
+    let r = show_native(&st, k)?;
+    Ok(
+        json!({ "decode_ms": r.decode_ms, "upload_ms": r.upload_ms, "present_ms": r.present_ms, "source_frame": r.source_frame }),
+    )
+}
+
+fn init_viewer(app: &tauri::AppHandle) {
+    let st: S = app.state();
+    if std::env::var("ALUR_VIEWER").as_deref() == Ok("canvas") {
+        *st.viewer_error.lock().unwrap() = Some("dimatikan lewat ALUR_VIEWER=canvas".into());
+        return;
+    }
+    // WebKitGTK paints its widget into the toplevel X window, so there is
+    // no surface underneath to show through; Linux keeps the canvas path.
+    if cfg!(target_os = "linux") && std::env::var("ALUR_VIEWER").as_deref() != Ok("native") {
+        *st.viewer_error.lock().unwrap() = Some("Linux memakai viewer canvas".into());
+        return;
+    }
+    let Some(win) = app.get_webview_window("main") else {
+        *st.viewer_error.lock().unwrap() = Some("jendela utama tidak ditemukan".into());
+        return;
+    };
+    #[cfg(windows)]
+    allow_draw_under_children(&win);
+    let size = win
+        .inner_size()
+        .unwrap_or(tauri::PhysicalSize::new(1440, 900));
+    match NativeViewer::new(win.clone(), size.width, size.height) {
+        Ok(mut v) => {
+            let _ = v.present();
+            *st.viewer.lock().unwrap() = Some(v);
+        }
+        Err(e) => *st.viewer_error.lock().unwrap() = Some(format!("{e:#}")),
+    }
+}
+
+/// The surface belongs to the window; WebView2 is a child HWND on top of
+/// it. Without WS_CLIPCHILDREN cleared, the parent never paints under the
+/// child, so the transparent region would show nothing (wry wgpu example
+/// does the same through winit's `with_clip_children(false)`).
+#[cfg(windows)]
+fn allow_draw_under_children(win: &tauri::WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let h = hwnd.0 as _;
+            let style = GetWindowLongPtrW(h, GWL_STYLE);
+            SetWindowLongPtrW(h, GWL_STYLE, style & !(WS_CLIPCHILDREN as isize));
+        }
+    }
+}
+
+// ---------- viewer self-test (CI evidence on macOS / Windows) ----------
+
+fn pct(v: &mut Vec<f64>, p: f64) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[((v.len() - 1) as f64 * p).round() as usize]
+}
+
+/// ALUR_VIEWER_SELFTEST=<report.json> ALUR_SELFTEST_MEDIA=<file>:
+/// build a project with the file on V1, prove the GPU path keeps the frame
+/// code intact, play 10 s against the wall clock, hold the picture for a
+/// screenshot, write the report and quit.
+fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
+    let st: S = app.state();
+    let mut report = json!({ "started_utc_unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "os": std::env::consts::OS, "arch": std::env::consts::ARCH });
+    let result = (|| -> Result<(), String> {
+        report["viewer"] = viewer_info(app.state());
+        let dir = out
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(format!("selftest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        create_project(
+            app.clone(),
+            app.state(),
+            dir.to_string_lossy().into(),
+            "Selftest".into(),
+        )?;
+        import_media(
+            app.clone(),
+            app.state(),
+            vec![media.to_string_lossy().into()],
+        )?;
+        // wait for the 720p proxy so playback reads what users will read
+        let t = Instant::now();
+        loop {
+            let state = st
+                .jobs
+                .lock()
+                .unwrap()
+                .first()
+                .map(|j| (j.state, j.error.clone()));
+            match state {
+                Some(("completed", _)) => break,
+                Some(("failed", e)) => {
+                    report["proxy_error"] = json!(e);
+                    break;
+                }
+                _ if t.elapsed() > Duration::from_secs(300) => return Err("proxy timeout".into()),
+                _ => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+        report["proxy_s"] = json!(t.elapsed().as_secs_f64());
+        let asset = *st
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .editor
+            .project
+            .assets
+            .keys()
+            .next()
+            .ok_or("no asset")?;
+        let snap = insert_asset(app.clone(), app.state(), asset, 0)?;
+        let total = snap["duration_frames"].as_i64().unwrap_or(0);
+        report["timeline_frames"] = json!(total);
+        std::thread::sleep(Duration::from_secs(3)); // let the UI lay out and report the panel
+        if !st.native() {
+            return Err(format!(
+                "viewer native tidak aktif: {:?}",
+                st.viewer_error.lock().unwrap()
+            ));
+        }
+        {
+            let g = st.viewer.lock().unwrap();
+            let v = g.as_ref().unwrap();
+            report["panel_rect_px"] = json!(v.rect());
+            report["surface_px"] = json!(v.surface_size());
+        }
+
+        // 1. correctness: the frame code read back after the GPU pass must
+        // equal the source frame the decoder produced
+        let (mut checked, mut exact) = (0, 0);
+        let mut mismatches = vec![];
+        for k in (0..total.min(250)).step_by(10) {
+            let shown = show_native(&st, k)?;
+            let (rgba, w, h) = st
+                .viewer
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .readback()
+                .map_err(err)?;
+            let gray: Vec<u8> = rgba
+                .chunks(4)
+                .map(|p| ((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3) as u8)
+                .collect();
+            let vf = alur_media::decode::VideoFrame {
+                index: k,
+                width: w,
+                height: h,
+                stride: w as usize,
+                data: gray,
+            };
+            let code = alur_media::verify::read_code(&vf).map(|(f, _)| f as i64);
+            checked += 1;
+            if code.is_some() && code == shown.source_frame {
+                exact += 1;
+            } else {
+                mismatches
+                    .push(json!({ "k": k, "decoded": shown.source_frame, "read_back": code }));
+            }
+        }
+        report["gpu_readback"] =
+            json!({ "checked": checked, "exact": exact, "mismatches": mismatches });
+
+        // 2. playback: 250 frames (10 s at 25 fps) paced by the wall clock;
+        // a frame is late when decode+upload+present finishes after its slot
+        let n = total.min(250);
+        let (mut dec, mut up, mut pres, mut tot) = (vec![], vec![], vec![], vec![]);
+        let mut late = 0;
+        let t0 = Instant::now();
+        for k in 0..n {
+            let slot = t0 + Duration::from_millis(40 * k as u64);
+            if let Some(d) = slot.checked_duration_since(Instant::now()) {
+                std::thread::sleep(d);
+            }
+            let a = Instant::now();
+            let r = show_native(&st, k)?;
+            let done = Instant::now();
+            if done > slot + Duration::from_millis(40) {
+                late += 1;
+            }
+            dec.push(r.decode_ms);
+            up.push(r.upload_ms);
+            pres.push(r.present_ms);
+            tot.push((done - a).as_secs_f64() * 1e3);
+        }
+        report["playback"] = json!({
+            "frames": n, "late": late, "frame_w": NATIVE_W, "frame_h": NATIVE_H,
+            "wall_s": t0.elapsed().as_secs_f64(),
+            "decode_ms_p50": pct(&mut dec, 0.5), "decode_ms_p95": pct(&mut dec, 0.95),
+            "upload_ms_p50": pct(&mut up, 0.5), "upload_ms_p95": pct(&mut up, 0.95),
+            "present_ms_p50": pct(&mut pres, 0.5), "present_ms_p95": pct(&mut pres, 0.95),
+            "total_ms_p50": pct(&mut tot, 0.5), "total_ms_p95": pct(&mut tot, 0.95),
+        });
+        // 3. hold a known frame so CI can take a screenshot of the window
+        show_native(&st, 100.min(total - 1))?;
+        // CI waits for this file, then takes the screenshot
+        let _ = std::fs::write(out.with_extension("hold"), b"hold");
+        let hold: u64 = std::env::var("ALUR_SELFTEST_HOLD_S")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(12);
+        std::thread::sleep(Duration::from_secs(hold));
+        Ok(())
+    })();
+    match result {
+        Ok(()) => report["ok"] = json!(true),
+        Err(e) => {
+            report["ok"] = json!(false);
+            report["error"] = json!(e);
+        }
+    }
+    let _ = std::fs::write(&out, serde_json::to_vec_pretty(&report).unwrap());
+    app.exit(if report["ok"] == json!(true) { 0 } else { 1 });
 }
 
 fn main() {
@@ -463,10 +970,16 @@ fn main() {
             std::thread::spawn(move || {
                 let st: S = app.state();
                 // /frame/<k>
-                let k = path.trim_start_matches('/').strip_prefix("frame/").and_then(|x| x.parse::<i64>().ok());
+                let k = path
+                    .trim_start_matches('/')
+                    .strip_prefix("frame/")
+                    .and_then(|x| x.parse::<i64>().ok());
                 // /bench/<bytes>: diagnostics for the shell spike, measures
                 // the cost of moving a frame-sized body into the webview
-                let bench = path.trim_start_matches('/').strip_prefix("bench/").and_then(|x| x.parse::<usize>().ok());
+                let bench = path
+                    .trim_start_matches('/')
+                    .strip_prefix("bench/")
+                    .and_then(|x| x.parse::<usize>().ok());
                 let r = match (k, bench) {
                     (_, Some(n)) => tauri::http::Response::builder()
                         .header("Content-Type", "application/octet-stream")
@@ -474,19 +987,39 @@ fn main() {
                         .body(vec![0u8; n.min(64 << 20)])
                         .unwrap(),
                     (Some(k), _) => frame_response(&st, k),
-                    (None, None) => tauri::http::Response::builder().status(404).body(vec![]).unwrap(),
+                    (None, None) => tauri::http::Response::builder()
+                        .status(404)
+                        .body(vec![])
+                        .unwrap(),
                 };
                 responder.respond(r);
             });
         })
+        .on_window_event(|win, ev| {
+            if let tauri::WindowEvent::Resized(size) = ev {
+                let st: S = win.state();
+                let mut g = st.viewer.lock().unwrap();
+                if let Some(v) = g.as_mut() {
+                    v.resize(size.width, size.height);
+                    let _ = v.present();
+                }
+            }
+        })
         .setup(move |app| {
+            init_viewer(app.handle());
             // Autosave: the journal is written on every commit; the full
             // manifest is rewritten at most every 10 s when something changed.
             let handle = app.handle().clone();
             let st = autosave_state.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(2));
-                let due = st.session.lock().unwrap().as_ref().map(|s| s.dirty && s.last_save.elapsed() > Duration::from_secs(10)).unwrap_or(false);
+                let due = st
+                    .session
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|s| s.dirty && s.last_save.elapsed() > Duration::from_secs(10))
+                    .unwrap_or(false);
                 if due {
                     save_now(&handle);
                     notify(&handle);
@@ -498,10 +1031,36 @@ fn main() {
                     let _ = install_session(&st, ed, PathBuf::from(p));
                 }
             }
+            if let (Ok(out), Ok(media)) = (
+                std::env::var("ALUR_VIEWER_SELFTEST"),
+                std::env::var("ALUR_SELFTEST_MEDIA"),
+            ) {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    viewer_selftest(h, PathBuf::from(out), PathBuf::from(media))
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            create_project, open_project, get_state, import_media, retry_proxy, insert_asset, blade, ripple_delete, delete_clip, set_track, undo, redo, save, report_metrics, take_metrics
+            create_project,
+            open_project,
+            get_state,
+            import_media,
+            retry_proxy,
+            insert_asset,
+            blade,
+            ripple_delete,
+            delete_clip,
+            set_track,
+            undo,
+            redo,
+            save,
+            report_metrics,
+            take_metrics,
+            viewer_info,
+            viewer_rect,
+            viewer_show
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alur Studio");

@@ -1,4 +1,3 @@
-# Not yet run: the repository has not been pushed anywhere.
 name: ci
 on: [push, pull_request]
 jobs:
@@ -60,11 +59,63 @@ jobs:
       # bindgen in ffmpeg-sys-next's build script overflowed the default 1 MB
       # main-thread stack on windows-latest; give build scripts 8 MB
       - if: runner.os == 'Windows'
-        run: cargo build --release -p alur-app --locked
+        run: cargo build --release -p alur-app -p alur-spike --locked
         env:
           RUSTFLAGS: "-C link-arg=/STACK:8388608"
       - if: runner.os != 'Windows'
-        run: cargo build --release -p alur-app --locked
+        run: cargo build --release -p alur-app -p alur-spike --locked
+      # Native viewer self-test: GPU surface under the webview. The app
+      # builds a project from a frame-coded fixture, checks the frame code
+      # after the GPU pass, plays 10 s, then holds a frame for a screenshot.
+      - name: Fixture (macOS, libx264)
+        if: runner.os == 'macOS'
+        run: ./target/release/alur-spike fixture --dir work/fixture --secs 20
+      - name: Fixture (Windows, LGPL build has no libx264)
+        if: runner.os == 'Windows'
+        run: ./target/release/alur-spike fixture --dir work/fixture --secs 20
+        env:
+          ALUR_FIXTURE_VCODEC: mpeg4
+      - name: Viewer self-test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p work/viewer
+          ALUR_VIEWER_SELFTEST=$PWD/work/viewer/report.json ALUR_SELFTEST_MEDIA=$PWD/work/fixture/camA.mp4 ./target/release/alur-app > work/viewer/app.log 2>&1 &
+          APP_PID=$!
+          for i in $(seq 1 240); do [ -f work/viewer/report.hold ] && break; sleep 1; done
+          sleep 2
+          screencapture -x work/viewer/screen-macos.png || echo "screencapture failed"
+          wait $APP_PID; code=$?
+          cat work/viewer/report.json || true
+          exit $code
+      - name: Viewer self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force work/viewer | Out-Null
+          $env:ALUR_VIEWER_SELFTEST = "$PWD\work\viewer\report.json"
+          $env:ALUR_SELFTEST_MEDIA = "$PWD\work\fixture\camA.mp4"
+          $p = Start-Process -FilePath .\target\release\alur-app.exe -PassThru
+          for ($i = 0; $i -lt 240; $i++) { if (Test-Path work/viewer/report.hold) { break }; Start-Sleep 1 }
+          Start-Sleep 2
+          try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD\work\viewer\screen-windows.png")
+          } catch { Write-Host "screenshot failed: $_" }
+          $p.WaitForExit()
+          Get-Content work/viewer/report.json
+          exit $p.ExitCode
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewer-selftest-${{ runner.os }}
+          path: |
+            work/viewer/*.json
+            work/viewer/*.png
+            work/viewer/*.log
   app-e2e-linux:
     runs-on: ubuntu-24.04
     steps:

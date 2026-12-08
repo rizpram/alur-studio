@@ -47,6 +47,14 @@ fn main() -> Result<()> {
         }
         Some("run") => run(&args),
         Some("sync-cases") => sync_cases(),
+        // fixture only, for jobs that need media but not the whole spike
+        Some("fixture") => {
+            let dir = PathBuf::from(arg(&args, "--dir").unwrap_or("work/fixture".into()));
+            let secs: f64 = arg(&args, "--secs").map(|s| s.parse().unwrap()).unwrap_or(30.0);
+            let m = fixture::generate(&dir, secs, 20261208, fixture::default_cameras(secs, 0.0))?;
+            println!("{}", serde_json::to_string_pretty(&m)?);
+            Ok(())
+        }
         _ => {
             eprintln!("usage: alur-spike run [--dir work] [--secs 120] [--play-secs 60] [--skip-mlt]");
             Ok(())
