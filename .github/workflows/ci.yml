@@ -57,7 +57,14 @@ jobs:
           $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
           "FFMPEG_DIR=$dir" | Out-File -Append $env:GITHUB_ENV
           "$dir\bin" | Out-File -Append $env:GITHUB_PATH
-      - run: cargo build --release -p alur-app --locked
+      # bindgen in ffmpeg-sys-next's build script overflowed the default 1 MB
+      # main-thread stack on windows-latest; give build scripts 8 MB
+      - if: runner.os == 'Windows'
+        run: cargo build --release -p alur-app --locked
+        env:
+          RUSTFLAGS: "-C link-arg=/STACK:8388608"
+      - if: runner.os != 'Windows'
+        run: cargo build --release -p alur-app --locked
   app-e2e-linux:
     runs-on: ubuntu-24.04
     steps:
