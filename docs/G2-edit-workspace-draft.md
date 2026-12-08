@@ -20,42 +20,62 @@ producers, no visual direction yet, dial ENERGY 1 / RHYTHM 1 / MOTION 1.*
   lock/mute per track, zoom/fit/scroll, only the visible range is drawn.
 * Undo/redo (buttons, Ctrl+Z / Ctrl+Shift+Z), Ctrl+S, autosave (journal on
   every edit, full save at most every 10 s), recovery after the app is killed.
+* Added later the same day (click-through now 33 steps):
+  * Keyboard clip selection: ArrowUp / ArrowDown select the video / audio clip
+    under the playhead; a hint line lists the trim keys while a clip is selected.
+  * Trim modes on the selected clip: `,` `.` slide, Alt+`,` Alt+`.` slip,
+    `[` `]` roll the cut at its end; Shift = 10 frames. All undoable.
+  * Preview audio from the default output device (mono mix of the audio
+    tracks); forward playback follows the device clock. The transport bar
+    names the device or says why audio is unavailable.
+  * Native viewer on macOS / Windows (see ADR-0002): 1280×720 frames drawn
+    by the GPU under the page. Linux keeps the 640×360 canvas.
 
 ## Not in this draft (deliberately absent, not faked)
 
-* Audio playback (stated in the transport bar), other five workspaces,
-  inspector, trim handles by mouse, multicam UI, subtitle UI, AI panel.
-* Native video surface (see ADR-0002). Mac and Windows UI not run, only built in CI.
+* Other five workspaces, inspector, trim handles by mouse, multicam UI,
+  subtitle UI, AI panel, stereo monitoring, audio meters.
+* Nobody has used the UI on a Mac or Windows machine; CI runners only run
+  the viewer self-test and take a screenshot.
+* Error texts from the edit core are still English (e.g. "no clip directly
+  after this one to roll against").
 
-## Click-through evidence (R-35), 2026-12-08 release build, Linux VM + Xvfb
+## Click-through evidence (R-35), 2026-12-08 release build, Linux VM + Xvfb, 33/33
+
+Run with a PulseAudio null sink as the audio device, so playback follows the audio clock. On this 640×360 canvas path that drops more frames (10 of 126) than the wall-clock run earlier (1 of 128): device position arrives in callback steps and audio decoding shares the 4 vCPUs. The native path does not go through this canvas.
 
     PASS  Start screen shown with no project
     PASS  Create with empty name -> validation  -> Isi nama proyek dulu.
-    PASS  Create project -> Edit workspace opens, file written  -> /home/claude/work/e2e/Uji Klik/Uji Klik.alur
+    PASS  Create project -> Edit workspace opens, file written  -> /tmp/e2e/Uji Klik/Uji Klik.alur
     PASS  Empty bin explains next step  -> Belum ada media di proyek ini. Impor rekaman kamera, recorder, atau B-roll untuk mulai menyusun.
     PASS  Empty viewer note
-    PASS  Import: 2 videos listed, non-media rejected with reason  -> /home/claude/work/e2e/media/catatan.txt: Tidak bisa dibaca sebagai media: cannot open /home/claude/work/e2e/media/catata
+    PASS  Import: 2 videos listed, non-media rejected with reason  -> /tmp/e2e/media/catatan.txt: Tidak bisa dibaca sebagai media: cannot open /tmp/e2e/media/catatan.txt (unsupported or dama
     PASS  Proxy job state visible (queued/running with measured %)
     PASS  Both proxies complete
     PASS  Insert camA -> V1+A1 linked clips  -> duration 2900 frames
     PASS  Viewer shows source frame 0 of camA  -> {"frame":0,"cam":1}
     PASS  Right arrow x10 -> timecode 00:00:00:10, viewer frame 10  -> 00:00:00:10 {"frame":10,"cam":1}
     PASS  Step-back button -> frame 9  -> {"frame":9,"cam":1}
-    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":38,"wanted":128,"width":640,"kind":"playback","engine_ms_p95":5.74,"shown":127,"dropped":1,"engine_ms_p50":3.32,"height":360,"fetch_ms_p50":21.00000000000364}
+    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":43,"audio_underruns":0,"width":640,"height":360,"dropped":10,"fetch_ms_p50":24.000000000007276,"native":false,"wanted":126,"kind":"playback","engine_ms_p95":7.25,"shown":116,"engine_ms_p50":3.85,"audio_clock":true}
     PASS  B key blades V1 and A1 at 00:00:10:00
     PASS  In/Out shown  -> In 00:00:12:00 · Out 00:00:16:00
     PASS  Ripple delete In..Out removes 100 frames on all tracks  -> 2900 -> 2800
     PASS  After ripple, frame 300 shows source frame 400  -> {"frame":400,"cam":1}
     PASS  Undo restores duration
     PASS  Ctrl+Shift+Z redoes
-    PASS  Click on clip selects it, Hapus klip enabled  -> {"x":166,"y":696}
+    PASS  Click on clip selects it, Hapus klip enabled  -> {"x":166,"y":718}
     PASS  Hapus klip removes the linked pair without closing the gap
     PASS  Lock A1 toggles aria-pressed
     PASS  Ripple with locked A1 refused with reason, nothing changed  -> command #0 (ripple_delete) failed: ripple would desync locked track 'A1'
     PASS  Insert camB at playhead, viewer shows camB frame 0  -> {"frame":0,"cam":2}
+    PASS  ArrowUp selects the video clip under the playhead, hint shown  -> camB
+    PASS  Alt+. slips camB by one frame: viewer shows camB frame 11 at the same position  -> {"frame":11,"cam":2}
+    PASS  . slides camB one frame later, sequence length unchanged  -> start 500 -> 501
+    PASS  ] rolls the cut at the end of camB one frame later  -> frames 100 -> 101
+    PASS  Three undos restore camB piece exactly
     PASS  Tab moves focus; focused control has a visible outline  -> {"width":"2px","id":"import-btn","outline":"solid"} next=Sisipkan di playhead
     PASS  Ctrl+S -> Tersimpan
-    PASS  Reopen after kill: journal replayed, last blade kept  -> Proyek dipulihkan: 1 perubahan dari jurnal diterapkan. clips=[6,6]
+    PASS  Reopen after kill: journal replayed, last blade kept  -> Proyek dipulihkan: 1 perubahan dari jurnal diterapkan. clips=[7,7]
     PASS  Moved camB shows offline message, its insert button disabled
 
 Screenshots: `docs/screens/`.

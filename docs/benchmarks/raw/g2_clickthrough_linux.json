@@ -12,7 +12,7 @@
   {
     "step": "Create project -> Edit workspace opens, file written",
     "ok": true,
-    "detail": "/home/claude/work/e2e/Uji Klik/Uji Klik.alur"
+    "detail": "/tmp/e2e/Uji Klik/Uji Klik.alur"
   },
   {
     "step": "Empty bin explains next step",
@@ -27,7 +27,7 @@
   {
     "step": "Import: 2 videos listed, non-media rejected with reason",
     "ok": true,
-    "detail": "/home/claude/work/e2e/media/catatan.txt: Tidak bisa dibaca sebagai media: cannot open /home/claude/work/e2e/media/catata"
+    "detail": "/tmp/e2e/media/catatan.txt: Tidak bisa dibaca sebagai media: cannot open /tmp/e2e/media/catatan.txt (unsupported or dama"
   },
   {
     "step": "Proxy job state visible (queued/running with measured %)",
@@ -62,7 +62,7 @@
   {
     "step": "Play/pause button plays then stops",
     "ok": true,
-    "detail": "{\"fetch_ms_p95\":38,\"wanted\":128,\"width\":640,\"kind\":\"playback\",\"engine_ms_p95\":5.74,\"shown\":127,\"dropped\":1,\"engine_ms_p50\":3.32,\"height\":360,\"fetch_ms_p50\":21.00000000000364}"
+    "detail": "{\"fetch_ms_p95\":43,\"audio_underruns\":0,\"width\":640,\"height\":360,\"dropped\":10,\"fetch_ms_p50\":24.000000000007276,\"native\":false,\"wanted\":126,\"kind\":\"playback\",\"engine_ms_p95\":7.25,\"shown\":116,\"engine_ms_p50\":3.85,\"audio_clock\":true}"
   },
   {
     "step": "B key blades V1 and A1 at 00:00:10:00",
@@ -97,7 +97,7 @@
   {
     "step": "Click on clip selects it, Hapus klip enabled",
     "ok": true,
-    "detail": "{\"x\":166,\"y\":696}"
+    "detail": "{\"x\":166,\"y\":718}"
   },
   {
     "step": "Hapus klip removes the linked pair without closing the gap",
@@ -120,6 +120,31 @@
     "detail": "{\"frame\":0,\"cam\":2}"
   },
   {
+    "step": "ArrowUp selects the video clip under the playhead, hint shown",
+    "ok": true,
+    "detail": "camB"
+  },
+  {
+    "step": "Alt+. slips camB by one frame: viewer shows camB frame 11 at the same position",
+    "ok": true,
+    "detail": "{\"frame\":11,\"cam\":2}"
+  },
+  {
+    "step": ". slides camB one frame later, sequence length unchanged",
+    "ok": true,
+    "detail": "start 500 -> 501"
+  },
+  {
+    "step": "] rolls the cut at the end of camB one frame later",
+    "ok": true,
+    "detail": "frames 100 -> 101"
+  },
+  {
+    "step": "Three undos restore camB piece exactly",
+    "ok": true,
+    "detail": ""
+  },
+  {
     "step": "Tab moves focus; focused control has a visible outline",
     "ok": true,
     "detail": "{\"width\":\"2px\",\"id\":\"import-btn\",\"outline\":\"solid\"} next=Sisipkan di playhead"
@@ -132,7 +157,7 @@
   {
     "step": "Reopen after kill: journal replayed, last blade kept",
     "ok": true,
-    "detail": "Proyek dipulihkan: 1 perubahan dari jurnal diterapkan. clips=[6,6]"
+    "detail": "Proyek dipulihkan: 1 perubahan dari jurnal diterapkan. clips=[7,7]"
   },
   {
     "step": "Moved camB shows offline message, its insert button disabled",

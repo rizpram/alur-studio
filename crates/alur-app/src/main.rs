@@ -63,6 +63,8 @@ struct AppState {
     viewer_error: Mutex<Option<String>>,
     audio: Mutex<Option<AudioOut>>,
     audio_error: Mutex<Option<String>>,
+    /// last viewer_rect call as received from the page (diagnostics)
+    last_rect_call: Mutex<Option<Value>>,
 }
 
 impl AppState {
@@ -978,6 +980,14 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             let v = g.as_ref().unwrap();
             report["panel_rect_px"] = json!(v.rect());
             report["surface_px"] = json!(v.surface_size());
+            report["rect_call"] = json!(*st.last_rect_call.lock().unwrap());
+            if let Some(w) = app.get_webview_window("main") {
+                report["window"] = json!({
+                    "inner": w.inner_size().ok().map(|s| [s.width, s.height]),
+                    "outer": w.outer_size().ok().map(|s| [s.width, s.height]),
+                    "scale": w.scale_factor().ok(),
+                });
+            }
         }
 
         // 1. correctness: the frame code read back after the GPU pass must
