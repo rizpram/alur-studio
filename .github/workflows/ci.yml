@@ -5,14 +5,14 @@ jobs:
   core:
     strategy:
       matrix:
-        os: [macos-14, windows-latest, ubuntu-24.04]
+        os: [macos-15, windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
       - run: cargo test -p alur-core --locked
   media-macos-arm64:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       # Homebrew's ffmpeg is a GPL build: fine for CI, not for shipping.
@@ -28,8 +28,8 @@ jobs:
       - name: FFmpeg shared libs (LGPL build) + ffmpeg CLI
         shell: pwsh
         run: |
-          # Placeholder source, verify before relying on it.
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip"
+          # BtbN LGPL shared build; FFmpeg 8.1 (ffmpeg-next 9.x targets up to 8.x).
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip"
           Invoke-WebRequest $url -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
           $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
