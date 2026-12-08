@@ -833,6 +833,19 @@ fn disable_app_nap() {
     std::mem::forget(act);
 }
 
+/// Size of the layer wgpu draws into. On macOS the Metal layer covers the
+/// whole window frame (title bar included: the first CI screenshot showed
+/// the picture shifted up and stretched by its height), elsewhere it is
+/// the client area.
+fn surface_size(win: &tauri::WebviewWindow) -> tauri::PhysicalSize<u32> {
+    let fallback = tauri::PhysicalSize::new(1440, 900);
+    if cfg!(target_os = "macos") {
+        win.outer_size().unwrap_or(fallback)
+    } else {
+        win.inner_size().unwrap_or(fallback)
+    }
+}
+
 fn init_viewer(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
     if std::env::var("ALUR_APP_NAP").as_deref() != Ok("allow") {
@@ -855,9 +868,7 @@ fn init_viewer(app: &tauri::AppHandle) {
     };
     #[cfg(windows)]
     allow_draw_under_children(&win);
-    let size = win
-        .inner_size()
-        .unwrap_or(tauri::PhysicalSize::new(1440, 900));
+    let size = surface_size(&win);
     match NativeViewer::new(win.clone(), size.width, size.height) {
         Ok(mut v) => {
             let _ = v.present();
@@ -1132,7 +1143,11 @@ fn main() {
                 let st: S = win.state();
                 let mut g = st.viewer.lock().unwrap();
                 if let Some(v) = g.as_mut() {
-                    v.resize(size.width, size.height);
+                    let _ = size;
+                    if let Some(w) = win.app_handle().get_webview_window("main") {
+                        let s = surface_size(&w);
+                        v.resize(s.width, s.height);
+                    }
                     let _ = v.present();
                 }
             }
