@@ -68,7 +68,7 @@ Block 1, Hard Gate
 * R-17 / R-18 / R-36 / R-38 PASS: no statistics, testimonials or claims; every number shown (timecode, durations, proxy %) is measured.
 * R-23 PASS: app icon is a plain grey square placeholder, no logo was designed.
 * R-24 PASS: only the Edit workspace label is shown; the other five are not listed until they exist.
-* R-25 PASS: text pairs 5.6:1 to 15.5:1, disabled button text 4.6:1 (computed).
+* R-25 PASS: text pairs 5.6:1 to 15.5:1, disabled button text 4.95:1 (computed).
 * R-26 PASS: every button has a handler; each was exercised in the click-through except "Coba buat proxy lagi" (no failing proxy in the run; verified by code inspection: calls `retry_proxy`).
 * R-27 PASS: empty (bin, viewer, timeline), loading (proxy progress, "Memuat frame"), error (toast, proxy failure, offline media, frame error note).
 * R-32 PASS: all controls are buttons/inputs; visible 2px focus outline checked in the run; Space/Enter keep native meaning on focused buttons. Clip selection is mouse-only so far: logged as a gap below.
