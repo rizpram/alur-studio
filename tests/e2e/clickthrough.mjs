@@ -211,6 +211,38 @@ try {
   code = await viewerCode(b);
   record('Insert camB at playhead, viewer shows camB frame 0', code && code.cam === 2 && code.frame === 0, JSON.stringify(code));
 
+  // keyboard-only clip selection, then slip / slide / roll on camB. Cut
+  // camB at 600 first so its first piece has source handles on both sides.
+  await seekTo(b, 600);
+  await b.keys('b');
+  await sleep(300);
+  await seekTo(b, 510);
+  await b.keys('ArrowUp');
+  await sleep(200);
+  const clipAt = (st, f) => st.tracks.find((t) => t.kind === 'video').clips.find((c) => f >= c.start && f < c.start + c.frames);
+  let st0 = await state(b);
+  const camB = clipAt(st0, 510);
+  record('ArrowUp selects the video clip under the playhead, hint shown', camB && camB.name === 'camB' && await visible(b, '#sel-hint'), camB && camB.name);
+  await b.keys(['Alt', '.']);
+  await sleep(500);
+  code = await viewerCode(b);
+  record('Alt+. slips camB by one frame: viewer shows camB frame 11 at the same position', code && code.cam === 2 && code.frame === 11, JSON.stringify(code));
+  await b.keys('.');
+  await sleep(500);
+  let st1 = await state(b);
+  const moved = st1.tracks.find((t) => t.kind === 'video').clips.find((c) => c.id === camB.id);
+  record('. slides camB one frame later, sequence length unchanged', moved.start === camB.start + 1 && st1.duration_frames === st0.duration_frames, `start ${camB.start} -> ${moved.start}`);
+  await b.keys(']');
+  await sleep(500);
+  st1 = await state(b);
+  const rolled = st1.tracks.find((t) => t.kind === 'video').clips.find((c) => c.id === camB.id);
+  record('] rolls the cut at the end of camB one frame later', rolled.frames === camB.frames + 1 && st1.duration_frames === st0.duration_frames, `frames ${camB.frames} -> ${rolled.frames}`);
+  for (let i = 0; i < 3; i++) { await b.keys(['Control', 'z']); await sleep(300); }
+  st1 = await state(b);
+  const back = st1.tracks.find((t) => t.kind === 'video').clips.find((c) => c.id === camB.id);
+  record('Three undos restore camB piece exactly', back.start === camB.start && back.frames === camB.frames);
+  await b.keys('Escape');
+
   // keyboard focus is visible
   const focusInfo = await b.execute(() => {
     document.getElementById('import-btn').focus({ focusVisible: true });

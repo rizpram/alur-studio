@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
+mod audio;
 mod viewer;
+use audio::AudioOut;
 use viewer::NativeViewer;
 
 /// Canvas fallback: frames cross into the webview, so keep them small
@@ -59,6 +61,8 @@ struct AppState {
     metrics: Mutex<Vec<Value>>,
     viewer: Mutex<Option<NativeViewer>>,
     viewer_error: Mutex<Option<String>>,
+    audio: Mutex<Option<AudioOut>>,
+    audio_error: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -78,6 +82,15 @@ fn cache_dir(p: &Path) -> PathBuf {
         .unwrap_or(Path::new("."))
         .join("cache")
         .join("proxy")
+}
+
+/// Audio comes from the original file (proxies carry no audio).
+fn audio_source(st: &AppState, a: &Asset) {
+    if a.stream(StreamKind::Audio).is_some() {
+        if let Some(out) = st.audio.lock().unwrap().as_ref() {
+            out.set_source(a.id, PathBuf::from(&a.path));
+        }
+    }
 }
 
 fn preview_source(a: &Asset) -> Option<PreviewSource> {
@@ -211,6 +224,7 @@ fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), S
         if let Some(src) = preview_source(a) {
             pv.set_source(a.id, src);
         }
+        audio_source(st, a);
     }
     *st.preview.lock().unwrap() = Some(pv);
     st.jobs.lock().unwrap().clear();
@@ -317,6 +331,7 @@ fn import_media(app: tauri::AppHandle, st: S, paths: Vec<String>) -> Result<Valu
         let out_dir = {
             let mut g = st.session.lock().unwrap();
             let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
+            audio_source(&st, &asset);
             if let Some(src) = preview_source(&asset) {
                 st.preview
                     .lock()
@@ -534,6 +549,19 @@ fn ripple_delete(
     )
 }
 
+/// Roll / slip / slide by a number of frames on the selected clip.
+#[tauri::command]
+fn trim_clip(app: tauri::AppHandle, st: S, op: String, clip_id: Id, frames: i64) -> Result<Value, String> {
+    let delta = frames_to_time(frames, seq_fps(&st)?);
+    let (label, cmd) = match op.as_str() {
+        "roll" => ("Geser titik potong", Command::Roll { clip_id, delta }),
+        "slip" => ("Slip isi klip", Command::Slip { clip_id, delta }),
+        "slide" => ("Geser klip", Command::Slide { clip_id, delta }),
+        _ => return Err(format!("Operasi tidak dikenal: {op}")),
+    };
+    commit(&app, label, vec![cmd])
+}
+
 #[tauri::command]
 fn delete_clip(app: tauri::AppHandle, clip_id: Id, ripple: bool) -> Result<Value, String> {
     commit(
@@ -663,6 +691,62 @@ fn frame_response(st: &AppState, k: i64) -> tauri::http::Response<Vec<u8>> {
     match pv.frame(&plan, k) {
         Ok(f) => resp(200, f.rgba, f.width, f.height, ""),
         Err(e) => resp(500, vec![], 0, 0, &e.to_string().replace(['\n', '\r'], " ")),
+    }
+}
+
+// ---------- preview audio ----------
+
+#[tauri::command]
+fn audio_info(st: S) -> Value {
+    match st.audio.lock().unwrap().as_ref() {
+        Some(a) => json!({ "ok": true, "device": a.device, "rate": a.rate, "channels": a.channels }),
+        None => json!({ "ok": false, "error": *st.audio_error.lock().unwrap() }),
+    }
+}
+
+#[tauri::command]
+fn audio_play(st: S, from_frame: i64) -> Result<Value, String> {
+    let plan = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
+        render::plan(s.editor.sequence(s.seq).unwrap())
+    };
+    let g = st.audio.lock().unwrap();
+    let a = g.as_ref().ok_or("Audio tidak tersedia")?;
+    let from = frames_to_time(from_frame, plan.frame_rate).mul(Rational::int(a.rate as i64)).floor();
+    a.play(plan, from);
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+fn audio_stop(st: S) {
+    if let Some(a) = st.audio.lock().unwrap().as_ref() {
+        a.stop();
+    }
+}
+
+/// Position in (fractional) timeline frames of the sample being played.
+#[tauri::command]
+fn audio_pos(st: S) -> Value {
+    let fps = seq_fps(&st).unwrap_or(Rational::int(25));
+    match st.audio.lock().unwrap().as_ref() {
+        Some(a) => {
+            let (smp, running, under) = a.position();
+            json!({ "frame": smp as f64 / a.rate as f64 * fps.to_f64(), "running": running, "underruns": under })
+        }
+        None => json!({ "frame": null, "running": false }),
+    }
+}
+
+fn init_audio(app: &tauri::AppHandle) {
+    let st: S = app.state();
+    if std::env::var("ALUR_AUDIO").as_deref() == Ok("off") {
+        *st.audio_error.lock().unwrap() = Some("dimatikan lewat ALUR_AUDIO=off".into());
+        return;
+    }
+    match AudioOut::open() {
+        Ok(a) => *st.audio.lock().unwrap() = Some(a),
+        Err(e) => *st.audio_error.lock().unwrap() = Some(e),
     }
 }
 
@@ -910,33 +994,65 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
         // a frame is late when decode+upload+present finishes after its slot
         let n = total.min(250);
         let (mut dec, mut up, mut pres, mut tot) = (vec![], vec![], vec![], vec![]);
-        let mut late = 0;
+        let mut late = vec![];
+        let mut oversleep: f64 = 0.0;
         let t0 = Instant::now();
         for k in 0..n {
             let slot = t0 + Duration::from_millis(40 * k as u64);
             if let Some(d) = slot.checked_duration_since(Instant::now()) {
                 std::thread::sleep(d);
+                oversleep = oversleep.max(Instant::now().saturating_duration_since(slot).as_secs_f64() * 1e3);
             }
             let a = Instant::now();
             let r = show_native(&st, k)?;
             let done = Instant::now();
             if done > slot + Duration::from_millis(40) {
-                late += 1;
+                late.push(json!({ "k": k, "ms_after_slot": (done - slot).as_secs_f64() * 1e3, "own_ms": (done - a).as_secs_f64() * 1e3 }));
             }
             dec.push(r.decode_ms);
             up.push(r.upload_ms);
             pres.push(r.present_ms);
             tot.push((done - a).as_secs_f64() * 1e3);
         }
+        let late_n = late.len();
+        late.truncate(12);
         report["playback"] = json!({
-            "frames": n, "late": late, "frame_w": NATIVE_W, "frame_h": NATIVE_H,
+            "frames": n, "late": late_n, "late_first": late, "frame_w": NATIVE_W, "frame_h": NATIVE_H,
             "wall_s": t0.elapsed().as_secs_f64(),
+            "sleep_overshoot_ms_max": oversleep,
             "decode_ms_p50": pct(&mut dec, 0.5), "decode_ms_p95": pct(&mut dec, 0.95),
             "upload_ms_p50": pct(&mut up, 0.5), "upload_ms_p95": pct(&mut up, 0.95),
-            "present_ms_p50": pct(&mut pres, 0.5), "present_ms_p95": pct(&mut pres, 0.95),
-            "total_ms_p50": pct(&mut tot, 0.5), "total_ms_p95": pct(&mut tot, 0.95),
+            "present_ms_p50": pct(&mut pres, 0.5), "present_ms_p95": pct(&mut pres, 0.95), "present_ms_max": pct(&mut pres, 1.0),
+            "total_ms_p50": pct(&mut tot, 0.5), "total_ms_p95": pct(&mut tot, 0.95), "total_ms_max": pct(&mut tot, 1.0),
         });
-        // 3. hold a known frame so CI can take a screenshot of the window
+        // 3. audio: play 4 s from the start; the device clock must advance at
+        // real time and the feeder must keep up (no underruns)
+        report["audio"] = audio_info(app.state());
+        if let Some(a) = st.audio.lock().unwrap().as_ref() {
+            let plan = {
+                let g = st.session.lock().unwrap();
+                let s = g.as_ref().unwrap();
+                render::plan(s.editor.sequence(s.seq).unwrap())
+            };
+            a.play(plan, 0);
+            let t = Instant::now();
+            while !a.position().1 && t.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let start_latency = t.elapsed().as_secs_f64() * 1e3;
+            let (p0, t0) = (a.position().0, Instant::now());
+            std::thread::sleep(Duration::from_secs(4));
+            let (p1, _, under) = a.position();
+            let wall = t0.elapsed().as_secs_f64();
+            a.stop();
+            report["audio_run"] = json!({
+                "start_ms": start_latency,
+                "device_s": (p1 - p0) as f64 / a.rate as f64,
+                "wall_s": wall,
+                "underrun_callbacks": under,
+            });
+        }
+        // 4. hold a known frame so CI can take a screenshot of the window
         show_native(&st, 100.min(total - 1))?;
         // CI waits for this file, then takes the screenshot
         let _ = std::fs::write(out.with_extension("hold"), b"hold");
@@ -1007,6 +1123,7 @@ fn main() {
         })
         .setup(move |app| {
             init_viewer(app.handle());
+            init_audio(app.handle());
             // Autosave: the journal is written on every commit; the full
             // manifest is rewritten at most every 10 s when something changed.
             let handle = app.handle().clone();
@@ -1060,7 +1177,12 @@ fn main() {
             take_metrics,
             viewer_info,
             viewer_rect,
-            viewer_show
+            viewer_show,
+            trim_clip,
+            audio_info,
+            audio_play,
+            audio_stop,
+            audio_pos
         ])
         .run(tauri::generate_context!())
         .expect("error while running Alur Studio");

@@ -282,8 +282,22 @@ function requestFrame(k) {
     });
 }
 
-// playback: target frame follows the wall clock; frames that are not ready
-// in time are skipped and counted.
+// Audio: when an output device is open, forward playback is driven by the
+// samples the device has played (picture follows sound). Without audio,
+// or in reverse, the wall clock drives it.
+let audioOk = false, audioClock = false, audioPos = null, audioPosAt = 0, audioPolling = false;
+invoke('audio_info').then((a) => {
+  audioOk = !!a.ok;
+  $('audio-note').textContent = a.ok ? `Audio: ${a.device}, ${a.rate / 1000} kHz` : `Audio tidak tersedia: ${a.error}`;
+});
+function pollAudio() {
+  if (audioPolling) return;
+  audioPolling = true;
+  invoke('audio_pos').then((p) => { audioPos = p; audioPosAt = performance.now(); }).finally(() => { audioPolling = false; });
+}
+
+// playback: target frame follows the audio or wall clock; frames that are
+// not ready in time are skipped and counted.
 let playT0 = 0, playStart = 0, wanted = 0, lastTarget = -1;
 const shownDuringPlay = new Set();
 function play(dir) {
@@ -294,6 +308,9 @@ function play(dir) {
   playStart = playhead;
   wanted = 0; shownDuringPlay.clear(); lastTarget = -1;
   fetchMs.length = 0; decodeMs.length = 0;
+  audioClock = audioOk && dir === 1;
+  audioPos = null;
+  if (audioClock) invoke('audio_play', { fromFrame: playhead }).catch((e) => { audioClock = false; toast(String(e)); });
   $('play').innerHTML = '&#10074;&#10074;';
   $('play').setAttribute('aria-label', 'Jeda');
   requestAnimationFrame(tick);
@@ -301,16 +318,28 @@ function play(dir) {
 function stop() {
   if (!playing) return;
   playing = 0;
+  if (audioClock) invoke('audio_stop');
   $('play').innerHTML = '&#9654;';
   $('play').setAttribute('aria-label', 'Putar');
   const pq = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.round((s.length - 1) * p))] : null; };
   const q = (p) => pq(fetchMs, p);
-  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? 1280 : screen.width, height: nativeViewer ? 720 : screen.height, fetch_ms_p50: q(0.5), fetch_ms_p95: q(0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95) } });
+  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? 1280 : screen.width, height: nativeViewer ? 720 : screen.height, fetch_ms_p50: q(0.5), fetch_ms_p95: q(0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95), audio_clock: audioClock, audio_underruns: audioPos ? audioPos.underruns : null } });
 }
 function tick() {
   if (!playing) return;
-  const elapsed = (performance.now() - playT0) / 1000;
-  let target = playStart + playing * Math.floor(elapsed * fpsNum());
+  let target;
+  if (audioClock) {
+    pollAudio();
+    // until the device has started, hold the first frame. The device
+    // position arrives in callback-sized steps; between reports it is
+    // extrapolated at the frame rate so frames are asked for evenly.
+    target = audioPos && audioPos.running
+      ? Math.floor(audioPos.frame + (performance.now() - audioPosAt) / 1000 * fpsNum())
+      : playStart;
+  } else {
+    const elapsed = (performance.now() - playT0) / 1000;
+    target = playStart + playing * Math.floor(elapsed * fpsNum());
+  }
   if (target >= S.duration_frames || target < 0) {
     playhead = Math.max(0, Math.min(S.duration_frames - 1, target));
     stop();
@@ -477,6 +506,7 @@ function updateInOut() {
   $('ripple-btn').title = ok ? 'Hapus rentang In sampai Out dan rapatkan (Shift+Delete)' : 'Tandai In dan Out dulu (I lalu O)';
   $('inout').textContent = (markIn !== null ? 'In ' + tc(markIn) : 'In belum ditandai') + ' · ' + (markOut !== null ? 'Out ' + tc(markOut) : 'Out belum ditandai');
   $('del-clip-btn').disabled = !selectedClip;
+  $('sel-hint').hidden = !selectedClip;
 }
 function setIn() { markIn = playhead; if (markOut !== null && markOut <= markIn) markOut = null; updateInOut(); drawTimeline(); }
 function setOut() { markOut = playhead; if (markIn !== null && markIn >= markOut) markIn = null; updateInOut(); drawTimeline(); }
@@ -484,6 +514,20 @@ async function rippleInOut() {
   if (markIn === null || markOut === null) return;
   await call('ripple_delete', { inFrame: markIn, outFrame: markOut });
   playhead = markIn; markIn = markOut = null; updateInOut(); seek(playhead);
+}
+// keyboard selection: the clip under the playhead on the first video
+// (ArrowUp) or first audio (ArrowDown) track
+function selectAtPlayhead(kind) {
+  const t = S.tracks.find((x) => x.kind === kind);
+  const cl = t && t.clips.find((c) => playhead >= c.start && playhead < c.start + c.frames);
+  selectedClip = cl ? cl.id : null;
+  if (!cl) toast('Tidak ada klip ' + (kind === 'video' ? 'video' : 'audio') + ' di playhead.');
+  updateInOut(); drawTimeline();
+}
+async function trimSelected(op, frames) {
+  if (!selectedClip) { toast('Pilih klip dulu: klik klip, atau Panah atas/bawah untuk klip di playhead.'); return; }
+  await call('trim_clip', { op, clipId: selectedClip, frames });
+  seek(playhead);
 }
 async function deleteSelected(ripple) {
   if (!selectedClip) return;
@@ -528,6 +572,13 @@ document.addEventListener('keydown', (e) => {
     else if (selectedClip) deleteSelected(e.shiftKey);
     else handled = false;
   }
+  else if (k === 'ArrowUp') selectAtPlayhead('video');
+  else if (k === 'ArrowDown') selectAtPlayhead('audio');
+  else if (e.code === 'Comma' || e.code === 'Period') {
+    const n = (e.code === 'Comma' ? -1 : 1) * (e.shiftKey ? 10 : 1);
+    trimSelected(e.altKey ? 'slip' : 'slide', n);
+  }
+  else if (e.code === 'BracketLeft' || e.code === 'BracketRight') trimSelected('roll', (e.code === 'BracketLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1));
   else if (k === '+' || k === '=') zoom(1.6);
   else if (k === '-') zoom(1 / 1.6);
   else if (k === '0') { fitMode = true; fit(); drawTimeline(); }

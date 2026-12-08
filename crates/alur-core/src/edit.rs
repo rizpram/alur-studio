@@ -49,6 +49,18 @@ pub enum Command {
     /// Cut clips at `at`. `track_ids: None` means every unlocked track.
     Blade { at: Time, track_ids: Option<Vec<Id>> },
     Trim { clip_id: Id, edge: Edge, delta: Time, ripple: bool },
+    /// Move the cut between a clip and the clip that starts where it ends:
+    /// one gets longer, the other shorter, nothing else moves.
+    Roll { clip_id: Id, delta: Time },
+    /// Change which part of the source a clip shows; position and length
+    /// stay.
+    Slip { clip_id: Id, delta: Time },
+    /// Move a clip along the track; the neighbour before it absorbs the
+    /// change at its end and the neighbour after it at its start.
+    Slide { clip_id: Id, delta: Time },
+    /// Swap the media under one clip keeping position and length. Linked
+    /// clips are left alone (replacing a picture keeps the interview audio).
+    Replace { clip_id: Id, asset_id: Id, source_in: Time },
     /// Remove a range from every unlocked track and close the gap.
     RippleDelete { range: TimeRange },
     DeleteClip { clip_id: Id, ripple: bool },
@@ -70,6 +82,10 @@ impl Command {
             Command::PlaceClips { .. } => "place_clips",
             Command::Blade { .. } => "blade",
             Command::Trim { .. } => "trim",
+            Command::Roll { .. } => "roll",
+            Command::Slip { .. } => "slip",
+            Command::Slide { .. } => "slide",
+            Command::Replace { .. } => "replace",
             Command::RippleDelete { .. } => "ripple_delete",
             Command::DeleteClip { .. } => "delete_clip",
             Command::SetClipGain { .. } => "set_clip_gain",
@@ -129,6 +145,8 @@ pub enum EditError {
     RippleConflict(String),
     #[error("duplicate id {0}")]
     DuplicateId(Id),
+    #[error("no clip directly after this one to roll against")]
+    NoAdjacentClip,
     #[error("invariant broken: {0}")]
     Invariant(String),
 }
@@ -332,6 +350,38 @@ fn track_of_clip(seq: &Sequence, clip_id: Id) -> EditResult<&Track> {
     Ok(&seq.tracks[ti])
 }
 
+/// Indices of the clips touching `ci` on track `ti`: the one ending
+/// exactly where it starts, and the one starting exactly where it ends.
+fn neighbours(seq: &Sequence, ti: usize, ci: usize) -> (Option<usize>, Option<usize>) {
+    let cl = &seq.tracks[ti].clips;
+    let c = &cl[ci];
+    let left = (ci > 0 && cl[ci - 1].end() == c.start).then(|| ci - 1);
+    let right = (ci + 1 < cl.len() && cl[ci + 1].start == c.end()).then_some(ci + 1);
+    (left, right)
+}
+
+fn check_group_unlocked(seq: &Sequence, group: &[Id]) -> EditResult {
+    for id in group {
+        let tr = track_of_clip(seq, *id)?;
+        if tr.locked {
+            return Err(EditError::TrackLocked(tr.name.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Shared tail of roll/slide: validate every touched clip.
+fn check_clips(seq: &Sequence, ctx: &Ctx, touched: &[(usize, usize)]) -> EditResult {
+    for &(ti, ci) in touched {
+        let c = &seq.tracks[ti].clips[ci];
+        if c.duration <= Rational::ZERO || c.start.is_negative() {
+            return Err(EditError::InvalidDuration);
+        }
+        check_source(ctx, c.asset_id, c.kind, c.source_range())?;
+    }
+    Ok(())
+}
+
 /// Apply one command in place. Callers run this on a scratch copy inside a
 /// transaction so a failure leaves the real sequence untouched.
 pub fn apply(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> EditResult {
@@ -493,6 +543,108 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     ripple_insert_metadata(seq, old_end, shift);
                 }
             }
+        }
+        Command::Roll { clip_id, delta } => {
+            check_frame(*delta, seq)?;
+            let group = link_group(seq, *clip_id)?;
+            check_group_unlocked(seq, &group)?;
+            let first = seq.clip(*clip_id).unwrap().clone();
+            if ai {
+                let cut = first.end();
+                check_locks(seq, TimeRange::from_bounds(cut.min(cut + *delta), cut.max(cut + *delta)))?;
+            }
+            let (pt, pc) = seq.find_clip(*clip_id).unwrap();
+            if neighbours(seq, pt, pc).1.is_none() {
+                return Err(EditError::NoAdjacentClip);
+            }
+            let mut touched = vec![];
+            for id in &group {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let (_, right) = neighbours(seq, ti, ci);
+                seq.tracks[ti].clips[ci].duration = seq.tracks[ti].clips[ci].duration + *delta;
+                touched.push((ti, ci));
+                if let Some(ri) = right {
+                    let r = &mut seq.tracks[ti].clips[ri];
+                    r.start = r.start + *delta;
+                    r.source_in = r.source_in + *delta;
+                    r.duration = r.duration - *delta;
+                    touched.push((ti, ri));
+                }
+            }
+            check_clips(seq, ctx, &touched)?;
+        }
+        Command::Slip { clip_id, delta } => {
+            check_frame(*delta, seq)?;
+            let group = link_group(seq, *clip_id)?;
+            check_group_unlocked(seq, &group)?;
+            if ai {
+                check_locks(seq, seq.clip(*clip_id).unwrap().range())?;
+            }
+            let mut touched = vec![];
+            for id in &group {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let c = &mut seq.tracks[ti].clips[ci];
+                c.source_in = c.source_in + *delta;
+                touched.push((ti, ci));
+            }
+            check_clips(seq, ctx, &touched)?;
+        }
+        Command::Slide { clip_id, delta } => {
+            check_frame(*delta, seq)?;
+            let group = link_group(seq, *clip_id)?;
+            check_group_unlocked(seq, &group)?;
+            let first = seq.clip(*clip_id).unwrap().clone();
+            if ai {
+                let moved = TimeRange::new(first.start + *delta, first.duration);
+                let r = TimeRange::from_bounds(first.start.min(moved.start), first.end().max(moved.end()));
+                check_locks(seq, r)?;
+            }
+            let mut touched = vec![];
+            for id in &group {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let (left, right) = neighbours(seq, ti, ci);
+                let cl = &mut seq.tracks[ti].clips;
+                cl[ci].start = cl[ci].start + *delta;
+                touched.push((ti, ci));
+                if let Some(li) = left {
+                    cl[li].duration = cl[li].duration + *delta;
+                    touched.push((ti, li));
+                }
+                if let Some(ri) = right {
+                    cl[ri].start = cl[ri].start + *delta;
+                    cl[ri].source_in = cl[ri].source_in + *delta;
+                    cl[ri].duration = cl[ri].duration - *delta;
+                    touched.push((ti, ri));
+                }
+            }
+            check_clips(seq, ctx, &touched)?;
+            // without a neighbour on a side the clip moves into empty space;
+            // overlap with anything further away is refused here
+            for t in &seq.tracks {
+                for w in t.clips.windows(2) {
+                    if w[0].end() > w[1].start {
+                        return Err(EditError::Overlap(t.name.clone()));
+                    }
+                }
+            }
+        }
+        Command::Replace { clip_id, asset_id, source_in } => {
+            check_frame(*source_in, seq)?;
+            let group = vec![*clip_id];
+            seq.clip(*clip_id).ok_or(EditError::ClipNotFound(*clip_id))?;
+            check_group_unlocked(seq, &group)?;
+            if ai {
+                check_locks(seq, seq.clip(*clip_id).unwrap().range())?;
+            }
+            let mut touched = vec![];
+            for id in &group {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let c = &mut seq.tracks[ti].clips[ci];
+                c.asset_id = *asset_id;
+                c.source_in = *source_in;
+                touched.push((ti, ci));
+            }
+            check_clips(seq, ctx, &touched)?;
         }
         Command::RippleDelete { range } => {
             check_frame(range.start, seq)?;

@@ -50,7 +50,7 @@
         <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame">&#124;&#9654;</button>
         <span class="timecode" id="timecode" aria-live="off">00:00:00:00</span>
         <span class="timecode dim" id="duration">/ 00:00:00:00</span>
-        <span class="audio-note">Audio preview belum tersedia di draft ini.</span>
+        <span class="audio-note" id="audio-note">Memeriksa perangkat audio ...</span>
       </div>
     </section>
 
@@ -69,6 +69,7 @@
         <button type="button" id="zoom-out" title="Perkecil (minus)" aria-label="Perkecil timeline">&minus;</button>
         <button type="button" id="zoom-fit" title="Muat seluruh sequence (0)">Muat semua</button>
         <button type="button" id="zoom-in" title="Perbesar (plus)" aria-label="Perbesar timeline">+</button>
+        <span class="sel-hint" id="sel-hint" hidden>Klip terpilih: , dan . geser klip, Alt+, dan Alt+. slip isi, [ dan ] geser titik potong di ujung klip. Shift untuk 10 frame.</span>
         <span class="inout" id="inout"></span>
       </div>
       <div class="tl-body">

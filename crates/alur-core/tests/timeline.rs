@@ -322,3 +322,120 @@ fn half_frame_edits_rejected() {
     assert!(matches!(e, Err(TxError::Command { source: EditError::NotOnFrameBoundary(_), .. })));
     let _ = fx.a2;
 }
+
+// ---------- roll / slip / slide / replace ----------
+
+/// place_main, then cut at the given seconds; returns (video, audio) ids of
+/// each piece in timeline order.
+fn pieces(fx: &mut Fx, cuts: &[i64]) -> Vec<(Id, Id)> {
+    place_main(fx);
+    for c in cuts {
+        fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Blade { at: s(*c), track_ids: None }])).unwrap();
+    }
+    let sq = seq(fx);
+    let v = &sq.tracks.iter().find(|t| t.id == fx.v1).unwrap().clips;
+    let a = &sq.tracks.iter().find(|t| t.id == fx.a1).unwrap().clips;
+    v.iter().zip(a.iter()).map(|(x, y)| (x.id, y.id)).collect()
+}
+
+fn span(fx: &Fx, id: Id) -> (Time, Time, Time) {
+    let c = seq(fx).clip(id).unwrap();
+    (c.start, c.duration, c.source_in)
+}
+
+#[test]
+fn roll_moves_the_cut_on_linked_tracks_only() {
+    let mut fx = fixture();
+    let p = pieces(&mut fx, &[10]);
+    let before = seq(&fx).duration();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Roll { clip_id: p[0].0, delta: s(1) }])).unwrap();
+    assert_eq!(span(&fx, p[0].0), (s(0), s(11), r(3, 2)));
+    assert_eq!(span(&fx, p[1].0), (s(11), s(9), r(3, 2) + s(11)));
+    // linked master audio rolled the same way, still linked
+    assert_eq!(span(&fx, p[0].1), (s(0), s(11), s(0)));
+    assert_eq!(span(&fx, p[1].1), (s(11), s(9), s(11)));
+    assert!(seq(&fx).clip(p[1].0).unwrap().link.is_some());
+    assert_eq!(seq(&fx).duration(), before);
+    // rolling past the end of the next clip is refused, state unchanged
+    let rev = seq(&fx).revision;
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Roll { clip_id: p[0].0, delta: s(9) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::InvalidDuration, .. })), "{e:?}");
+    assert_eq!(seq(&fx).revision, rev);
+    // the last clip has nothing to roll against
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Roll { clip_id: p[1].0, delta: s(1) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::NoAdjacentClip, .. })), "{e:?}");
+    // undo gives back the cut at 10 s
+    fx.ed.undo().unwrap();
+    assert_eq!(span(&fx, p[1].0), (s(10), s(10), r(3, 2) + s(10)));
+}
+
+#[test]
+fn slip_changes_source_only_and_respects_media_bounds() {
+    let mut fx = fixture();
+    let p = pieces(&mut fx, &[10]);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Slip { clip_id: p[1].0, delta: s(2) }])).unwrap();
+    assert_eq!(span(&fx, p[1].0), (s(10), s(10), r(3, 2) + s(12)));
+    assert_eq!(span(&fx, p[1].1), (s(10), s(10), s(12)));
+    // neighbours untouched
+    assert_eq!(span(&fx, p[0].0), (s(0), s(10), r(3, 2)));
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Slip { clip_id: p[0].0, delta: s(-2) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::SourceOutOfRange { .. }, .. })), "{e:?}");
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Slip { clip_id: p[0].0, delta: r(1, 50) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::NotOnFrameBoundary(_), .. })), "{e:?}");
+}
+
+#[test]
+fn slide_moves_clip_and_neighbours_absorb_it() {
+    let mut fx = fixture();
+    let p = pieces(&mut fx, &[5, 15]);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Slide { clip_id: p[1].0, delta: s(1) }])).unwrap();
+    assert_eq!(span(&fx, p[0].0), (s(0), s(6), r(3, 2)));
+    // the slid clip keeps its content
+    assert_eq!(span(&fx, p[1].0), (s(6), s(10), r(3, 2) + s(5)));
+    assert_eq!(span(&fx, p[2].0), (s(16), s(4), r(3, 2) + s(16)));
+    assert_eq!(span(&fx, p[1].1), (s(6), s(10), s(5)));
+    assert_eq!(seq(&fx).duration(), s(20));
+    // sliding further than the next clip is long is refused
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Slide { clip_id: p[1].0, delta: s(4) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::InvalidDuration, .. })), "{e:?}");
+}
+
+#[test]
+fn slide_into_gap_and_overlap_refused() {
+    let mut fx = fixture();
+    let p = pieces(&mut fx, &[5, 15]);
+    // open a gap: delete the middle piece without ripple
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::DeleteClip { clip_id: p[1].0, ripple: false }])).unwrap();
+    // the last piece has no left neighbour now; it slides into the gap
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Slide { clip_id: p[2].0, delta: s(-5) }])).unwrap();
+    assert_eq!(span(&fx, p[2].0), (s(10), s(5), r(3, 2) + s(15)));
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Slide { clip_id: p[2].0, delta: s(-6) }]));
+    assert!(e.is_err(), "slide over the first piece must be refused");
+}
+
+#[test]
+fn replace_swaps_picture_and_keeps_master_audio() {
+    let mut fx = fixture();
+    let p = pieces(&mut fx, &[10]);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Replace { clip_id: p[1].0, asset_id: fx.cam_b, source_in: s(30) }])).unwrap();
+    let sq = seq(&fx);
+    let (v, a) = (sq.clip(p[1].0).unwrap(), sq.clip(p[1].1).unwrap());
+    assert_eq!((v.asset_id, v.start, v.duration, v.source_in), (fx.cam_b, s(10), s(10), s(30)));
+    assert_eq!((a.asset_id, a.source_in), (fx.rec, s(10)));
+    assert!(v.link.is_some() && v.link == a.link);
+    let e = fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Replace { clip_id: p[1].0, asset_id: fx.cam_b, source_in: s(115) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::SourceOutOfRange { .. }, .. })), "{e:?}");
+}
+
+#[test]
+fn ai_roll_slide_respect_story_lock() {
+    let mut fx = fixture();
+    let p = pieces(&mut fx, &[5, 15]);
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::AddStoryLock { lock_id: new_id(), label: "kutipan".into(), range: TimeRange::new(s(4), s(2)) }])).unwrap();
+    let e = fx.ed.commit(tx(fx.seq, Origin::Ai, vec![Command::Roll { clip_id: p[0].0, delta: s(1) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::StoryLockViolation(_), .. })), "{e:?}");
+    let e = fx.ed.commit(tx(fx.seq, Origin::Ai, vec![Command::Slide { clip_id: p[1].0, delta: s(1) }]));
+    assert!(matches!(e, Err(TxError::Command { source: EditError::StoryLockViolation(_), .. })), "{e:?}");
+    // the user may still roll there
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::Roll { clip_id: p[0].0, delta: s(1) }])).unwrap();
+}

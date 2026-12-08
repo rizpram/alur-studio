@@ -84,6 +84,12 @@ jobs:
           for i in $(seq 1 240); do [ -f work/viewer/report.hold ] && break; sleep 1; done
           sleep 2
           screencapture -x work/viewer/screen-macos.png || echo "screencapture failed"
+          # artifacts are not reachable from every reviewer's network; put a
+          # small copy of the screenshot in the log as base64
+          if [ -f work/viewer/screen-macos.png ]; then
+            sips -Z 960 work/viewer/screen-macos.png --out work/viewer/small.png >/dev/null
+            echo "SCREENSHOT-BASE64-BEGIN"; base64 -i work/viewer/small.png; echo "SCREENSHOT-BASE64-END"
+          fi
           wait $APP_PID; code=$?
           cat work/viewer/report.json || true
           exit $code
@@ -95,6 +101,7 @@ jobs:
           $env:ALUR_VIEWER_SELFTEST = "$PWD\work\viewer\report.json"
           $env:ALUR_SELFTEST_MEDIA = "$PWD\work\fixture\camA.mp4"
           $p = Start-Process -FilePath .\target\release\alur-app.exe -PassThru
+          $null = $p.Handle  # keeps ExitCode readable after exit
           for ($i = 0; $i -lt 240; $i++) { if (Test-Path work/viewer/report.hold) { break }; Start-Sleep 1 }
           Start-Sleep 2
           try {
@@ -104,6 +111,13 @@ jobs:
             $g = [System.Drawing.Graphics]::FromImage($bmp)
             $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
             $bmp.Save("$PWD\work\viewer\screen-windows.png")
+            $w = 960; $h = [int]($b.Height * 960 / $b.Width)
+            $small = New-Object System.Drawing.Bitmap $bmp, $w, $h
+            $ms = New-Object System.IO.MemoryStream
+            $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            Write-Host "SCREENSHOT-BASE64-BEGIN"
+            Write-Host ([Convert]::ToBase64String($ms.ToArray()))
+            Write-Host "SCREENSHOT-BASE64-END"
           } catch { Write-Host "screenshot failed: $_" }
           $p.WaitForExit()
           Get-Content work/viewer/report.json
@@ -120,7 +134,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev webkit2gtk-driver xvfb
+      - run: sudo apt-get update && sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libasound2-dev webkit2gtk-driver xvfb
       - run: cargo build --release -p alur-app -p alur-spike --locked
       - run: cargo install tauri-driver --locked
       - run: ./target/release/alur-spike run --dir work --secs 120 --play-secs 5 --skip-mlt
