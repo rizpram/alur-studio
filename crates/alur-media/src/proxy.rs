@@ -72,13 +72,20 @@ pub fn count_video_packets(path: &Path) -> Result<u64> {
 }
 
 pub fn make_proxy(src: &Path, out_dir: &Path, codec: ProxyCodec, height: u32, duration_s: f64) -> Result<ProxyResult> {
+    make_proxy_with_progress(src, out_dir, codec, height, duration_s, |_| {})
+}
+
+/// Same as `make_proxy`, reporting measured progress (0..1) from ffmpeg's
+/// `-progress` output, never an estimate.
+pub fn make_proxy_with_progress(src: &Path, out_dir: &Path, codec: ProxyCodec, height: u32, duration_s: f64, mut on_progress: impl FnMut(f64)) -> Result<ProxyResult> {
+    use std::io::BufRead;
     std::fs::create_dir_all(out_dir)?;
     let stem = src.file_stem().unwrap().to_string_lossy();
     let out = out_dir.join(format!("{stem}.{}.{}p.{}", codec.slug(), height, codec.ext()));
     let tmp = out_dir.join(format!("{stem}.{}.{}p.partial.{}", codec.slug(), height, codec.ext()));
     let t = Instant::now();
-    let st = Command::new("ffmpeg")
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+    let mut child = Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i"])
         .arg(src)
         .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &format!("scale=-2:{height}:flags=bilinear")])
         // keep every source frame and its timestamp: no fps conversion
@@ -86,11 +93,24 @@ pub fn make_proxy(src: &Path, out_dir: &Path, codec: ProxyCodec, height: u32, du
         .args(codec.args())
         .args(if codec.ext() == "mp4" { ["-c:a", "aac"] } else { ["-c:a", "pcm_s16le"] })
         .arg(&tmp)
-        .status()?;
-    if !st.success() {
-        bail!("proxy encode failed for {}", src.display());
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line?;
+        if let Some(v) = line.strip_prefix("out_time_us=") {
+            if let Ok(us) = v.trim().parse::<f64>() {
+                on_progress((us / 1e6 / duration_s.max(0.001)).clamp(0.0, 1.0));
+            }
+        }
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("proxy encode failed for {}: {}", src.display(), String::from_utf8_lossy(&output.stderr).trim());
     }
     std::fs::rename(&tmp, &out)?;
+    on_progress(1.0);
     let encode_s = t.elapsed().as_secs_f64();
     let size_mb = std::fs::metadata(&out)?.len() as f64 / 1e6;
     let (fs, fp) = (count_video_packets(src)?, count_video_packets(&out)?);

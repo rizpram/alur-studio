@@ -1,0 +1,508 @@
+//! Alur Studio desktop shell (G2 draft). The UI is a thin view: every edit is
+//! a core `Command` committed through `Editor`, frames come from the media
+//! engine over the `alur://` protocol.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use alur_core::edit::{ClipSpec, Command, Origin, PlaceMode};
+use alur_core::history::{Editor, Transaction};
+use alur_core::model::*;
+use alur_core::persist;
+use alur_core::render;
+use alur_core::time::{frames_to_time, time_to_frame, Rational, TimeRange};
+use alur_media::preview::{Preview, PreviewSource};
+use alur_media::{probe, proxy};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager, State};
+
+const PREVIEW_W: u32 = 640;
+const PREVIEW_H: u32 = 360;
+
+struct Session {
+    editor: Editor,
+    path: PathBuf,
+    seq: Id,
+    v1: Id,
+    a1: Id,
+    dirty: bool,
+    last_save: Instant,
+    last_save_error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct Job {
+    asset_id: Id,
+    name: String,
+    state: &'static str, // queued | running | completed | failed
+    progress: f64,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct AppState {
+    session: Mutex<Option<Session>>,
+    preview: Mutex<Option<Preview>>,
+    jobs: Mutex<Vec<Job>>,
+    metrics: Mutex<Vec<Value>>,
+}
+
+type S<'a> = State<'a, Arc<AppState>>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+fn cache_dir(p: &Path) -> PathBuf {
+    p.parent().unwrap_or(Path::new(".")).join("cache").join("proxy")
+}
+
+fn preview_source(a: &Asset) -> Option<PreviewSource> {
+    let v = a.stream(StreamKind::Video)?;
+    let path = a.proxies.first().map(|p| PathBuf::from(&p.path)).unwrap_or_else(|| PathBuf::from(&a.path));
+    Some(PreviewSource { path, fps: v.frame_rate.unwrap_or(Rational::int(25)) })
+}
+
+fn snapshot(st: &AppState) -> Value {
+    let g = st.session.lock().unwrap();
+    let jobs = st.jobs.lock().unwrap().clone();
+    let Some(s) = g.as_ref() else { return json!({ "open": false }) };
+    let seq = s.editor.sequence(s.seq).unwrap();
+    let fps = seq.frame_rate;
+    let mut sorted: Vec<&Asset> = s.editor.project.assets.values().collect();
+    sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    let assets: Vec<Value> = sorted
+        .into_iter()
+        .map(|a| {
+            let job = jobs.iter().find(|j| j.asset_id == a.id);
+            json!({
+                "id": a.id, "name": a.name,
+                "duration_frames": a.duration(StreamKind::Video).or(a.duration(StreamKind::Audio)).map(|d| time_to_frame(d, fps)).unwrap_or(0),
+                "has_video": a.stream(StreamKind::Video).is_some(),
+                "has_audio": a.stream(StreamKind::Audio).is_some(),
+                "video": a.stream(StreamKind::Video).map(|v| format!("{} {}x{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0))),
+                "offline": a.offline || !Path::new(&a.path).exists(),
+                "proxy": if !a.proxies.is_empty() { json!({"state": "completed", "progress": 1.0}) } else { job.map(|j| json!({"state": j.state, "progress": j.progress, "error": j.error})).unwrap_or(json!({"state": "none"})) },
+            })
+        })
+        .collect();
+    let tracks: Vec<Value> = seq
+        .tracks
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t.id, "name": t.name, "kind": t.kind, "locked": t.locked, "muted": t.muted,
+                "clips": t.clips.iter().map(|c| json!({
+                    "id": c.id,
+                    "name": s.editor.project.assets.get(&c.asset_id).map(|a| a.name.clone()).unwrap_or_default(),
+                    "start": time_to_frame(c.start, fps),
+                    "frames": time_to_frame(c.duration, fps),
+                    "linked": c.link.is_some(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "open": true,
+        "project": s.editor.project.name,
+        "path": s.path,
+        "fps": [fps.num(), fps.den()],
+        "revision": seq.revision,
+        "duration_frames": time_to_frame(seq.duration(), fps),
+        "can_undo": s.editor.can_undo(),
+        "can_redo": s.editor.can_redo(),
+        "saved": !s.dirty,
+        "save_error": s.last_save_error,
+        "assets": assets,
+        "tracks": tracks,
+    })
+}
+
+fn notify(app: &tauri::AppHandle) {
+    let st: S = app.state();
+    let _ = app.emit("state", snapshot(&st));
+}
+
+/// Commit, journal, and mark dirty. Errors come back as readable text.
+fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result<Value, String> {
+    let st: S = app.state();
+    {
+        let mut g = st.session.lock().unwrap();
+        let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
+        let tx = Transaction { sequence_id: s.seq, label: label.into(), origin: Origin::User, commands };
+        s.editor.commit(tx).map_err(err)?;
+        s.dirty = true;
+        if let Err(e) = persist::append_journal(&s.path, &mut s.editor) {
+            s.last_save_error = Some(format!("Jurnal gagal ditulis: {e}"));
+        }
+    }
+    notify(app);
+    Ok(snapshot(&st))
+}
+
+fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), String> {
+    let seq = *editor.project.sequences.keys().next().ok_or("Proyek tidak punya sequence")?;
+    let sq = editor.sequence(seq).unwrap();
+    let v1 = sq.tracks.iter().find(|t| t.kind == StreamKind::Video).map(|t| t.id).ok_or("Sequence tanpa track video")?;
+    let a1 = sq.tracks.iter().find(|t| t.kind == StreamKind::Audio).map(|t| t.id).ok_or("Sequence tanpa track audio")?;
+    let mut pv = Preview::new(PREVIEW_W, PREVIEW_H);
+    for a in editor.project.assets.values() {
+        if let Some(src) = preview_source(a) {
+            pv.set_source(a.id, src);
+        }
+    }
+    *st.preview.lock().unwrap() = Some(pv);
+    st.jobs.lock().unwrap().clear();
+    *st.session.lock().unwrap() = Some(Session { editor, path, seq, v1, a1, dirty: false, last_save: Instant::now(), last_save_error: None });
+    Ok(())
+}
+
+#[tauri::command]
+fn create_project(app: tauri::AppHandle, st: S, folder: String, name: String) -> Result<Value, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Nama proyek belum diisi".into());
+    }
+    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
+    let dir = PathBuf::from(folder).join(&safe);
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(format!("{safe}.alur"));
+    if path.exists() {
+        return Err(format!("Proyek {} sudah ada di folder ini. Pakai Buka proyek.", path.display()));
+    }
+    let mut p = Project::new(name);
+    let mut seq = Sequence::new("Sequence 1", Rational::int(25), 1920, 1080, 48_000);
+    seq.tracks.push(Track::new("V1", StreamKind::Video));
+    seq.tracks.push(Track::new("A1", StreamKind::Audio));
+    p.sequences.insert(seq.id, seq);
+    let mut ed = Editor::new(p);
+    persist::save(&path, &mut ed).map_err(err)?;
+    install_session(&st, ed, path)?;
+    notify(&app);
+    Ok(snapshot(&st))
+}
+
+#[tauri::command]
+fn open_project(app: tauri::AppHandle, st: S, path: String) -> Result<Value, String> {
+    let path = PathBuf::from(path);
+    let (ed, rep) = persist::open_with_recovery(&path).map_err(err)?;
+    install_session(&st, ed, path)?;
+    notify(&app);
+    let mut v = snapshot(&st);
+    v["recovery"] = json!({ "replayed": rep.replayed, "skipped": rep.skipped_torn_lines, "failed": rep.failed, "used_backup": rep.used_backup });
+    Ok(v)
+}
+
+#[tauri::command]
+fn get_state(st: S) -> Value {
+    snapshot(&st)
+}
+
+#[tauri::command]
+fn import_media(app: tauri::AppHandle, st: S, paths: Vec<String>) -> Result<Value, String> {
+    let mut errors = vec![];
+    for p in paths {
+        let pb = PathBuf::from(&p);
+        let asset = match probe::probe(&pb) {
+            Ok(a) => a,
+            Err(e) => {
+                errors.push(json!({"path": p, "error": format!("Tidak bisa dibaca sebagai media: {e}")}));
+                continue;
+            }
+        };
+        if asset.streams.is_empty() {
+            errors.push(json!({"path": p, "error": "File ini tidak berisi stream video atau audio"}));
+            continue;
+        }
+        let (id, name, has_video) = (asset.id, asset.name.clone(), asset.stream(StreamKind::Video).is_some());
+        let dur = asset.duration(StreamKind::Video).or(asset.duration(StreamKind::Audio)).map(|d| d.to_f64()).unwrap_or(0.0);
+        let out_dir = {
+            let mut g = st.session.lock().unwrap();
+            let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
+            if let Some(src) = preview_source(&asset) {
+                st.preview.lock().unwrap().as_mut().unwrap().set_source(id, src);
+            }
+            s.editor.project.assets.insert(id, asset);
+            s.dirty = true;
+            cache_dir(&s.path)
+        };
+        if has_video {
+            st.jobs.lock().unwrap().push(Job { asset_id: id, name: name.clone(), state: "queued", progress: 0.0, error: None });
+            spawn_proxy(app.clone(), id, pb, out_dir, dur);
+        }
+    }
+    save_now(&app);
+    notify(&app);
+    let mut v = snapshot(&st);
+    v["import_errors"] = json!(errors);
+    Ok(v)
+}
+
+fn set_job(app: &tauri::AppHandle, id: Id, f: impl FnOnce(&mut Job)) {
+    let st: S = app.state();
+    let mut jobs = st.jobs.lock().unwrap();
+    if let Some(j) = jobs.iter_mut().find(|j| j.asset_id == id) {
+        f(j);
+    }
+}
+
+fn spawn_proxy(app: tauri::AppHandle, id: Id, src: PathBuf, out_dir: PathBuf, dur: f64) {
+    std::thread::spawn(move || {
+        set_job(&app, id, |j| j.state = "running");
+        notify(&app);
+        let mut last = Instant::now();
+        let res = proxy::make_proxy_with_progress(&src, &out_dir, proxy::ProxyCodec::Mjpeg, 720, dur, |p| {
+            set_job(&app, id, |j| j.progress = p);
+            if last.elapsed() > Duration::from_millis(250) {
+                last = Instant::now();
+                notify(&app);
+            }
+        });
+        let st: S = app.state();
+        match res {
+            Ok(r) if r.frames_proxy == r.frames_source => {
+                let fp = {
+                    let mut g = st.session.lock().unwrap();
+                    g.as_mut().and_then(|s| {
+                        let a = s.editor.project.assets.get_mut(&id)?;
+                        a.proxies = vec![ProxyVariant { path: r.path.to_string_lossy().replace('\\', "/"), codec: "mjpeg".into(), width: 0, height: 720, source_fingerprint: a.fingerprint.clone() }];
+                        s.dirty = true;
+                        Some(a.clone())
+                    })
+                };
+                if let Some(a) = fp {
+                    if let Some(src) = preview_source(&a) {
+                        st.preview.lock().unwrap().as_mut().unwrap().set_source(id, src);
+                    }
+                }
+                set_job(&app, id, |j| {
+                    j.state = "completed";
+                    j.progress = 1.0
+                });
+            }
+            Ok(r) => set_job(&app, id, |j| {
+                j.state = "failed";
+                j.error = Some(format!("Jumlah frame proxy ({}) berbeda dari sumber ({}). Preview memakai file asli.", r.frames_proxy, r.frames_source));
+            }),
+            Err(e) => set_job(&app, id, |j| {
+                j.state = "failed";
+                j.error = Some(format!("Proxy gagal dibuat: {e}. Preview memakai file asli."));
+            }),
+        }
+        save_now(&app);
+        notify(&app);
+    });
+}
+
+#[tauri::command]
+fn retry_proxy(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<(), String> {
+    let (src, out, dur) = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
+        let a = s.editor.project.assets.get(&asset_id).ok_or("Media tidak ditemukan")?;
+        (PathBuf::from(&a.path), cache_dir(&s.path), a.duration(StreamKind::Video).map(|d| d.to_f64()).unwrap_or(0.0))
+    };
+    set_job(&app, asset_id, |j| {
+        j.state = "queued";
+        j.progress = 0.0;
+        j.error = None;
+    });
+    spawn_proxy(app, asset_id, src, out, dur);
+    Ok(())
+}
+
+#[tauri::command]
+fn insert_asset(app: tauri::AppHandle, st: S, asset_id: Id, at_frame: i64) -> Result<Value, String> {
+    let cmd = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
+        let a = s.editor.project.assets.get(&asset_id).ok_or("Media tidak ditemukan")?;
+        let fps = s.editor.sequence(s.seq).unwrap().frame_rate;
+        let mut clips = vec![];
+        let mut dur = None;
+        for (kind, track) in [(StreamKind::Video, s.v1), (StreamKind::Audio, s.a1)] {
+            if let Some(d) = a.duration(kind) {
+                clips.push(ClipSpec { clip_id: new_id(), track_id: track, asset_id, kind, source_in: Rational::ZERO });
+                dur = Some(dur.map_or(d, |x: Rational| x.min(d)));
+            }
+        }
+        let frames = time_to_frame(dur.ok_or("Media tanpa durasi")?, fps);
+        if frames <= 0 {
+            return Err("Media lebih pendek dari satu frame".into());
+        }
+        Command::PlaceClips { clips, at: frames_to_time(at_frame.max(0), fps), duration: frames_to_time(frames, fps), mode: PlaceMode::Insert }
+    };
+    commit(&app, "Sisipkan klip", vec![cmd])
+}
+
+#[tauri::command]
+fn blade(app: tauri::AppHandle, st: S, at_frame: i64) -> Result<Value, String> {
+    let fps = seq_fps(&st)?;
+    commit(&app, "Potong", vec![Command::Blade { at: frames_to_time(at_frame, fps), track_ids: None }])
+}
+
+#[tauri::command]
+fn ripple_delete(app: tauri::AppHandle, st: S, in_frame: i64, out_frame: i64) -> Result<Value, String> {
+    if out_frame <= in_frame {
+        return Err("Titik Out harus setelah titik In".into());
+    }
+    let fps = seq_fps(&st)?;
+    commit(&app, "Hapus rentang", vec![Command::RippleDelete { range: TimeRange::from_bounds(frames_to_time(in_frame, fps), frames_to_time(out_frame, fps)) }])
+}
+
+#[tauri::command]
+fn delete_clip(app: tauri::AppHandle, clip_id: Id, ripple: bool) -> Result<Value, String> {
+    commit(&app, "Hapus klip", vec![Command::DeleteClip { clip_id, ripple }])
+}
+
+#[tauri::command]
+fn set_track(app: tauri::AppHandle, track_id: Id, locked: Option<bool>, muted: Option<bool>) -> Result<Value, String> {
+    commit(&app, "Status track", vec![Command::SetTrackState { track_id, locked, muted, solo: None }])
+}
+
+fn seq_fps(st: &AppState) -> Result<Rational, String> {
+    let g = st.session.lock().unwrap();
+    let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
+    Ok(s.editor.sequence(s.seq).unwrap().frame_rate)
+}
+
+#[tauri::command]
+fn undo(app: tauri::AppHandle, st: S) -> Result<Value, String> {
+    history_step(&app, &st, true)
+}
+#[tauri::command]
+fn redo(app: tauri::AppHandle, st: S) -> Result<Value, String> {
+    history_step(&app, &st, false)
+}
+
+fn history_step(app: &tauri::AppHandle, st: &AppState, undo: bool) -> Result<Value, String> {
+    {
+        let mut g = st.session.lock().unwrap();
+        let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
+        if undo { s.editor.undo() } else { s.editor.redo() }.map_err(err)?;
+        // undo/redo are not journal entries; persist the whole manifest now
+        s.dirty = true;
+    }
+    save_now(app);
+    notify(app);
+    Ok(snapshot(st))
+}
+
+fn save_now(app: &tauri::AppHandle) {
+    let st: S = app.state();
+    let mut g = st.session.lock().unwrap();
+    if let Some(s) = g.as_mut() {
+        match persist::save(&s.path, &mut s.editor) {
+            Ok(()) => {
+                s.dirty = false;
+                s.last_save = Instant::now();
+                s.last_save_error = None;
+            }
+            Err(e) => s.last_save_error = Some(format!("Gagal menyimpan: {e}")),
+        }
+    }
+}
+
+#[tauri::command]
+fn save(app: tauri::AppHandle, st: S) -> Value {
+    save_now(&app);
+    notify(&app);
+    snapshot(&st)
+}
+
+#[tauri::command]
+fn report_metrics(st: S, m: Value) {
+    st.metrics.lock().unwrap().push(m);
+}
+
+#[tauri::command]
+fn take_metrics(st: S) -> Vec<Value> {
+    std::mem::take(&mut *st.metrics.lock().unwrap())
+}
+
+fn frame_response(st: &AppState, k: i64) -> tauri::http::Response<Vec<u8>> {
+    let t = Instant::now();
+    let plan = {
+        let g = st.session.lock().unwrap();
+        g.as_ref().map(|s| render::plan(s.editor.sequence(s.seq).unwrap()))
+    };
+    let resp = |status: u16, body: Vec<u8>, w: u32, h: u32, extra: &str| {
+        tauri::http::Response::builder()
+            .status(status)
+            .header("Content-Type", "application/octet-stream")
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Expose-Headers", "X-Width, X-Height, X-Decode-Ms, X-Error")
+            .header("X-Width", w.to_string())
+            .header("X-Height", h.to_string())
+            .header("X-Decode-Ms", format!("{:.2}", t.elapsed().as_secs_f64() * 1e3))
+            .header("X-Error", extra)
+            .body(body)
+            .unwrap()
+    };
+    let Some(plan) = plan else { return resp(409, vec![], 0, 0, "no project") };
+    let mut pg = st.preview.lock().unwrap();
+    let Some(pv) = pg.as_mut() else { return resp(409, vec![], 0, 0, "no preview") };
+    match pv.frame(&plan, k) {
+        Ok(f) => resp(200, f.rgba, f.width, f.height, ""),
+        Err(e) => resp(500, vec![], 0, 0, &e.to_string().replace(['\n', '\r'], " ")),
+    }
+}
+
+fn main() {
+    let state = Arc::new(AppState::default());
+    let autosave_state = state.clone();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .register_asynchronous_uri_scheme_protocol("alur", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_string();
+            std::thread::spawn(move || {
+                let st: S = app.state();
+                // /frame/<k>
+                let k = path.trim_start_matches('/').strip_prefix("frame/").and_then(|x| x.parse::<i64>().ok());
+                // /bench/<bytes>: diagnostics for the shell spike, measures
+                // the cost of moving a frame-sized body into the webview
+                let bench = path.trim_start_matches('/').strip_prefix("bench/").and_then(|x| x.parse::<usize>().ok());
+                let r = match (k, bench) {
+                    (_, Some(n)) => tauri::http::Response::builder()
+                        .header("Content-Type", "application/octet-stream")
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(vec![0u8; n.min(64 << 20)])
+                        .unwrap(),
+                    (Some(k), _) => frame_response(&st, k),
+                    (None, None) => tauri::http::Response::builder().status(404).body(vec![]).unwrap(),
+                };
+                responder.respond(r);
+            });
+        })
+        .setup(move |app| {
+            // Autosave: the journal is written on every commit; the full
+            // manifest is rewritten at most every 10 s when something changed.
+            let handle = app.handle().clone();
+            let st = autosave_state.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let due = st.session.lock().unwrap().as_ref().map(|s| s.dirty && s.last_save.elapsed() > Duration::from_secs(10)).unwrap_or(false);
+                if due {
+                    save_now(&handle);
+                    notify(&handle);
+                }
+            });
+            if let Ok(p) = std::env::var("ALUR_OPEN") {
+                let st: S = app.state();
+                if let Ok((ed, _)) = persist::open_with_recovery(Path::new(&p)) {
+                    let _ = install_session(&st, ed, PathBuf::from(p));
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            create_project, open_project, get_state, import_media, retry_proxy, insert_asset, blade, ripple_delete, delete_clip, set_track, undo, redo, save, report_metrics, take_metrics
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Alur Studio");
+}

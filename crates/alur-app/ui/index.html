@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alur Studio (draft)</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Start: no project open -->
+  <main id="start" class="start" hidden>
+    <h1 class="start-title">Alur Studio</h1>
+    <p class="start-sub">Draft G2 tanpa arahan visual. Tampilan akan berubah setelah DESIGN.md tersedia.</p>
+    <form id="new-form" class="start-form">
+      <label for="new-name">Nama proyek</label>
+      <input id="new-name" name="name" autocomplete="off" placeholder="Nama proyek" required>
+      <button type="submit" class="primary">Pilih folder lalu buat proyek</button>
+    </form>
+    <div class="start-or">
+      <button type="button" id="open-btn">Buka proyek .alur</button>
+    </div>
+    <p id="start-error" class="error" role="alert" hidden></p>
+  </main>
+
+  <!-- Edit workspace -->
+  <div id="app" class="app" hidden>
+    <header class="topbar">
+      <span class="project" id="project-name"></span>
+      <span class="workspace">Edit</span>
+      <span class="save-state" id="save-state" aria-live="polite"></span>
+    </header>
+
+    <section class="bin" aria-labelledby="bin-title">
+      <div class="panel-head">
+        <h2 id="bin-title">Media</h2>
+        <button type="button" id="import-btn">Impor media</button>
+      </div>
+      <ul id="bin-list" class="bin-list"></ul>
+      <p id="bin-empty" class="empty">Belum ada media di proyek ini. Impor rekaman kamera, recorder, atau B-roll untuk mulai menyusun.</p>
+    </section>
+
+    <section class="viewer" aria-label="Program viewer">
+      <div class="screen">
+        <canvas id="screen" width="640" height="360"></canvas>
+        <p id="screen-note" class="screen-note" hidden></p>
+      </div>
+      <div class="transport">
+        <button type="button" id="step-back" title="Mundur satu frame (Panah kiri)" aria-label="Mundur satu frame">&#9664;&#124;</button>
+        <button type="button" id="play" title="Putar atau jeda (Spasi)" aria-label="Putar">&#9654;</button>
+        <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame">&#124;&#9654;</button>
+        <span class="timecode" id="timecode" aria-live="off">00:00:00:00</span>
+        <span class="timecode dim" id="duration">/ 00:00:00:00</span>
+        <span class="audio-note">Audio preview belum tersedia di draft ini.</span>
+      </div>
+    </section>
+
+    <section class="timeline" aria-labelledby="tl-title">
+      <div class="tl-toolbar">
+        <h2 id="tl-title" class="visually-hidden">Timeline</h2>
+        <button type="button" id="blade-btn" title="Potong semua track yang tidak terkunci di playhead (B)">Potong di playhead</button>
+        <button type="button" id="in-btn" title="Tandai In di playhead (I)">Tandai In</button>
+        <button type="button" id="out-btn" title="Tandai Out di playhead (O)">Tandai Out</button>
+        <button type="button" id="ripple-btn" title="Hapus rentang In sampai Out dan rapatkan (Shift+Delete)" disabled>Hapus In sampai Out</button>
+        <button type="button" id="del-clip-btn" title="Hapus klip terpilih tanpa merapatkan (Delete)" disabled>Hapus klip</button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" id="undo-btn" title="Urungkan (Ctrl+Z)">Urungkan</button>
+        <button type="button" id="redo-btn" title="Ulangi (Ctrl+Shift+Z)">Ulangi</button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" id="zoom-out" title="Perkecil (minus)" aria-label="Perkecil timeline">&minus;</button>
+        <button type="button" id="zoom-fit" title="Muat seluruh sequence (0)">Muat semua</button>
+        <button type="button" id="zoom-in" title="Perbesar (plus)" aria-label="Perbesar timeline">+</button>
+        <span class="inout" id="inout"></span>
+      </div>
+      <div class="tl-body">
+        <div class="tl-heads" id="tl-heads"></div>
+        <div class="tl-canvas-wrap" id="tl-wrap">
+          <canvas id="tl" tabindex="0" aria-label="Timeline. Klik atau gunakan panah untuk memindahkan playhead."></canvas>
+        </div>
+      </div>
+      <input type="range" id="tl-scroll" class="tl-scroll" min="0" max="0" value="0" aria-label="Geser timeline">
+    </section>
+
+    <p id="toast" class="toast" role="alert" hidden></p>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

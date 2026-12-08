@@ -38,3 +38,42 @@ jobs:
       - run: cargo build --release -p alur-spike --locked
       # LGPL ffmpeg has no libx264, so fixtures must use another encoder on Windows (TODO).
       - run: cargo test -p alur-media --locked
+  app-build:
+    strategy:
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'macOS'
+        run: brew install ffmpeg pkg-config
+      - if: runner.os == 'Windows'
+        name: FFmpeg shared libs (LGPL build)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip"
+          Invoke-WebRequest $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
+          $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
+          "FFMPEG_DIR=$dir" | Out-File -Append $env:GITHUB_ENV
+          "$dir\bin" | Out-File -Append $env:GITHUB_PATH
+      - run: cargo build --release -p alur-app --locked
+  app-e2e-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev webkit2gtk-driver xvfb
+      - run: cargo build --release -p alur-app -p alur-spike --locked
+      - run: cargo install tauri-driver --locked
+      - run: ./target/release/alur-spike run --dir work --secs 120 --play-secs 5 --skip-mlt
+      - working-directory: tests/e2e
+        run: npm ci
+      - run: |
+          Xvfb :99 -screen 0 1600x1000x24 &
+          sleep 1
+          DISPLAY=:99 tauri-driver --port 4444 &
+          sleep 2
+          cd tests/e2e && DISPLAY=:99 APP=$GITHUB_WORKSPACE/target/release/alur-app FIXTURE=$GITHUB_WORKSPACE/work/fixture OUT=$GITHUB_WORKSPACE/work/e2e node clickthrough.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: e2e-linux, path: work/e2e/*.png }

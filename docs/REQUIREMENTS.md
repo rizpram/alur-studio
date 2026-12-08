@@ -9,17 +9,17 @@ Status scale, lowest to highest:
 * **Tested (host)** – automated test or measured run passed on the named host.
 * **Verified (platform)** – accepted on Mac ARM and/or Windows x64 reference devices.
 
-Nothing is Implemented or Verified yet: there is no app UI and no Mac/Windows run.
+Nothing is Implemented or Verified yet: the G2 Edit workspace is a draft without visual direction, run only on Linux (built, not run, on macOS/Windows CI).
 "Linux-cloud" = 4-vCPU Ubuntu 24.04 VM without GPU, synthetic fixture only.
 
 | ID | Requirement | Status | What exists | Evidence | Missing for acceptance |
 |---|---|---|---|---|---|
-| MED-01 | Import, bin, metadata, favorites, search | Prototype · Tested (Linux-cloud) | `alur-media::probe`: streams, codec, fps, VFR flag, rotation, colour tags, channels, sample rate, fingerprint | spike `import` section | Bin, favourites, search, unsupported-file reasons in UI, persistence of organisation |
+| MED-01 | Import, bin, metadata, favorites, search | Prototype (draft UI: import, bin, metadata, offline, rejection reason) · Tested (Linux click-through) | `alur-media::probe`: streams, codec, fps, VFR flag, rotation, colour tags, channels, sample rate, fingerprint | spike `import` section | Bin, favourites, search, unsupported-file reasons in UI, persistence of organisation |
 | MED-02 | Proxy, relink, archive | Prototype · Tested (Linux-cloud) | 5 proxy codecs, frame count preserved (2900/2900), atomic `.partial` rename; playback uses proxy, export uses original | spike `proxies_camA_720p` | Proxy/original toggle in UI, relink by fingerprint, archive |
-| NLE-01 | Multitrack, blade, trim, ripple/roll/slip/slide | Prototype (core) · Tested (unit) | blade, trim in/out normal + ripple, track lock, undo to identical content | `tests/timeline.rs` | roll, slip, slide; UI |
-| NLE-02 | Insert, overwrite, replace, ripple delete | Prototype (core) · Tested (unit) | insert (sync-ripples all unlocked tracks), overwrite, ripple delete, linked A/V | `tests/timeline.rs` | replace edit; UI |
+| NLE-01 | Multitrack, blade, trim, ripple/roll/slip/slide | Prototype (core + draft UI: blade, lock) · Tested (unit, Linux click-through) | blade, trim in/out normal + ripple, track lock, undo to identical content | `tests/timeline.rs` | roll, slip, slide; UI |
+| NLE-02 | Insert, overwrite, replace, ripple delete | Prototype (core + draft UI: insert, ripple delete In/Out, delete clip) · Tested (unit, Linux click-through) | insert (sync-ripples all unlocked tracks), overwrite, ripple delete, linked A/V | `tests/timeline.rs` | replace edit; UI |
 | NLE-03 | Nest/compound, copy attributes | Planned | – | – | all |
-| NAV-01 | Scrub, J/K/L, in/out, loop, marker, shortcuts | Prototype (engine) · Tested (Linux-cloud) | frame-accurate seek (100 % exact over 120 random seeks per codec); markers (content/absolute) in core | spike seek rows | J/K/L, loop, shortcuts, layout – needs UI |
+| NAV-01 | Scrub, J/K/L, in/out, loop, marker, shortcuts | Prototype (draft UI: J/K/L, frame step, In/Out, click-to-seek) · Tested (Linux click-through) | frame-accurate seek (100 % exact over 120 random seeks per codec); markers (content/absolute) in core | spike seek rows | J/K/L, loop, shortcuts, layout – needs UI |
 | VIS-01 | Transform, crop, opacity, blend, mask, chroma key | Planned | – | – | all |
 | VIS-02 | Speed ramp, reverse, freeze | Planned | – | – | all |
 | MOT-01 | Title, lower third, transition, easing | Planned | – | – | all |
@@ -45,5 +45,5 @@ Nothing is Implemented or Verified yet: there is no app UI and no Mac/Windows ru
 | DEL-02 | Queue, batch, cancel, QC | Prototype (atomic output) | export writes `.partial` and renames on success | spike | queue, cancel, QC |
 | INT-01 | Timeline interchange | Planned | (an MLT XML writer exists in the spike for comparison only) | – | evaluate FCPXML/OTIO/EDL against a target NLE |
 | AST-01 | Asset source/licence tracking | Planned | – | – | all |
-| REL-01 | Save/recovery/version history | Prototype · Tested (unit) | atomic save (tmp+fsync+rename), `.bak`, write-ahead journal, torn-line recovery, newer-format refusal, backup before migration, deterministic ids for replay | `save_journal_crash_recover` | autosave timer, snapshots UI, real crash/kill test |
+| REL-01 | Save/recovery/version history | Prototype (draft UI: autosave, Ctrl+S, recovery after kill) · Tested (unit, Linux click-through) | atomic save (tmp+fsync+rename), `.bak`, write-ahead journal, torn-line recovery, newer-format refusal, backup before migration, deterministic ids for replay | `save_journal_crash_recover` | autosave timer, snapshots UI, real crash/kill test |
 | DST-01 | Git setup & installers | Designed | CI builds + tests on macos-15 (ARM) and windows-latest (x64) pass; setup scripts not yet run on a real machine | CI run 48091648489 | everything on real machines |

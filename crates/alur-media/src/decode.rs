@@ -39,6 +39,12 @@ pub struct VideoReader {
     pub decoded_frames: u64,
 }
 
+// SAFETY: FFmpeg demuxer/decoder/scaler contexts are not tied to the thread
+// that created them; they only must not be used from two threads at once.
+// VideoReader is moved between threads (e.g. behind a Mutex) but never
+// shared, so sending it is sound.
+unsafe impl Send for VideoReader {}
+
 impl VideoReader {
     /// `out_fmt` RGBA approximates the cost of handing frames to a viewer;
     /// GRAY8 is used for code reading in verification.

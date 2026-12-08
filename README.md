@@ -15,6 +15,7 @@ import → metadata → proxy → two-camera sync → command-based edit → see
 |---|---|
 | `crates/alur-core` | Rational time, data model, timeline commands, transactions/undo, Story Lock, AI proposal validation, atomic save/journal/recovery. No media deps. |
 | `crates/alur-media` | FFmpeg-library engine spike: probe, fingerprint, proxies, frame-accurate seek, audio sync, export, verification, benchmarks, synthetic fixtures. |
+| `crates/alur-app` | Tauri 2 desktop shell: Edit workspace draft (bin, viewer, timeline) on top of core + media. |
 | `crates/alur-spike` | CLI that runs the whole G1 pipeline and writes `g1_report.json`. |
 | `docs/decisions` | Decision records (ADR-0001: engine/stack). |
 | `docs/benchmarks` | Measured results with host specs. |
@@ -30,7 +31,16 @@ import → metadata → proxy → two-camera sync → command-based edit → see
 * Optional: `melt` (MLT) for the engine comparison.
 * The synthetic fixture generator uses `libx264` (present in Ubuntu/Homebrew ffmpeg). It is a test-only tool.
 
-## Run
+## Run the app (G2 draft, Edit workspace)
+
+```sh
+cargo run --release -p alur-app      # Linux needs libwebkit2gtk-4.1-dev; macOS/Windows use the system webview
+```
+
+Draft without visual direction; see `docs/G2-edit-workspace-draft.md` for what works and what is missing.
+Automated click-through (Linux): `tests/e2e/clickthrough.mjs` (needs tauri-driver, WebKitWebDriver, Xvfb).
+
+## Run the engine spike
 
 ```sh
 cargo test -p alur-core                     # core unit/integration tests (no FFmpeg needed)

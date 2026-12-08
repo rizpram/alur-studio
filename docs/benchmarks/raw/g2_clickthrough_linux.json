@@ -1,0 +1,142 @@
+[
+  {
+    "step": "Start screen shown with no project",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Create with empty name -> validation",
+    "ok": true,
+    "detail": "Isi nama proyek dulu."
+  },
+  {
+    "step": "Create project -> Edit workspace opens, file written",
+    "ok": true,
+    "detail": "/home/claude/work/e2e/Uji Klik/Uji Klik.alur"
+  },
+  {
+    "step": "Empty bin explains next step",
+    "ok": true,
+    "detail": "Belum ada media di proyek ini. Impor rekaman kamera, recorder, atau B-roll untuk mulai menyusun."
+  },
+  {
+    "step": "Empty viewer note",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Import: 2 videos listed, non-media rejected with reason",
+    "ok": true,
+    "detail": "/home/claude/work/e2e/media/catatan.txt: Tidak bisa dibaca sebagai media: cannot open /home/claude/work/e2e/media/catata"
+  },
+  {
+    "step": "Proxy job state visible (queued/running with measured %)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Both proxies complete",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Insert camA -> V1+A1 linked clips",
+    "ok": true,
+    "detail": "duration 2900 frames"
+  },
+  {
+    "step": "Viewer shows source frame 0 of camA",
+    "ok": true,
+    "detail": "{\"frame\":0,\"cam\":1}"
+  },
+  {
+    "step": "Right arrow x10 -> timecode 00:00:00:10, viewer frame 10",
+    "ok": true,
+    "detail": "00:00:00:10 {\"frame\":10,\"cam\":1}"
+  },
+  {
+    "step": "Step-back button -> frame 9",
+    "ok": true,
+    "detail": "{\"frame\":9,\"cam\":1}"
+  },
+  {
+    "step": "Play/pause button plays then stops",
+    "ok": true,
+    "detail": "{\"fetch_ms_p95\":38,\"wanted\":128,\"width\":640,\"kind\":\"playback\",\"engine_ms_p95\":5.74,\"shown\":127,\"dropped\":1,\"engine_ms_p50\":3.32,\"height\":360,\"fetch_ms_p50\":21.00000000000364}"
+  },
+  {
+    "step": "B key blades V1 and A1 at 00:00:10:00",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "In/Out shown",
+    "ok": true,
+    "detail": "In 00:00:12:00 · Out 00:00:16:00"
+  },
+  {
+    "step": "Ripple delete In..Out removes 100 frames on all tracks",
+    "ok": true,
+    "detail": "2900 -> 2800"
+  },
+  {
+    "step": "After ripple, frame 300 shows source frame 400",
+    "ok": true,
+    "detail": "{\"frame\":400,\"cam\":1}"
+  },
+  {
+    "step": "Undo restores duration",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Ctrl+Shift+Z redoes",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Click on clip selects it, Hapus klip enabled",
+    "ok": true,
+    "detail": "{\"x\":166,\"y\":696}"
+  },
+  {
+    "step": "Hapus klip removes the linked pair without closing the gap",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Lock A1 toggles aria-pressed",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Ripple with locked A1 refused with reason, nothing changed",
+    "ok": true,
+    "detail": "command #0 (ripple_delete) failed: ripple would desync locked track 'A1'"
+  },
+  {
+    "step": "Insert camB at playhead, viewer shows camB frame 0",
+    "ok": true,
+    "detail": "{\"frame\":0,\"cam\":2}"
+  },
+  {
+    "step": "Tab moves focus; focused control has a visible outline",
+    "ok": true,
+    "detail": "{\"width\":\"2px\",\"id\":\"import-btn\",\"outline\":\"solid\"} next=Sisipkan di playhead"
+  },
+  {
+    "step": "Ctrl+S -> Tersimpan",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "step": "Reopen after kill: journal replayed, last blade kept",
+    "ok": true,
+    "detail": "Proyek dipulihkan: 1 perubahan dari jurnal diterapkan. clips=[6,6]"
+  },
+  {
+    "step": "Moved camB shows offline message, its insert button disabled",
+    "ok": true,
+    "detail": ""
+  }
+]
