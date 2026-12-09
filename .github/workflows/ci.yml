@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      # Homebrew's ffmpeg is a GPL build: fine for CI, not for shipping.
+      # Homebrew's ffmpeg is a GPL build with libx264, matching the licence model (GPL, ADR-0003).
       - run: brew install ffmpeg pkg-config
       - run: cargo build --release -p alur-spike --locked
       - run: cargo run --release -p alur-spike -- run --dir work --secs 120 --play-secs 20 --skip-mlt
@@ -24,19 +24,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: FFmpeg shared libs (LGPL build) + ffmpeg CLI
+      - name: FFmpeg shared libs (GPL build, includes libx264) + ffmpeg CLI
         shell: pwsh
         run: |
-          # BtbN LGPL shared build; FFmpeg 8.1 (ffmpeg-next 9.x targets up to 8.x).
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip"
+          # BtbN GPL shared build; FFmpeg 8.1 (ffmpeg-next 9.x targets up to 8.x).
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip"
           Invoke-WebRequest $url -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
           $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
           "FFMPEG_DIR=$dir" | Out-File -Append $env:GITHUB_ENV
           "$dir\bin" | Out-File -Append $env:GITHUB_PATH
       - run: cargo build --release -p alur-spike --locked
-      # LGPL ffmpeg has no libx264, so fixtures must use another encoder on Windows (TODO).
       - run: cargo test -p alur-media --locked
+      # same end-to-end spike as macOS now that the build has libx264
+      - run: cargo run --release -p alur-spike -- run --dir work --secs 120 --play-secs 20 --skip-mlt
+      - uses: actions/upload-artifact@v4
+        with: { name: g1-report-windows-x64, path: work/g1_report.json }
   app-build:
     strategy:
       matrix:
@@ -47,10 +50,10 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install ffmpeg pkg-config
       - if: runner.os == 'Windows'
-        name: FFmpeg shared libs (LGPL build)
+        name: FFmpeg shared libs (GPL build, includes libx264)
         shell: pwsh
         run: |
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip"
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip"
           Invoke-WebRequest $url -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
           $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
@@ -67,14 +70,8 @@ jobs:
       # Native viewer self-test: GPU surface under the webview. The app
       # builds a project from a frame-coded fixture, checks the frame code
       # after the GPU pass, plays 10 s, then holds a frame for a screenshot.
-      - name: Fixture (macOS, libx264)
-        if: runner.os == 'macOS'
+      - name: Fixture (libx264, both OSes)
         run: ./target/release/alur-spike fixture --dir work/fixture --secs 20
-      - name: Fixture (Windows, LGPL build has no libx264)
-        if: runner.os == 'Windows'
-        run: ./target/release/alur-spike fixture --dir work/fixture --secs 20
-        env:
-          ALUR_FIXTURE_VCODEC: mpeg4
       - name: Viewer self-test (macOS)
         if: runner.os == 'macOS'
         run: |

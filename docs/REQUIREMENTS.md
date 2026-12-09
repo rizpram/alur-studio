@@ -10,6 +10,7 @@ Status scale, lowest to highest:
 * **Verified (platform)** – accepted on Mac ARM and/or Windows x64 reference devices.
 
 Nothing is Implemented or Verified yet: the G2 Edit workspace is a draft without visual direction. Its UI is clicked through only on Linux; on macOS/Windows CI runners the app is built and a self-test runs the native viewer without a person looking at it.
+Licence: GPL-3.0-or-later with GPL FFmpeg + libx264 (ADR-0003, decided 2026-12-09).
 "Linux-cloud" = 4-vCPU Ubuntu 24.04 VM without GPU, synthetic fixture only.
 
 | ID | Requirement | Status | What exists | Evidence | Missing for acceptance |

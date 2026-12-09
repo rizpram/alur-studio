@@ -8,10 +8,9 @@ use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum ProxyCodec {
-    /// H.264 long-GOP. In the spike encoded with libx264 (GPL); the shipped
-    /// app would use the OS encoder (VideoToolbox / Media Foundation).
+    /// H.264 long-GOP via libx264 (GPL build, ADR-0003).
     H264LongGop,
-    /// H.264 all-intra (same licensing note as above).
+    /// H.264 all-intra via libx264.
     H264Intra,
     /// Motion JPEG (FFmpeg native encoder, LGPL).
     Mjpeg,

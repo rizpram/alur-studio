@@ -27,9 +27,13 @@ import → metadata → proxy → two-camera sync → command-based edit → see
 * FFmpeg ≥ 6 shared libraries + headers, `pkg-config`, `ffmpeg`/`ffprobe` CLI.
   * Ubuntu 24.04: `sudo apt install libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg`
   * macOS (unverified): `brew install ffmpeg pkg-config`
-  * Windows (unverified): LGPL shared FFmpeg build, set `FFMPEG_DIR`, add its `bin` to `PATH`; LLVM/libclang for bindgen.
+  * Windows (unverified): GPL shared FFmpeg build (e.g. BtbN `win64-gpl-shared`), set `FFMPEG_DIR`, add its `bin` to `PATH`; LLVM/libclang for bindgen.
 * Optional: `melt` (MLT) for the engine comparison.
-* The synthetic fixture generator uses `libx264` (present in Ubuntu/Homebrew ffmpeg). It is a test-only tool.
+* FFmpeg must be a GPL build with `libx264` (Ubuntu, Homebrew and BtbN `gpl` builds are). It is used for H.264 export, H.264 proxies and the test fixtures.
+
+## Licence
+
+Alur Studio is free software under the GNU General Public License, version 3 or later (`LICENSE`). It links FFmpeg built with `--enable-gpl` (including libx264), so any binary we distribute must come with its complete source code. See `docs/decisions/ADR-0003-licence.md`.
 
 ## Run the app (G2 draft, Edit workspace)
 

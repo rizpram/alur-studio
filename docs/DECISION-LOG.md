@@ -20,10 +20,9 @@
 | 2026-12-08 | Split pieces get deterministic ids (UUIDv5) so journal replay is exact | `edit.rs` |
 | 2026-12-08 | Ripple edits that would desync a locked track are refused, not partially applied | `edit.rs` |
 | 2026-12-08 | Linked clips must share a range; single-track edits that break that unlink the pieces | `edit.rs` |
+| 2026-12-08 | Shell Tauri 2; viewer on a native wgpu surface under a transparent webview (macOS/Windows) | ADR-0002 |
+| 2026-12-09 | Licence: GPL. FFmpeg GPL build with libx264; Alur Studio under GPL-3.0-or-later (product owner chose option 2) | ADR-0003 |
 
 ## Open (need the product owner or real devices)
-- Licence model: LGPL-only with OS H.264 encoders, or GPL app (allows libx264).
-- Shell: Tauri 2 vs Qt 6 (needs native-viewer spike on Mac and Windows).
-- Remote repository location/visibility.
 - Minimum macOS/Windows versions; Legion GPU/driver; representative footage.
 - Second AI provider; review-link hosting and its cost.

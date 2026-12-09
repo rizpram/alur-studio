@@ -11,7 +11,7 @@ Mac mini M2 8 GB or the Legion. Estimates follow the first device runs.
    compare with software MJPEG/ProRes proxies.
 2. Shell spike: native viewer surface inside Tauri 2 vs Qt 6 on both OSes;
    decide and amend ADR-0001.
-3. Product-owner decision on licence model (LGPL-only + OS encoders vs GPL).
+3. ~~Licence model~~ decided 2026-12-09: GPL with libx264 (ADR-0003).
 4. Real footage corpus: at least one interview (2 cams + recorder, 20–30 min).
 
 ## G2 — UX six workspaces + NLE core
@@ -55,7 +55,7 @@ report, 60-min soak and 2-h timeline tests.
 |---|---|---|
 | No measurement on the M2 8 GB | Every number so far is from a 4-vCPU Linux VM | Run the spike on the M2 |
 | Shell choice | Native video surface + web/QML panels not proven on either OS | Shell spike |
-| H.264 encoder licensing | libx264 (GPL) used in spike; shipped LGPL build needs OS encoders | Decision + VideoToolbox/MF export test |
+| H.264 patent licensing | GPL settles copyright; H.264/AAC patent pools are a separate question for a public release | Legal review before public distribution |
 | `ffmpeg-next` maintenance mode | Upstream API changes may stall | Keep wrapper boundary; evaluate alternatives |
 | Synthetic fixtures are too easy | Sync error was exactly 0 ms on synthetic audio | Real interview footage, noisy rooms, partial overlap |
 | Export via CLI ≠ preview path | Parity not yet guaranteed by construction | In-process render in G4 |

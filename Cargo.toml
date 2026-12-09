@@ -5,7 +5,7 @@ members = ["crates/alur-core", "crates/alur-media", "crates/alur-spike", "crates
 [workspace.package]
 version = "0.1.0-spike"
 edition = "2021"
-license = "UNLICENSED"
+license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]

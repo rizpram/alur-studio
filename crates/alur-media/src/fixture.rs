@@ -259,14 +259,8 @@ pub fn encode_camera(spec: &CameraSpec, master: &[f32], dir: &Path, seed: u64) -
         .args(["-s", &format!("{}x{}", spec.width, spec.height), "-r", &spec.fps.to_string(), "-i", "pipe:0"])
         .arg("-i")
         .arg(&wav)
-        // Camera-like long-GOP H.264 with B-frames (libx264 is used only to
-        // make test fixtures; it is GPL and not part of the shipped app).
-        // ALUR_FIXTURE_VCODEC=mpeg4 gives long-GOP MPEG-4 Part 2 with
-        // B-frames for LGPL FFmpeg builds that have no libx264.
-        .args(match std::env::var("ALUR_FIXTURE_VCODEC").as_deref() {
-            Ok("mpeg4") => vec!["-c:v", "mpeg4", "-q:v", "3", "-g", "50", "-bf", "2", "-pix_fmt", "yuv420p"],
-            _ => vec!["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "50", "-bf", "2", "-pix_fmt", "yuv420p"],
-        })
+        // Camera-like long-GOP H.264 with B-frames.
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "50", "-bf", "2", "-pix_fmt", "yuv420p"])
         .args(["-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart"])
         .arg(&out)
         .stdin(Stdio::piped())

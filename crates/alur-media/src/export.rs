@@ -27,8 +27,8 @@ impl ExportSettings {
             width: 1920,
             height: 1080,
             sample_rate: 48_000,
-            // spike only: libx264 (GPL). Shipped builds use OS encoders or an
-            // LGPL-compatible path; see ADR-0001.
+            // libx264 is the H.264 encoder of record (GPL build, ADR-0003);
+            // OS hardware encoders can be added as a faster option later.
             video_args: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"].map(String::from).to_vec(),
             audio_args: ["-c:a", "aac", "-b:a", "192k"].map(String::from).to_vec(),
         }

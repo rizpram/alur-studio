@@ -17,8 +17,9 @@ distributable licence, and no web-only playback foundation.
    command/transaction/undo, AI proposal validation, atomic save + journal.
    No media dependency, builds anywhere Rust builds (Mac ARM, Win x64).
 2. **Media engine in Rust on top of the FFmpeg libraries** (`crates/alur-media`),
-   linked **dynamically** and built **without `--enable-gpl`/`--enable-nonfree`**
-   for shipped binaries, following <https://www.ffmpeg.org/legal.html>.
+   linked **dynamically**. Licence model decided 2026-12-09 in ADR-0003:
+   FFmpeg built **with `--enable-gpl`** (libx264 included, never
+   `--enable-nonfree`), Alur Studio distributed under GPL-3.0-or-later.
    Rust bindings: `ffmpeg-next` 9.1 (supports FFmpeg 3.4–8.0; crate is in
    maintenance mode — risk noted below).
 3. **Default proxy codec: Motion JPEG 720p** (FFmpeg native encoder/decoder,
@@ -50,7 +51,9 @@ video surface next to web/QML panels on macOS and Windows, then measure
 UI p95 latency and frame hand-off cost on the M2. Until then the engine is
 built UI-agnostic and exposed through a command API.
 
-## Licensing consequences (needs product-owner decision)
+## Licensing consequences (decided 2026-12-09, see ADR-0003)
+
+The paragraph below is the state before the decision, kept for history.
 
 * `libx264` is GPL. It is used **only** to make test fixtures and in the spike's
   H.264 export/proxy rows. A shipped LGPL build must encode H.264 through OS

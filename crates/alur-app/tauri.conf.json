@@ -28,6 +28,7 @@
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"
-    ]
+    ],
+    "license": "GPL-3.0-or-later"
   }
 }
