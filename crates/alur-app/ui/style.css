@@ -173,6 +173,13 @@ html.native .screen canvas { display: none; }
 
 .status { grid-area: status; display: flex; align-items: center; gap: 16px; padding: 0 14px; background: var(--bg); border-top: 2px solid var(--gap); font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
 .status .error { color: var(--danger); }
+button.link { background: none; border: 0; padding: 0; min-height: 0; text-decoration: underline; }
+button.link:hover:not(:disabled) { background: none; color: var(--muted); }
+.status #relink-btn { margin-left: -10px; }
+.check { display: flex; align-items: center; gap: 6px; }
+.check input { min-height: 0; margin: 0; accent-color: var(--muted); }
+#clip-none .stack { margin-top: 8px; }
+#quality-btn { min-height: 24px; padding: 1px 8px; }
 
 .toast { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); max-width: 70ch; background: var(--bg); border: 1px solid var(--muted); border-radius: 2px; padding: 8px 12px; }
 .toast.problem { border-color: var(--danger); }

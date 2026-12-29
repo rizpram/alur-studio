@@ -49,7 +49,9 @@ function apply(snap) {
   const ss = $('save-state');
   ss.classList.toggle('error', !!snap.save_error);
   ss.textContent = snap.save_error ? snap.save_error : snap.saved ? 'Tersimpan' : 'Menyimpan otomatis';
-  $('duration').textContent = `Preview ${nativeViewer ? 720 : 360}p · ${tc(snap.duration_frames)}`;
+  $('duration').textContent = tc(snap.duration_frames);
+  $('quality-btn').textContent = snap.preview_original ? 'File asli' : 'Proxy';
+  $('quality-btn').title = snap.preview_original ? 'Preview dari file asli. Klik untuk memakai proxy yang lebih ringan.' : 'Preview dari proxy. Klik untuk memutar file asli.';
   $('undo-btn').disabled = !snap.can_undo;
   $('redo-btn').disabled = !snap.can_redo;
   playhead = Math.max(0, Math.min(playhead, snap.duration_frames - 1));
@@ -200,4 +202,5 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- boot ----------
 T.event.listen('state', (ev) => apply(ev.payload));
+T.event.listen('work', (ev) => renderWork(ev.payload));
 invoke('get_state').then(apply);

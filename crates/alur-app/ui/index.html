@@ -47,6 +47,7 @@
           <button type="button" id="insert-btn" title="Sisipkan di playhead dan geser materi setelahnya">Sisipkan</button>
           <button type="button" id="overwrite-btn" title="Taruh di playhead dan timpa isi track tujuan">Timpa</button>
           <button type="button" id="retry-btn" hidden>Coba buat proxy lagi</button>
+          <button type="button" id="relink-file-btn" hidden>Pilih file</button>
         </div>
         <p id="target-note" class="muted"></p>
       </div>
@@ -65,7 +66,7 @@
           <button type="button" id="play" title="Putar atau jeda (Spasi)" aria-label="Putar"><svg viewBox="0 0 16 16" aria-hidden="true"><path id="play-shape" class="solid" d="M4 2.5v11L13 8z"/></svg></button>
           <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 6 5-6 5zM4 3v10"/></svg></button>
         </div>
-        <span class="muted tnum" id="duration"></span>
+        <span class="muted tnum"><button type="button" id="quality-btn"></button> <span id="duration"></span></span>
       </div>
     </section>
 
@@ -78,6 +79,13 @@
         <div id="clip-none">
           <p class="muted">Pilih klip di timeline untuk melihat setelannya.</p>
           <dl class="facts" id="seq-facts"></dl>
+          <h4>Arsip proyek</h4>
+          <p class="muted">Salinan proyek dan media aslinya dalam satu folder, untuk dibuka di komputer lain.</p>
+          <form id="archive-form" class="stack">
+            <label class="check"><input type="checkbox" id="archive-used" checked> Hanya media yang dipakai</label>
+            <p id="archive-size" class="muted tnum"></p>
+            <button type="submit" id="archive-btn">Pilih folder lalu buat arsip</button>
+          </form>
         </div>
         <div id="clip-pane" hidden>
           <h3 id="clip-name" aria-live="polite"></h3>
@@ -175,6 +183,9 @@
     <footer class="status">
       <span id="status-proxy"></span>
       <span id="status-missing" class="error" hidden></span>
+      <button type="button" id="relink-btn" class="link" hidden>Cari file</button>
+      <span id="status-work" hidden></span>
+      <button type="button" id="work-stop" class="link" hidden>Hentikan</button>
       <span id="audio-note" class="end">Memeriksa perangkat audio</span>
     </footer>
 

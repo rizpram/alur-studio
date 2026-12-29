@@ -8,6 +8,7 @@ pub mod export;
 pub mod fixture;
 pub mod probe;
 pub mod proxy;
+pub mod relink;
 pub mod sync;
 pub mod verify;
 pub mod visuals;

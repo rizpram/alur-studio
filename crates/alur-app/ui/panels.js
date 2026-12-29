@@ -3,7 +3,7 @@
 
 // ---------- media bin ----------
 function assetStatus(a) {
-  if (a.offline) return { short: 'File pindah', bad: true, long: 'File asli tidak ada di lokasi semula. Kembalikan file itu, lalu buka ulang proyek.' };
+  if (a.offline) return { short: 'File pindah', bad: true, long: `${a.file} tidak ada di lokasi semula. Cari foldernya lewat bar bawah, atau pilih filenya di sini.`, gone: true };
   if (!a.has_video) return { short: 'Siap' };
   const p = a.proxy;
   if (p.state === 'queued') return { short: 'Antre proxy' };
@@ -77,6 +77,9 @@ function renderBinDetail() {
   $('bin-problem').hidden = !st.long;
   $('bin-problem').textContent = st.long || '';
   $('retry-btn').hidden = !st.retry;
+  $('relink-file-btn').hidden = !st.gone;
+  $('insert-btn').hidden = $('overwrite-btn').hidden = !!st.gone;
+  $('target-note').hidden = !!st.gone;
   const to = [a.has_video && trackShort(target.video), a.has_audio && trackShort(target.audio)].filter(Boolean);
   $('target-note').textContent = to.length ? `Tujuan: ${to.join(' dan ')}. Klik nama track untuk menggantinya.` : 'Belum ada track tujuan. Klik nama track, misalnya V1.';
   for (const id of ['insert-btn', 'overwrite-btn']) $(id).disabled = a.offline || !to.length;
@@ -84,7 +87,7 @@ function renderBinDetail() {
 function place(overwrite) {
   if (!selectedAsset) return;
   const a = assetById(selectedAsset);
-  if (a.offline) { toast(assetStatus(a).long); return; }
+  if (a.offline) return;
   call('insert_asset', { assetId: a.id, atFrame: playhead, videoTrack: target.video, audioTrack: target.audio, overwrite });
 }
 $('insert-btn').addEventListener('click', () => place(false));
@@ -128,6 +131,7 @@ function renderInspector() {
   $('clip-pane').hidden = !cl;
   if (!cl) {
     facts($('seq-facts'), [['Sequence', S.sequence], ['Ukuran', S.size.join(' x ')], ['Frame rate', `${+fpsNum().toFixed(3)} fps`], ['Durasi', tc(S.duration_frames)]]);
+    renderArchiveSize();
     return;
   }
   const t = trackOf(cl.id);
@@ -265,5 +269,61 @@ function renderStatus() {
     : queued ? `${queued} proxy antre` : failed ? `${failed} proxy gagal, preview memakai file asli` : video ? 'Semua proxy siap' : '';
   const gone = S.assets.filter((a) => a.offline).length;
   $('status-missing').hidden = !gone;
-  $('status-missing').textContent = `${gone} file pindah lokasi`;
+  $('status-missing').textContent = `${gone} file pindah lokasi.`;
+  $('relink-btn').hidden = !gone || working;
 }
+
+// ---------- relink ----------
+let working = false;
+// Progress of a folder search or an archive; null when it has ended.
+function renderWork(w) {
+  working = !!w;
+  $('status-work').hidden = $('work-stop').hidden = !w;
+  $('archive-btn').disabled = working;
+  if (w && w.kind === 'relink') $('status-work').textContent = `Mencari: ${w.files.toLocaleString('id-ID')} file diperiksa`;
+  if (w && w.kind === 'archive') $('status-work').textContent = `Membuat arsip: ${w.name}, ${bytes(w.done)} dari ${bytes(w.total)}`;
+  if (S && S.open) renderStatus();
+}
+$('work-stop').addEventListener('click', () => invoke('stop_work'));
+function relinked() { forgetMedia(); renderBin(); drawTimeline(); requestFrame(playhead); }
+$('relink-btn').addEventListener('click', async () => {
+  const folder = await pick({ directory: true, multiple: false, title: 'Folder tempat mencari file yang pindah' });
+  if (!folder) return;
+  const r = await call('relink_folder', { folder });
+  if (!r) return;
+  const { found, missing, other_content: other, unreadable, cancelled } = r.relink;
+  if (found) relinked();
+  const lines = [found ? `${found} file ditemukan dan terhubung lagi.` : 'Tidak ada file yang cocok di folder itu.'];
+  if (cancelled) lines.push('Pencarian dihentikan sebelum selesai.');
+  const absent = missing.filter((n) => !other.includes(n));
+  if (absent.length) lines.push(`Belum ditemukan: ${absent.join(', ')}.`);
+  if (other.length) lines.push(`Namanya ada tetapi isinya berbeda, jadi tidak dipakai: ${other.join(', ')}.`);
+  if (unreadable) lines.push(`${unreadable} folder tidak bisa dibaca.`);
+  toast(lines.join(' '), !missing.length);
+});
+$('relink-file-btn').addEventListener('click', async () => {
+  const path = await pick({ multiple: false, title: `Pilih ${assetById(selectedAsset).file}` });
+  if (path && await call('relink_file', { assetId: selectedAsset, path })) relinked();
+});
+
+// ---------- archive ----------
+function bytes(n) {
+  const u = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i += 1; }
+  return `${n.toLocaleString('id-ID', { maximumFractionDigits: n < 10 && i ? 1 : 0 })} ${u[i]}`;
+}
+async function renderArchiveSize() {
+  const r = await invoke('archive_size').catch(() => null);
+  if (!r) return;
+  const x = $('archive-used').checked ? r.used : r.all;
+  $('archive-size').textContent = `${x.files} file, ${bytes(x.bytes)}`;
+}
+$('archive-used').addEventListener('change', renderArchiveSize);
+$('archive-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const folder = await pick({ directory: true, multiple: false, title: 'Folder untuk arsip' });
+  if (!folder) return;
+  const r = await call('make_archive', { folder, usedOnly: $('archive-used').checked });
+  if (r) toast(`Arsip selesai: ${r.files} file, ${bytes(r.bytes)}, di ${r.path}`, true);
+});

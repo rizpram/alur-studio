@@ -21,6 +21,13 @@ Dial: ENERGY 1 / RHYTHM 1 / MOTION 1.
   mouse; Q and W trim to the playhead; Shift closes the gap.
 * **Master meter**: peak of what the audio device was given, -60 to 0 dBFS.
   Preview audio is a mono mix, so there is one bar and not the two in the picture.
+* **Moved files**: "Cari file" searches a folder and links files by content
+  fingerprint, also when they were renamed. A file with the same name but
+  other content is named and not used. "Pilih file" does the same for one file.
+* **Proxy or original** for the preview, next to the timecode.
+* **Arsip proyek** (Klip tab, nothing selected): copies the project and its
+  originals into one folder and checks every copy; it opens on another
+  computer without relinking.
 * Undo/redo, autosave, recovery after a kill, error texts in Indonesian.
 
 ## Different from the picture in DESIGN.md, on purpose
@@ -53,7 +60,7 @@ The other five screens are not listed in the top bar until they exist.
     PASS  Viewer shows source frame 0 of camA  -> {"frame":0,"cam":1}
     PASS  Right arrow x10 -> timecode 00:00:00:10, viewer frame 10  -> 00:00:00:10 {"frame":10,"cam":1}
     PASS  Step-back button -> frame 9  -> {"frame":9,"cam":1}
-    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":31.999999999992724,"audio_underruns":0,"width":640,"height":360,"dropped":2,"fetch_ms_p50":26,"meter_peak_db":-7.062699882142185,"native":false,"wanted":126,"kind":"play
+    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":36,"audio_underruns":0,"width":640,"height":360,"dropped":2,"fetch_ms_p50":30,"meter_peak_db":-7.062699882142185,"native":false,"wanted":124,"kind":"playback","engine_ms
     PASS  B key blades V1 and A1 at 00:00:10:00
     PASS  In/Out shown  -> In 00:00:12:00 Out 00:00:16:00
     PASS  Ripple delete In..Out removes 100 frames on all tracks  -> 2900 -> 2800
@@ -103,7 +110,16 @@ The other five screens are not listed in the top bar until they exist.
     PASS  Tab moves focus; focused control has a visible outline  -> {"width":"2px","id":"import-btn","outline":"solid"} next=camA01:56Siap
     PASS  Ctrl+S -> Tersimpan
     PASS  Reopen after kill: journal replayed, last blade kept  -> Proyek dipulihkan: 1 perubahan dari jurnal diterapkan. clips=[7,1,7,0,2]
-    PASS  Moved camB: marked in bin and status bar, reason shown, insert disabled  -> {"row":"01:54File pindah","why":"File asli tidak ada di lokasi semula. Kembalikan file itu, lalu buka ulang proyek.","bar":"1 file pindah lokasi","c
+    PASS  Moved camB: marked in bin and status bar, reason shown, no insert button  -> {"row":"01:54File pindah","why":"camB.mp4 tidak ada di lokasi semula. Cari foldernya lewat bar bawah, atau pilih filenya di sini.","bar":"1 file pi
+    PASS  Playback runs over a moved file  -> 00:00:23:07
+    PASS  Picking a different file is refused with a way forward  -> Isi camA.mp4 berbeda dari camB yang diimpor. Kalau memang ingin memakainya, impor sebagai media baru lalu pakai Ganti.
+    PASS  Archive refused while a file is missing  -> Arsip belum bisa dibuat karena file ini pindah: camB.mp4. Cari filenya dulu.
+    PASS  Same name with other content is reported, not linked  -> Tidak ada file yang cocok di folder itu. Namanya ada tetapi isinya berbeda, jadi tidak dipakai: camB.mp4.
+    PASS  Cari file relinks the renamed file by content  -> 1 file ditemukan dan terhubung lagi.
+    PASS  Preview from the original shows the same frame  -> {"frame":0,"cam":2}
+    PASS  Arsip holds the project and its media  -> 3 file, 600 MB; camA.mp4, nama baru.mp4, recorder_master.wav
+    PASS  Moved archive opens with every file found and the same timeline  -> komputer lain/media/camA.mp4 | komputer lain/media/nama baru.mp4 | komputer lain/media/recorder_master.wav
+    PASS  Proxies are rebuilt for the opened archive
 
 Screenshots: `docs/screens/edit/`.
 

@@ -83,6 +83,26 @@ Belum:
 
 * Dicoba orang di Mac dan Windows.
 
-## Tugas 3 — MED-02 relink by fingerprint (branch feat/relink-fingerprint, dari branch integrasi)
+## Tugas 3: MED-02 relink by fingerprint (branch feat/relink-fingerprint, dari feat/edit-ui)
 
-Belum dikerjakan.
+Selesai:
+
+* `alur-media::relink`: cari file di satu folder dan isinya. Hanya file dengan
+  ukuran yang dicari yang dibaca; tautan folder yang berputar tidak diikuti.
+  Nama sama tetapi isi berbeda dilaporkan, tidak dipakai. Bisa dihentikan.
+* UI: "Cari file" di bar bawah, "Pilih file" di panel Media.
+* Preview dari proxy atau file asli.
+* Arsip proyek: salinan proyek dan media dengan path relatif; tiap salinan
+  dicek ulang fingerprint-nya. Dibuka otomatis walau foldernya dipindah.
+* Perbaikan yang ketahuan saat mengerjakan ini:
+  * proxy dua file bernama sama (misalnya C0001.MP4 dari dua kartu) saling
+    menimpa; sekarang tiap file punya folder proxy sendiri;
+  * pemutaran macet kalau audio satu klip hilang; sekarang klip itu senyap;
+  * proxy yang belum selesai saat aplikasi ditutup dilanjutkan ketika proyek
+    dibuka lagi, dan proxy dibuat satu per satu supaya tidak memenuhi memori.
+* Tes: `tests/relink.rs` (3), `tests/audio_mix.rs` (+1), 9 langkah uji klik.
+
+Belum:
+
+* Dicoba dengan footage asli, disk eksternal, dan pindah Mac ke Windows.
+* Perkiraan ruang kosong di disk tujuan sebelum membuat arsip.

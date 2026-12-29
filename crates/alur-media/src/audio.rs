@@ -11,7 +11,7 @@ use alur_core::render::RenderPlan;
 use alur_core::time::{Rational, Time};
 use anyhow::{anyhow, bail, Result};
 use ffmpeg_next as ff;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 pub struct AudioReader {
@@ -168,14 +168,18 @@ pub struct AudioMix {
     pub rate: u32,
     sources: HashMap<Id, PathBuf>,
     readers: HashMap<(Id, usize), AudioReader>,
+    /// sources that could not be opened (moved or damaged); they play as
+    /// silence so the rest of the timeline keeps going
+    failed: HashSet<Id>,
 }
 
 impl AudioMix {
     pub fn new(rate: u32) -> Self {
-        AudioMix { rate, sources: HashMap::new(), readers: HashMap::new() }
+        AudioMix { rate, sources: HashMap::new(), readers: HashMap::new(), failed: HashSet::new() }
     }
 
     pub fn set_source(&mut self, asset: Id, path: PathBuf) {
+        self.failed.remove(&asset);
         if self.sources.get(&asset) != Some(&path) {
             self.readers.retain(|(a, _), _| *a != asset);
             self.sources.insert(asset, path);
@@ -194,8 +198,18 @@ impl AudioMix {
             }
             let Some(path) = self.sources.get(&seg.asset_id) else { continue };
             let key = (seg.asset_id, seg.track_index);
+            if self.failed.contains(&seg.asset_id) {
+                continue;
+            }
             if !self.readers.contains_key(&key) {
-                self.readers.insert(key, AudioReader::open(path, self.rate)?);
+                match AudioReader::open(path, self.rate) {
+                    Ok(r) => self.readers.insert(key, r),
+                    Err(e) => {
+                        eprintln!("audio source {}: {e}", path.display());
+                        self.failed.insert(seg.asset_id);
+                        continue;
+                    }
+                };
             }
             let src = samples(seg.source_in, self.rate) + (a - s0);
             let block = self.readers.get_mut(&key).unwrap().read(src, (b - a) as usize)?;

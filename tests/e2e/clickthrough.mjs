@@ -458,10 +458,75 @@ try {
   const t3 = await text(b, '#toast');
   record('Reopen after kill: journal replayed, last blade kept', JSON.stringify(got) === JSON.stringify(expected), `${t3} clips=${JSON.stringify(got)}`);
   await pickAsset(b, 'camB');
-  const gone = { row: await text(b, '.bin-item[title="camB"]'), why: await text(b, '#bin-problem'), bar: await text(b, '#status-missing'), can: await (await b.$('#insert-btn')).isEnabled() };
-  record('Moved camB: marked in bin and status bar, reason shown, insert disabled', gone.row.includes('File pindah') && gone.why.includes('tidak ada di lokasi') && gone.bar.startsWith('1 file pindah') && !gone.can, JSON.stringify(gone));
+  const gone = { row: await text(b, '.bin-item[title="camB"]'), why: await text(b, '#bin-problem'), bar: await text(b, '#status-missing'), insert: await visible(b, '#insert-btn') };
+  record('Moved camB: marked in bin and status bar, reason shown, no insert button', gone.row.includes('File pindah') && gone.why.includes('tidak ada di lokasi') && gone.bar.startsWith('1 file pindah') && !gone.insert, JSON.stringify(gone));
   await sleep(800);
   await shot(b, '08-recovered-offline');
+
+  // playback must keep going over a clip whose file is gone
+  await seekTo(b, 520);
+  await b.keys(' '); await sleep(2500); await b.keys(' '); await sleep(300);
+  record('Playback runs over a moved file', (await b.execute(() => playhead)) > 540, await text(b, '#timecode'));
+
+  const pickNext = (p) => b.execute((v) => { window.__ALUR_TEST_PICK = v; }, p);
+  // the wrong file is refused, the archive waits for the missing one
+  await pickNext(path.join(media, 'camA.mp4'));
+  await (await b.$('#relink-file-btn')).click(); await sleep(500);
+  record('Picking a different file is refused with a way forward', (await text(b, '#toast')).includes('berbeda'), await text(b, '#toast'));
+  await b.execute(() => document.getElementById('tl').focus());
+  await b.keys('Escape');
+  await pickNext(OUT);
+  await (await b.$('#archive-btn')).click(); await sleep(700);
+  record('Archive refused while a file is missing', (await text(b, '#toast')).includes('camB.mp4'), await text(b, '#toast'));
+
+  // search a folder without it, then the real one (renamed, two levels down)
+  const elsewhere = path.join(OUT, 'disk lain', 'kartu 2');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, 'camB.mp4'), 'bukan isi yang sama');
+  await pickNext(path.join(OUT, 'disk lain'));
+  await (await b.$('#relink-btn')).click(); await sleep(700);
+  record('Same name with other content is reported, not linked', (await text(b, '#toast')).includes('isinya berbeda') && (await visible(b, '#relink-btn')), await text(b, '#toast'));
+  fs.renameSync(path.join(media, 'camB-pindah.mp4'), path.join(elsewhere, 'nama baru.mp4'));
+  await pickNext(path.join(OUT, 'disk lain'));
+  await (await b.$('#relink-btn')).click();
+  await waitFor(b, async () => !(await visible(b, '#status-missing')), 10000, 'relink');
+  st = await state(b);
+  record('Cari file relinks the renamed file by content', st.assets.find((a) => a.name === 'camB').path.endsWith('kartu 2/nama baru.mp4') && !(await visible(b, '#relink-btn')), await text(b, '#toast'));
+
+  // proxy or original
+  await seekTo(b, 100);
+  await (await b.$('#quality-btn')).click(); await sleep(1500);
+  code = await viewerCode(b);
+  record('Preview from the original shows the same frame', (await text(b, '#quality-btn')) === 'File asli' && code && code.cam === 2 && code.frame === 0, JSON.stringify(code));
+  await (await b.$('#quality-btn')).click(); await sleep(500);
+
+  // archive, move it, open it with the originals gone
+  await b.keys('Escape');
+  await b.execute(() => { document.getElementById('tl').focus(); });
+  await b.keys('Escape'); await sleep(300);
+  const size = await text(b, '#archive-size');
+  await pickNext(OUT);
+  await (await b.$('#archive-btn')).click();
+  const made2 = path.join(OUT, 'Uji Klik arsip');
+  await waitFor(b, async () => fs.existsSync(made2), 60000, 'archive');
+  await sleep(500);
+  record('Arsip holds the project and its media', fs.readdirSync(path.join(made2, 'media')).length === 3 && fs.existsSync(path.join(made2, 'Uji Klik.alur')) && size.startsWith('3 file'), `${size}; ${fs.readdirSync(path.join(made2, 'media')).join(', ')}`);
+  const tracksBefore = JSON.stringify((await state(b)).tracks);
+  await shot(b, '13-relinked');
+  await b.deleteSession(); b = null;
+  const carried = path.join(OUT, 'komputer lain');
+  fs.renameSync(made2, carried);
+  fs.renameSync(media, media + ' hilang');
+  fs.renameSync(path.join(OUT, 'disk lain'), path.join(OUT, 'disk dicabut'));
+  b = await session();
+  await waitFor(b, () => visible(b, '#start'), 20000, 'start 3');
+  await b.execute((p) => { window.__ALUR_TEST_PICK = p; }, path.join(carried, 'Uji Klik.alur'));
+  await (await b.$('#open-btn')).click();
+  await waitFor(b, () => visible(b, '#app'), 20000, 'open archive');
+  st = await state(b);
+  record('Moved archive opens with every file found and the same timeline', st.assets.every((a) => !a.offline && a.path.includes('komputer lain/media')) && JSON.stringify(st.tracks) === tracksBefore, st.assets.map((a) => a.path.split('/').slice(-3).join('/')).join(' | '));
+  await waitFor(b, async () => (await text(b, '#status-proxy')) === 'Semua proxy siap', 180000, 'archive proxies');
+  record('Proxies are rebuilt for the opened archive', true);
 } catch (e) {
   record('Unexpected error', false, String(e && e.stack || e));
   if (b) await shot(b, 'zz-error').catch(() => {});

@@ -180,5 +180,9 @@ function seek(k) {
 }
 
 $('play').addEventListener('click', () => (playing ? stop() : play(1)));
+$('quality-btn').addEventListener('click', async () => {
+  stop();
+  if (await call('set_preview_original', { original: !S.preview_original })) requestFrame(playhead);
+});
 $('step-back').addEventListener('click', () => { stop(); seek(playhead - 1); });
 $('step-fwd').addEventListener('click', () => { stop(); seek(playhead + 1); });

@@ -17,11 +17,13 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
 mod audio;
+mod media_files;
 mod messages;
 mod viewer;
 use audio::AudioOut;
@@ -63,6 +65,13 @@ struct AppState {
     viewer_error: Mutex<Option<String>>,
     audio: Mutex<Option<AudioOut>>,
     audio_error: Mutex<Option<String>>,
+    /// preview from the original files instead of proxies
+    original: AtomicBool,
+    /// asks a running search or archive to stop
+    stop_work: AtomicBool,
+    /// one proxy at a time: several encoders at once starve playback and
+    /// memory on the 8 GB reference Mac
+    proxy_turn: Mutex<()>,
     /// timeline pictures by (asset, source frame), RGBA THUMB_W x THUMB_H
     thumbs: Mutex<HashMap<(Id, i64), Arc<Vec<u8>>>>,
     peaks: Mutex<HashMap<Id, Arc<Vec<u8>>>>,
@@ -98,17 +107,28 @@ fn audio_source(st: &AppState, a: &Asset) {
     }
 }
 
-fn preview_source(a: &Asset) -> Option<PreviewSource> {
+fn preview_source(st: &AppState, a: &Asset) -> Option<PreviewSource> {
     let v = a.stream(StreamKind::Video)?;
-    let path = a
-        .proxies
-        .first()
-        .map(|p| PathBuf::from(&p.path))
-        .unwrap_or_else(|| PathBuf::from(&a.path));
+    let proxy = a.proxies.first().map(|p| PathBuf::from(&p.path));
+    let own = PathBuf::from(&a.path);
+    let path = match proxy {
+        Some(p) if !st.original.load(Ordering::SeqCst) || !own.exists() => p,
+        _ => own,
+    };
     Some(PreviewSource {
         path,
         fps: v.frame_rate.unwrap_or(Rational::int(25)),
     })
+}
+
+/// (Re)connect preview picture and sound to the files of one asset.
+fn use_sources(st: &AppState, a: &Asset) {
+    audio_source(st, a);
+    if let Some(src) = preview_source(st, a) {
+        if let Some(pv) = st.preview.lock().unwrap().as_mut() {
+            pv.set_source(a.id, src);
+        }
+    }
 }
 
 fn is_offline(a: &Asset) -> bool {
@@ -180,6 +200,7 @@ fn snapshot(st: &AppState) -> Value {
                 "video": a.stream(StreamKind::Video).map(|v| format!("{} {}x{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0))),
                 "offline": is_offline(a),
                 "path": a.path,
+                "file": media_files::file_name(&a.path),
                 "proxy": if !a.proxies.is_empty() { json!({"state": "completed", "progress": 1.0}) } else { job.map(|j| json!({"state": j.state, "progress": j.progress, "error": j.error})).unwrap_or(json!({"state": "none"})) },
             })
         })
@@ -220,6 +241,7 @@ fn snapshot(st: &AppState) -> Value {
         "assets": assets,
         "tracks": tracks,
         "snapshots": snaps,
+        "preview_original": st.original.load(Ordering::SeqCst),
         "sequence": seq.name,
         "size": [seq.width, seq.height],
         "story": seq.story.iter().map(|b| json!({ "id": b.id, "title": b.title, "start": time_to_frame(b.time, fps) })).collect::<Vec<_>>(),
@@ -255,25 +277,22 @@ fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result
     Ok(snapshot(&st))
 }
 
-fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), String> {
+fn install_session(st: &AppState, mut editor: Editor, path: PathBuf) -> Result<(), String> {
+    let moved = media_files::settle_paths(&mut editor.project, &path);
     let seq = *editor
         .project
         .sequences
         .keys()
         .next()
         .ok_or("Proyek tidak punya sequence")?;
-    let mut pv = if st.native() {
+    *st.preview.lock().unwrap() = Some(if st.native() {
         Preview::new(NATIVE_W, NATIVE_H)
     } else {
         Preview::new(PREVIEW_W, PREVIEW_H)
-    };
+    });
     for a in editor.project.assets.values() {
-        if let Some(src) = preview_source(a) {
-            pv.set_source(a.id, src);
-        }
-        audio_source(st, a);
+        use_sources(st, a);
     }
-    *st.preview.lock().unwrap() = Some(pv);
     st.thumbs.lock().unwrap().clear();
     st.peaks.lock().unwrap().clear();
     st.jobs.lock().unwrap().clear();
@@ -281,7 +300,7 @@ fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), S
         editor,
         path,
         seq,
-        dirty: false,
+        dirty: moved,
         last_save: Instant::now(),
         last_save_error: None,
     });
@@ -343,6 +362,7 @@ fn open_project(app: tauri::AppHandle, st: S, path: String) -> Result<Value, Str
     let path = PathBuf::from(path);
     let (ed, rep) = persist::open_with_recovery(&path).map_err(err)?;
     install_session(&st, ed, path)?;
+    queue_missing_proxies(&app);
     notify(&app);
     let mut v = snapshot(&st);
     v["recovery"] = json!({ "replayed": rep.replayed, "skipped": rep.skipped_torn_lines, "failed": rep.failed, "used_backup": rep.used_backup });
@@ -373,43 +393,16 @@ fn import_media(app: tauri::AppHandle, st: S, paths: Vec<String>) -> Result<Valu
                 .push(json!({"path": p, "error": "File ini tidak berisi stream video atau audio"}));
             continue;
         }
-        let (id, name, has_video) = (
-            asset.id,
-            asset.name.clone(),
-            asset.stream(StreamKind::Video).is_some(),
-        );
-        let dur = asset
-            .duration(StreamKind::Video)
-            .or(asset.duration(StreamKind::Audio))
-            .map(|d| d.to_f64())
-            .unwrap_or(0.0);
-        let out_dir = {
+        let id = asset.id;
+        {
             let mut g = st.session.lock().unwrap();
             let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
-            audio_source(&st, &asset);
-            if let Some(src) = preview_source(&asset) {
-                st.preview
-                    .lock()
-                    .unwrap()
-                    .as_mut()
-                    .unwrap()
-                    .set_source(id, src);
-            }
+            use_sources(&st, &asset);
             s.editor.project.assets.insert(id, asset);
             s.dirty = true;
-            cache_dir(&s.path)
-        };
-        if has_video {
-            st.jobs.lock().unwrap().push(Job {
-                asset_id: id,
-                name: name.clone(),
-                state: "queued",
-                progress: 0.0,
-                error: None,
-            });
-            spawn_proxy(app.clone(), id, pb, out_dir, dur);
         }
     }
+    queue_missing_proxies(&app);
     save_now(&app);
     notify(&app);
     let mut v = snapshot(&st);
@@ -425,8 +418,66 @@ fn set_job(app: &tauri::AppHandle, id: Id, f: impl FnOnce(&mut Job)) {
     }
 }
 
+/// Start proxies for every reachable video that has none and is not
+/// already being worked on.
+fn queue_missing_proxies(app: &tauri::AppHandle) {
+    let st: S = app.state();
+    let todo: Vec<Asset> = {
+        let g = st.session.lock().unwrap();
+        let Some(s) = g.as_ref() else { return };
+        let jobs = st.jobs.lock().unwrap();
+        let assets = s.editor.project.assets.values();
+        assets
+            .filter(|a| a.stream(StreamKind::Video).is_some() && a.proxies.is_empty())
+            .filter(|a| !is_offline(a) && !jobs.iter().any(|j| j.asset_id == a.id))
+            .cloned()
+            .collect()
+    };
+    for a in todo {
+        queue_proxy(app, &a);
+    }
+}
+
+fn queue_proxy(app: &tauri::AppHandle, a: &Asset) {
+    let st: S = app.state();
+    let project = match st.session.lock().unwrap().as_ref() {
+        Some(s) => s.path.clone(),
+        None => return,
+    };
+    {
+        let mut jobs = st.jobs.lock().unwrap();
+        jobs.retain(|j| j.asset_id != a.id);
+        jobs.push(Job {
+            asset_id: a.id,
+            name: a.name.clone(),
+            state: "queued",
+            progress: 0.0,
+            error: None,
+        });
+    }
+    let dur = a
+        .duration(StreamKind::Video)
+        .map(|d| d.to_f64())
+        .unwrap_or(0.0);
+    let out = media_files::proxy_dir(&project, a);
+    spawn_proxy(app.clone(), a.id, PathBuf::from(&a.path), out, dur);
+}
+
 fn spawn_proxy(app: tauri::AppHandle, id: Id, src: PathBuf, out_dir: PathBuf, dur: f64) {
     std::thread::spawn(move || {
+        let turn_state: S = app.state();
+        let _turn = turn_state
+            .proxy_turn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let wanted = {
+            let g = turn_state.session.lock().unwrap();
+            g.as_ref()
+                .is_some_and(|s| s.editor.project.assets.contains_key(&id))
+        };
+        if !wanted {
+            return; // another project was opened while this one waited
+        }
         set_job(&app, id, |j| j.state = "running");
         notify(&app);
         let mut last = Instant::now();
@@ -463,14 +514,7 @@ fn spawn_proxy(app: tauri::AppHandle, id: Id, src: PathBuf, out_dir: PathBuf, du
                     })
                 };
                 if let Some(a) = fp {
-                    if let Some(src) = preview_source(&a) {
-                        st.preview
-                            .lock()
-                            .unwrap()
-                            .as_mut()
-                            .unwrap()
-                            .set_source(id, src);
-                    }
+                    use_sources(&st, &a);
                 }
                 set_job(&app, id, |j| {
                     j.state = "completed";
@@ -497,29 +541,14 @@ fn spawn_proxy(app: tauri::AppHandle, id: Id, src: PathBuf, out_dir: PathBuf, du
 
 #[tauri::command]
 fn retry_proxy(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<(), String> {
-    let (src, out, dur) = {
+    let a = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
-        let a = s
-            .editor
-            .project
-            .assets
-            .get(&asset_id)
-            .ok_or("Media tidak ditemukan")?;
-        (
-            PathBuf::from(&a.path),
-            cache_dir(&s.path),
-            a.duration(StreamKind::Video)
-                .map(|d| d.to_f64())
-                .unwrap_or(0.0),
-        )
+        let assets = &s.editor.project.assets;
+        assets.get(&asset_id).ok_or("Media tidak ditemukan")?.clone()
     };
-    set_job(&app, asset_id, |j| {
-        j.state = "queued";
-        j.progress = 0.0;
-        j.error = None;
-    });
-    spawn_proxy(app, asset_id, src, out, dur);
+    queue_proxy(&app, &a);
+    notify(&app);
     Ok(())
 }
 
@@ -1016,7 +1045,7 @@ fn thumb_response(st: &AppState, id: Id, frame: i64) -> tauri::http::Response<Ve
     let Some((a, fps, _)) = asset_of(st, id) else {
         return raw(404, vec![], "no asset");
     };
-    let Some(src) = preview_source(&a) else {
+    let Some(src) = preview_source(st, &a) else {
         return raw(404, vec![], "no video");
     };
     let k = frames_to_time(frame, fps).mul(src.fps).floor();
@@ -1616,6 +1645,7 @@ fn main() {
                 let st: S = app.state();
                 if let Ok((ed, _)) = persist::open_with_recovery(Path::new(&p)) {
                     let _ = install_session(&st, ed, PathBuf::from(p));
+                    queue_missing_proxies(app.handle());
                 }
             }
             if let (Ok(out), Ok(media)) = (
@@ -1637,6 +1667,12 @@ fn main() {
             retry_proxy,
             insert_asset,
             add_track,
+            media_files::relink_folder,
+            media_files::relink_file,
+            media_files::stop_work,
+            media_files::archive_size,
+            media_files::make_archive,
+            media_files::set_preview_original,
             compound_clip,
             expand_compound,
             replace_clip,

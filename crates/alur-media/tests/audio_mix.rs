@@ -78,3 +78,19 @@ fn mixer_places_wav_and_aac_samples_on_the_timeline() {
     check(wav, &markers, 48); // 1 ms
     check(m4a, &markers, 48);
 }
+
+#[test]
+fn a_missing_file_plays_as_silence_until_it_is_relinked() {
+    let id = new_id();
+    let mut mix = AudioMix::new(RATE);
+    let p = plan(id);
+    let gone = std::env::temp_dir().join(format!("alur-gone-{}.wav", std::process::id()));
+    mix.set_source(id, gone.clone());
+    let at = 4 * RATE as i64;
+    assert!(mix.render(&p, at, 1920).unwrap().iter().all(|v| *v == 0.0));
+    fixture::write_wav(&gone, RATE, 1, &vec![0.5; 20 * RATE as usize]).unwrap();
+    mix.set_source(id, gone.clone());
+    let back = mix.render(&p, at, 1920).unwrap();
+    assert!(back.iter().all(|v| (v - 0.5).abs() < 0.01), "{:?}", &back[..4]);
+    std::fs::remove_file(gone).unwrap();
+}

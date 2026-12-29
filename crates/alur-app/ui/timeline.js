@@ -26,7 +26,7 @@ function layout() {
   const total = list.reduce((a, r) => a + r.w, 0);
   const k = Math.max(0.8, Math.min(1.7, free / total));
   let y = RULER + STORY;
-  for (const r of list) { r.y = y; r.h = Math.round(r.w * k); y += r.h; }
+  for (const r of list) { r.y = y; r.h = Math.floor(r.w * k); y += r.h; }
   rows = list;
   tlHeight = Math.max(y + ADD_ROW, tlBody.clientHeight);
   tl.style.height = tlHeight + 'px';
