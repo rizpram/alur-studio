@@ -146,7 +146,9 @@ fn snapshot(st: &AppState) -> Value {
                 "id": t.id, "name": t.name, "kind": t.kind, "locked": t.locked, "muted": t.muted,
                 "clips": t.clips.iter().map(|c| json!({
                     "id": c.id,
-                    "name": s.editor.project.assets.get(&c.asset_id).map(|a| a.name.clone()).unwrap_or_default(),
+                    "name": seq.nested.get(&c.asset_id).map(|n| n.name.clone())
+                        .or_else(|| s.editor.project.assets.get(&c.asset_id).map(|a| a.name.clone()))
+                        .unwrap_or_default(),
                     "start": time_to_frame(c.start, fps),
                     "frames": time_to_frame(c.duration, fps),
                     "linked": c.link.is_some(),
