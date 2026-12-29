@@ -1,6 +1,6 @@
 //! Project data model. Identity is always a stable UUID, never a file name.
 
-use crate::look::{Grade, Master, TrackFx};
+use crate::look::{Grade, Master, TrackFx, Place};
 use crate::time::{FrameRate, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -101,13 +101,19 @@ pub struct Clip {
     /// instead of an asset. `asset_id` repeats the same id.
     #[serde(default)]
     pub nested: Option<Id>,
-    /// Sound fades, measured from the clip's edges.
+    /// Fades of sound and of the picture's opacity, from the clip's edges.
     #[serde(default = "zero")]
     pub fade_in: Time,
     #[serde(default = "zero")]
     pub fade_out: Time,
     #[serde(default)]
     pub grade: Option<Grade>,
+    /// Where the picture sits on the frame; `None` fills it.
+    #[serde(default)]
+    pub place: Option<Place>,
+    /// Blend from the clip that ends where this one starts, over this long.
+    #[serde(default = "zero")]
+    pub dissolve: Time,
     /// Set on a multicam clip: the sync group its angles come from.
     #[serde(default)]
     pub multicam: Option<Id>,
@@ -187,11 +193,26 @@ pub struct StoryLock {
     pub range: TimeRange,
 }
 
+/// How a text sits on the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextStyle {
+    /// what is said; can also be delivered as a file next to the video
+    #[default]
+    Caption,
+    Title,
+    /// a name, with what is on the next lines smaller
+    LowerThird,
+}
+
+/// Text on the timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Subtitle {
     pub id: Id,
     pub range: TimeRange,
     pub text: String,
+    #[serde(default)]
+    pub style: TextStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

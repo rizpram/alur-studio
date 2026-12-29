@@ -128,6 +128,7 @@ function facts(dl, pairs) {
 function select(id) {
   if (id !== selectedClip) closeCompoundForm();
   selectedClip = id;
+  selectedText = null;
   renderInspector();
   drawTimeline();
 }
@@ -140,7 +141,48 @@ function replaceProblem(cl, track) {
   if (a.duration_frames < cl.frames) return `${a.name} lebih pendek dari klip ini.`;
   return null;
 }
+const TEXT_NOTE = {
+  title: 'Besar di tengah gambar.',
+  lower_third: 'Kiri bawah. Baris pertama nama, baris berikutnya lebih kecil untuk jabatan.',
+  caption: 'Bawah tengah. Di Deliver dipilih per versi: masuk ke gambar atau jadi file SRT.',
+};
+function selectText(id) { select(null); selectedText = id; renderInspector(); drawTimeline(); }
+const currentText = () => S.subtitles.find((t) => t.id === selectedText);
+function renderText(t) {
+  const e = $('text-body');
+  if (document.activeElement !== e) e.value = t.text;
+  $('text-style').value = t.style;
+  $('text-note').textContent = TEXT_NOTE[t.style];
+  facts($('text-facts'), [['Mulai', tc(t.start)], ['Selesai', tc(t.end)]]);
+  if (document.activeElement !== $('text-len')) $('text-len').value = String(+((t.end - t.start) / fpsNum()).toFixed(2));
+}
+function saveText(change) {
+  const t = { ...currentText(), ...change };
+  return call('set_text', { id: t.id, text: t.text, style: t.style, start: t.start, end: t.end });
+}
+async function addTitle() {
+  const old = new Set(S.subtitles.map((t) => t.id));
+  const r = await call('set_text', { id: null, text: 'Judul baru', style: 'title', start: playhead, end: playhead + Math.round(3 * fpsNum()) });
+  if (!r) return;
+  showTab('clip');
+  selectText(r.subtitles.find((t) => !old.has(t.id)).id);
+  $('text-body').focus(); $('text-body').select();
+}
+$('title-btn').addEventListener('click', addTitle);
+$('text-body').addEventListener('change', (e) => { if (e.target.value.trim()) saveText({ text: e.target.value }); else { e.target.value = currentText().text; toast('Teks tidak boleh kosong. Pakai Hapus teks untuk membuangnya.'); } });
+$('text-style').addEventListener('change', (e) => saveText({ style: e.target.value }));
+$('text-len').addEventListener('change', (e) => { const n = Math.round(parseFloat(e.target.value) * fpsNum()); if (n > 0) saveText({ end: currentText().start + n }); });
+$('text-in').addEventListener('click', () => saveText({ start: playhead }));
+$('text-out').addEventListener('click', () => saveText({ end: playhead }));
+$('text-del').addEventListener('click', () => saveText({ text: '' }));
+// a field left empty shows its real value again; nothing else is redrawn here,
+// because a button changed between press and release loses its click
+$('pane-clip').addEventListener('focusout', (e) => { if (e.target.type === 'number' && e.target.value === '') setTimeout(() => S && S.open && renderInspector()); });
 function renderInspector() {
+  const text = currentText();
+  if (!text) selectedText = null;
+  $('text-pane').hidden = !text;
+  if (text) { $('clip-none').hidden = $('clip-pane').hidden = true; renderText(text); return; }
   const cl = selectedClip && findClip(selectedClip);
   if (selectedClip && !cl) { selectedClip = null; closeCompoundForm(); }
   $('clip-none').hidden = !!cl;
@@ -163,6 +205,24 @@ function renderInspector() {
     if (document.activeElement !== $(id)) $(id).value = String(+(v / fpsNum()).toFixed(2));
     $(id).disabled = t.locked;
     $(id).max = String(cl.frames / fpsNum());
+  }
+  const video = t.kind === 'video';
+  $('place-block').hidden = $('blend-row').hidden = !video;
+  $('blend-note').hidden = !video;
+  if (video) {
+    const p = cl.place || FULL;
+    for (const [k, f] of PLACE) {
+      const e = $('pl-' + k);
+      if (document.activeElement !== e) e.value = String(+(p[k] * f).toFixed(1));
+      e.disabled = t.locked;
+    }
+    $('pl-reset').disabled = !cl.place || t.locked;
+    const prev = t.clips.find((x) => x.start + x.frames === cl.start);
+    const why = !prev ? 'Lebur butuh klip lain yang menempel di depannya pada track yang sama.' : prev.compound ? 'Klip di depannya compound. Buka dulu untuk memakai lebur.' : '';
+    if (document.activeElement !== $('blend')) $('blend').value = String(+(cl.dissolve / fpsNum()).toFixed(2));
+    $('blend').disabled = t.locked || (!!why && !cl.dissolve);
+    $('blend').max = String(cl.frames / fpsNum());
+    $('blend-note').textContent = why || `Lebur dari ${prev.name} memakai sisa rekamannya setelah titik potong.`;
   }
   const from = attrFrom && findClip(attrFrom);
   $('copy-attr').disabled = !!cl.compound;
@@ -195,9 +255,28 @@ for (const id of ['fade-in', 'fade-out']) {
     else renderInspector();
   });
 }
+const FULL = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
+const PLACE = [['x', 100], ['y', 100], ['scale', 100], ['rotation', 1], ['opacity', 100]];
+function readPlace() {
+  const p = {};
+  for (const [k, f] of PLACE) { p[k] = parseFloat($('pl-' + k).value) / f; if (!Number.isFinite(p[k])) return null; }
+  return p;
+}
+for (const [k] of PLACE) {
+  $('pl-' + k).addEventListener('input', () => { const p = readPlace(); if (p && $('pl-' + k).validity.valid) setDraft({ op: 'set_clip_place', clip_id: selectedClip, place: p }, true); });
+  $('pl-' + k).addEventListener('change', async () => {
+    const p = readPlace();
+    if (!p || !await call('set_place', { clipId: selectedClip, place: p })) { setDraft(null, true); renderInspector(); }
+  });
+}
+$('pl-reset').addEventListener('click', () => call('set_place', { clipId: selectedClip, place: null }));
+$('blend').addEventListener('change', async () => {
+  const v = Math.round(parseFloat($('blend').value) * fpsNum());
+  if (!(v >= 0) || !await call('set_dissolve', { clipId: selectedClip, frames: v })) renderInspector();
+});
 let attrFrom = null; // clip whose settings are copied
 $('copy-attr').addEventListener('click', () => { attrFrom = selectedClip; renderInspector(); toast(`Setelan ${findClip(attrFrom).name} disalin. Pilih klip lain, lalu Tempel setelan.`, true); });
-$('paste-attr').addEventListener('click', () => call('copy_attributes', { from: attrFrom, to: [selectedClip] }));
+$('paste-attr').addEventListener('click', () => call('copy_attributes', { from: attrFrom, to: [selectedClip], place: true }));
 $('del-clip-btn').addEventListener('click', () => deleteSelected(false));
 $('lock-btn').addEventListener('click', () => {
   const cl = findClip(selectedClip), lock = lockOver(cl.start, cl.start + cl.frames);

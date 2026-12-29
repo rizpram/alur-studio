@@ -198,6 +198,12 @@ function drawClip(c, t, cl, r, w) {
     c.fillStyle = COL['clip-audio'];
     c.fillRect(x0, y, Math.min(room, c.measureText(cl.name).width) + 10, 17);
   }
+  if (cl.dissolve) {
+    // a wedge at the cut: the previous picture still shows here
+    c.fillStyle = COL.gap; c.globalAlpha = 0.6;
+    c.beginPath(); c.moveTo(x0, y); c.lineTo(x0 + cl.dissolve * pxPerFrame, y); c.lineTo(x0, y + h); c.fill();
+    c.globalAlpha = t.muted ? 0.45 : 1;
+  }
   if (cl.fade_in || cl.fade_out) {
     c.strokeStyle = COL.text; c.lineWidth = 1;
     c.beginPath();
@@ -300,6 +306,7 @@ function paintTimeline() {
         if (x0 > w || x0 + sw < 0) continue;
         c.fillStyle = COL['clip-text']; c.fillRect(x0, r.y, Math.max(1, sw), r.h - 1);
         label(c, s.text, x0 + 5, r.y + r.h / 2 + 4, sw - 8);
+        if (s.id === selectedText) { c.strokeStyle = COL.accent; c.lineWidth = 2; c.strokeRect(x0 + 1, r.y + 1, Math.max(1, sw - 2), r.h - 3); }
       }
       continue;
     }
@@ -447,6 +454,8 @@ tl.addEventListener('pointerdown', (e) => {
     const i = S.story.findLastIndex((b) => b.start <= h.f);
     if (i >= 0) { seek(S.story[i].start); openStoryForm(S.story[i]); return; }
   }
+  const onText = rows.find((r) => r.subs && h.y >= r.y && h.y < r.y + r.h) && S.subtitles.findLast((t) => h.f >= t.start && h.f < t.end);
+  if (onText && ws === 'edit') { showTab('clip'); selectText(onText.id); return; }
   const g = gesture(h, e.shiftKey);
   if (h.y > RULER) select(g ? g.clipId : h.clip ? h.clip.id : null);
   if (g) {

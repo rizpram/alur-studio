@@ -47,7 +47,8 @@ const track = (st, name) => st.tracks.find((t) => t.name.split(' ')[0] === name)
 const head = (b, name, key) => b.execute((n, k) => { const t = S.tracks.find((x) => x.name.split(' ')[0] === n); const e = [...document.querySelectorAll('#tl-heads button')].find((x) => x.dataset.key === t.id + k); e.click(); return true; }, name, key);
 const headPressed = (b, name, key) => b.execute((n, k) => { const t = S.tracks.find((x) => x.name.split(' ')[0] === n); return [...document.querySelectorAll('#tl-heads button')].find((x) => x.dataset.key === t.id + k).getAttribute('aria-pressed'); }, name, key);
 const pickAsset = async (b, name) => { await (await b.$(`.bin-item[title="${name}"]`)).click(); };
-const fill = async (b, sel, v) => { const e = await b.$(sel); await e.setValue(v); };
+// as a person does it: go to the field, select what is there, type over it
+const fill = async (b, sel, v) => { const e = await b.$(sel); await e.scrollIntoView(); await e.click(); await b.execute((x) => document.querySelector(x).select(), sel); for (const c of String(v)) await b.keys(c); };
 // pointer position of a frame on a track, relative to the canvas centre
 const at = (b, name, f, dy = 0.7) => b.execute((n, f, dy) => { const r = rows.find((x) => x.track && x.track.name.split(' ')[0] === n); const c = document.getElementById('tl').getBoundingClientRect(); return { x: Math.round(c.left + xOf(f)), y: Math.round(c.top + r.y + r.h * dy) }; }, name, f, dy);
 async function dragOn(b, name, f0, f1, dx0 = 0, shift = false) {

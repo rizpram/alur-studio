@@ -2,8 +2,8 @@
 //! Compound clips are expanded recursively so preview/export see the media
 //! inside them at the right place and source offset.
 
-use crate::look::{Grade, Master, TrackFx};
-use crate::model::{Id, Sequence, StreamKind, Track};
+use crate::look::{Grade, Master, Place, TrackFx};
+use crate::model::{Id, Sequence, StreamKind, TextStyle, Track};
 use crate::time::{time_to_frame, Rational, Time};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -12,20 +12,64 @@ use std::collections::HashMap;
 pub struct VideoSegment {
     pub start_frame: i64,
     pub frames: i64,
-    /// None = black/gap
-    pub asset_id: Option<Id>,
+    /// from the bottom up; empty = black. Pictures hidden behind a full one
+    /// are left out.
+    pub layers: Vec<Layer>,
+}
+
+impl VideoSegment {
+    /// The picture on top.
+    pub fn asset_id(&self) -> Option<Id> {
+        self.layers.last().map(|l| l.asset_id)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Layer {
+    pub asset_id: Id,
+    /// at the start of the segment
     pub source_in: Time,
     /// corrections from the inside out (a clip, then the compound around it)
     pub grades: Vec<Grade>,
+    /// positions, from the inside out
+    pub places: Vec<Place>,
+    /// opacity ramps that touch this segment
+    pub fades: Vec<Fade>,
 }
 
-/// Volume ramp over a stretch of the timeline.
+impl Layer {
+    /// Fills the frame and hides what is under it.
+    pub fn covers(&self) -> bool {
+        self.places.is_empty() && self.fades.is_empty()
+    }
+
+    pub fn opacity(&self, t: Time) -> f32 {
+        self.places.iter().map(|p| p.opacity).product::<f32>()
+            * self.fades.iter().map(|f| f.level(t)).product::<f32>()
+    }
+}
+
+/// Ramp of volume or opacity over a stretch of the timeline.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Fade {
     pub start: Time,
     pub end: Time,
     pub fade_in: Time,
     pub fade_out: Time,
+}
+
+impl Fade {
+    /// 0..1 at `t`.
+    pub fn level(&self, t: Time) -> f32 {
+        let part = |gone: Time, len: Time| {
+            if len > Rational::ZERO {
+                (gone.to_f64() / len.to_f64()).clamp(0.0, 1.0) as f32
+            } else {
+                1.0
+            }
+        };
+        part(t - self.start, self.fade_in).min(part(self.end - t, self.fade_out))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -52,12 +96,22 @@ pub struct TrackMix {
     pub fx: TrackFx,
 }
 
+/// Text to draw over the picture on frames [start_frame, end_frame).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TextCue {
+    pub start_frame: i64,
+    pub end_frame: i64,
+    pub text: String,
+    pub style: TextStyle,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct RenderPlan {
     pub frame_rate: Rational,
     pub total_frames: i64,
     pub video: Vec<VideoSegment>,
     pub audio: Vec<AudioSegment>,
+    pub texts: Vec<TextCue>,
     /// audio tracks, first one keys the ducking
     pub tracks: Vec<TrackMix>,
     pub master: Master,
@@ -86,6 +140,7 @@ struct Flat {
     solo: bool,
     fades: Vec<Fade>,
     grades: Vec<Grade>,
+    places: Vec<Place>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -98,6 +153,7 @@ fn collect(
     acc: Acc,
     fades: &[Fade],
     grades: &[Grade],
+    places: &[Place],
     out: &mut Vec<Flat>,
 ) {
     for t in tracks {
@@ -110,7 +166,7 @@ fn collect(
             track_index: idx,
             ..acc
         };
-        for c in &t.clips {
+        for (ci, c) in t.clips.iter().enumerate() {
             let (s, e) = match window {
                 None => (c.start, c.end()),
                 Some((ws, we)) => (c.start.max(ws), c.end().min(we)),
@@ -142,6 +198,45 @@ fn collect(
                 .cloned()
                 .collect();
             looks.extend_from_slice(grades);
+            let mut spots: Vec<Place> = c.place.into_iter().collect();
+            spots.extend_from_slice(places);
+            // the previous clip runs on under a dissolve
+            let blend = c.dissolve.min(c.duration);
+            let before = ci
+                .checked_sub(1)
+                .map(|i| &t.clips[i])
+                .filter(|p| p.end() == c.start && p.nested.is_none() && p.enabled);
+            if c.kind == StreamKind::Video && blend > Rational::ZERO {
+                let tail = window.map_or(c.start + blend, |(_, we)| (c.start + blend).min(we));
+                if let Some(p) = before.filter(|_| tail > s) {
+                    let mut under: Vec<Grade> =
+                        p.grade.iter().filter(|g| !g.is_neutral()).cloned().collect();
+                    under.extend_from_slice(grades);
+                    let mut spot: Vec<Place> = p.place.into_iter().collect();
+                    spot.extend_from_slice(places);
+                    out.push(Flat {
+                        kind: c.kind,
+                        track_index: idx,
+                        start,
+                        duration: tail - s,
+                        asset_id: p.asset_id,
+                        source_in: p.source_in + p.duration + (s - c.start),
+                        gain_db: 0.0,
+                        enabled: here.enabled,
+                        muted: here.muted,
+                        solo: here.solo,
+                        fades: fades.clone(),
+                        grades: under,
+                        places: spot,
+                    });
+                }
+                fades.push(Fade {
+                    start: offset + c.start,
+                    end: offset + c.end(),
+                    fade_in: blend,
+                    fade_out: Rational::ZERO,
+                });
+            }
             match c.nested {
                 None => out.push(Flat {
                     kind: c.kind,
@@ -156,6 +251,7 @@ fn collect(
                     solo: here.solo,
                     fades,
                     grades: looks,
+                    places: spots,
                 }),
                 Some(nid) => {
                     let Some(ns) = seq.nested.get(&nid) else {
@@ -171,6 +267,7 @@ fn collect(
                         here,
                         &fades,
                         &looks,
+                        &spots,
                         out,
                     );
                 }
@@ -203,6 +300,7 @@ fn flatten(seq: &Sequence) -> Vec<Flat> {
         acc,
         &[],
         &[],
+        &[],
         &mut out,
     );
     out
@@ -221,6 +319,13 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
     for c in &video_clips {
         cuts.push(c.start);
         cuts.push(c.start + c.duration);
+        for f in &c.fades {
+            for t in [f.start + f.fade_in, f.end - f.fade_out] {
+                if t > c.start && t < c.start + c.duration {
+                    cuts.push(t);
+                }
+            }
+        }
     }
     cuts.sort();
     cuts.dedup();
@@ -230,18 +335,33 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
         if a >= b {
             continue;
         }
-        let clip = video_clips
+        let mut here: Vec<&&Flat> = video_clips
             .iter()
             .filter(|c| c.start <= a && a < c.start + c.duration)
-            .max_by_key(|c| c.track_index);
+            .collect();
+        here.sort_by_key(|c| c.track_index); // stable: a dissolve's tail stays below
+        let mut layers: Vec<Layer> = here
+            .iter()
+            .map(|c| Layer {
+                asset_id: c.asset_id,
+                source_in: c.source_in + (a - c.start),
+                grades: c.grades.clone(),
+                places: c.places.clone(),
+                fades: c
+                    .fades
+                    .iter()
+                    .filter(|f| a < f.start + f.fade_in || b > f.end - f.fade_out)
+                    .cloned()
+                    .collect(),
+            })
+            .collect();
+        if let Some(i) = layers.iter().rposition(|l| l.covers()) {
+            layers.drain(..i);
+        }
         let seg = VideoSegment {
             start_frame: time_to_frame(a, fps),
             frames: time_to_frame(b, fps) - time_to_frame(a, fps),
-            asset_id: clip.map(|c| c.asset_id),
-            source_in: clip
-                .map(|c| c.source_in + (a - c.start))
-                .unwrap_or(Rational::ZERO),
-            grades: clip.map(|c| c.grades.clone()).unwrap_or_default(),
+            layers,
         };
         if seg.frames > 0 {
             video.push(seg);
@@ -297,6 +417,16 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
         total_frames: total,
         video,
         audio,
+        texts: seq
+            .subtitles
+            .iter()
+            .map(|s| TextCue {
+                start_frame: time_to_frame(s.range.start, fps),
+                end_frame: time_to_frame(s.range.end(), fps),
+                text: s.text.clone(),
+                style: s.style,
+            })
+            .collect(),
         tracks,
         master: seq.master,
     }

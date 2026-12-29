@@ -3,7 +3,7 @@
 
 use alur_core::look::{Grade, Master};
 use alur_core::model::{new_id, Id};
-use alur_core::render::{AudioSegment, RenderPlan, VideoSegment};
+use alur_core::render::{AudioSegment, Layer, RenderPlan, VideoSegment};
 use alur_core::time::Rational;
 use alur_media::decode::VideoReader;
 use alur_media::export::{export_stem, export_with, ExportSettings, MediaRef, Options, CANCELLED};
@@ -47,10 +47,11 @@ fn plan(id: Id) -> RenderPlan {
         frame_rate: int(25),
         total_frames: 100,
         video: vec![
-            VideoSegment { start_frame: 0, frames: 60, asset_id: Some(id), source_in: int(1), grades: vec![] },
-            VideoSegment { start_frame: 60, frames: 40, asset_id: Some(id), source_in: int(0), grades: vec![Grade { saturation: 0.0, ..Grade::default() }] },
+            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), grades: vec![], places: vec![], fades: vec![] }] },
+            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![] }] },
         ],
         audio: vec![AudioSegment { track_index: 1, start: int(0), duration: int(4), asset_id: id, source_in: int(0), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
+        texts: vec![],
         tracks: vec![],
         master: Master::default(),
     }
@@ -147,4 +148,41 @@ fn a_stopped_or_failed_export_leaves_nothing_behind() {
     assert!(e.to_string().starts_with("encoder:"), "{e}");
     let names: Vec<_> = std::fs::read_dir(&fx.dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, ["src.mp4"]);
+}
+
+#[test]
+fn placed_pictures_and_dissolves_blend() {
+    use alur_core::look::Place;
+    use alur_core::render::Fade;
+    use alur_media::preview::{Preview, PreviewSource};
+    let fx = setup("place");
+    let int = Rational::int;
+    let mut p = plan(fx.id);
+    let full = p.video[0].layers[0].clone();
+    // grey underneath, the red and blue picture at half size, a quarter to the right
+    let under = Layer { grades: p.video[1].layers[0].grades.clone(), ..full.clone() };
+    let mut top = Layer { places: vec![Place { x: 0.25, scale: 0.5, ..Place::default() }], ..full.clone() };
+    p.video[0].layers = vec![under.clone(), top.clone()];
+    let mut pv = Preview::new(640, 360);
+    pv.set_source(fx.id, PreviewSource { path: fx.media[&fx.id].path.clone(), fps: int(25) });
+    let mut at = |p: &RenderPlan, k: i64, x: usize, y: usize| {
+        let f = pv.frame(p, k).unwrap();
+        let i = (y * 640 + x) * 4;
+        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
+    };
+    let grey = |c: [u8; 3]| c.iter().max().unwrap() - c.iter().min().unwrap() < 8;
+    let red = |c: [u8; 3]| c[0] > 170 && c[2] < 70;
+    let blue = |c: [u8; 3]| c[2] > 150 && c[0] < 70;
+    assert!(grey(at(&p, 5, 100, 180)) && grey(at(&p, 5, 480, 40)));
+    assert!(red(at(&p, 5, 400, 180)) && blue(at(&p, 5, 560, 180)));
+    // half a turn swaps the sides
+    top.places[0].rotation = 180.0;
+    p.video[0].layers[1] = top.clone();
+    assert!(blue(at(&p, 5, 400, 180)) && red(at(&p, 5, 560, 180)));
+    // half way through a dissolve from grey: between both pictures
+    let ramp = Fade { start: int(0), end: int(2), fade_in: int(2), fade_out: int(0) };
+    p.video[0].layers = vec![under, Layer { fades: vec![ramp], ..full }];
+    let (a, m, b) = (at(&p, 0, 100, 180), at(&p, 25, 100, 180), at(&p, 49, 100, 180));
+    assert!(grey(a) && red(b), "{a:?} {b:?}");
+    assert!((m[0] as i32 - (a[0] as i32 + 200) / 2).abs() < 8, "{a:?} {m:?} {b:?}");
 }

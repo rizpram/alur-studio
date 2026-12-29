@@ -81,6 +81,7 @@ Selesai:
 
 Belum:
 
+* Crop, mask, blend mode, chroma key, keyframe, dan ubah kecepatan.
 * Dicoba orang di Mac dan Windows.
 
 ## Tugas 3: MED-02 relink by fingerprint (branch feat/relink-fingerprint, dari feat/edit-ui)
@@ -117,6 +118,12 @@ Selesai, rincian dan bukti di `docs/G2-other-screens.md`:
 * Layar Story, Multicam, Color, Mix, dan Deliver, mengikuti DESIGN.md.
 * Sisa layar Edit: folder dan favorit media, fade, salin setelan antar klip,
   marker, putar berulang, impor subtitle.
+* Gambar: posisi, skala, rotasi, opasitas, fade, dan lebur antar klip yang
+  menempel. Klip compound di depan belum bisa dilebur.
+* Teks: judul, nama, dan subtitle digambar di preview dan ekspor, ditata ulang
+  untuk tiap rasio. Subtitle bisa dimasukkan ke gambar per versi (bawaan: ya
+  untuk Reels dan Feed) atau diekspor sebagai SRT. Teks di dalam compound
+  belum ikut digambar.
 * Perbaikan yang ketahuan: warna rekaman HD dibaca dengan matriks SD, jadi
   sedikit meleset; sekarang mengikuti tanda warna file.
 * CI: self-test di macOS dan Windows membuka keenam layar dan gagal kalau ada

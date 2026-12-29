@@ -1,7 +1,7 @@
 //! Timeline commands. Every change to a sequence goes through `Command`,
 //! which is also the allowlist that AI proposals are restricted to.
 
-use crate::look::{Grade, Master, TrackFx};
+use crate::look::{Grade, Master, TrackFx, Place};
 use crate::model::*;
 use crate::time::{is_on_frame_boundary, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,16 @@ pub enum Command {
     SetClipGrade {
         clip_id: Id,
         grade: Option<Grade>,
+    },
+    /// `None` fills the frame again.
+    SetClipPlace {
+        clip_id: Id,
+        place: Option<Place>,
+    },
+    /// Blend from the previous clip on the track; zero is a plain cut.
+    SetDissolve {
+        clip_id: Id,
+        duration: Time,
     },
     /// Copy look and sound settings (not the cut) from one clip to others.
     /// Colour goes to picture clips, volume and fades to sound clips.
@@ -234,6 +244,8 @@ impl Command {
             Command::SetClipGain { .. } => "set_clip_gain",
             Command::SetClipFades { .. } => "set_clip_fades",
             Command::SetClipGrade { .. } => "set_clip_grade",
+            Command::SetClipPlace { .. } => "set_clip_place",
+            Command::SetDissolve { .. } => "set_dissolve",
             Command::CopyAttributes { .. } => "copy_attributes",
             Command::SetTrackMix { .. } => "set_track_mix",
             Command::SetMaster { .. } => "set_master",
@@ -478,6 +490,7 @@ fn split_track_at(track: &mut Track, t: Time, link_map: &mut HashMap<Id, Id>) {
         track.clips[i].duration = left_d;
         track.clips[i].fade_out = Rational::ZERO;
         right.fade_in = Rational::ZERO;
+        right.dissolve = Rational::ZERO;
         track.clips.insert(i + 1, right);
     }
 }
@@ -492,6 +505,8 @@ fn join_multicam(seq: &mut Sequence, track_id: Id, group: Id) {
             && a.source_in + a.duration == b.source_in
             && a.gain_db == b.gain_db
             && a.grade == b.grade
+            && a.place == b.place
+            && b.dissolve == Rational::ZERO
             && a.enabled == b.enabled
             && a.fade_out == Rational::ZERO
             && b.fade_in == Rational::ZERO
@@ -830,6 +845,8 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     fade_in: Rational::ZERO,
                     fade_out: Rational::ZERO,
                     grade: None,
+                    place: None,
+                    dissolve: Rational::ZERO,
                     multicam: None,
                 };
                 let t = seq.track_mut(s.track_id).unwrap();
@@ -1129,6 +1146,34 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 return Err(EditError::BadSetting);
             }
             seq.tracks[ti].clips[ci].grade = grade.clone();
+        }
+        Command::SetClipPlace { clip_id, place } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            if seq.tracks[ti].kind != StreamKind::Video {
+                return Err(EditError::KindMismatch);
+            }
+            if place.is_some_and(|p| !p.valid()) {
+                return Err(EditError::BadSetting);
+            }
+            seq.tracks[ti].clips[ci].place = place.filter(|p| *p != Place::default());
+        }
+        Command::SetDissolve { clip_id, duration } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            let clips = &mut seq.tracks[ti].clips;
+            if clips[ci].kind != StreamKind::Video {
+                return Err(EditError::KindMismatch);
+            }
+            let touching =
+                ci > 0 && clips[ci - 1].end() == clips[ci].start && clips[ci - 1].nested.is_none();
+            if duration.is_negative()
+                || *duration > clips[ci].duration
+                || (*duration > Rational::ZERO && !touching)
+            {
+                return Err(EditError::BadSetting);
+            }
+            clips[ci].dissolve = *duration;
         }
         Command::CopyAttributes { from, to } => {
             let src = seq
@@ -1454,6 +1499,8 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 fade_in: Rational::ZERO,
                 fade_out: Rational::ZERO,
                 grade: None,
+                place: None,
+                dissolve: Rational::ZERO,
                 multicam: None,
             };
             insert_sorted(&mut seq.tracks[owner_ti], compound)?;
@@ -1536,6 +1583,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 id: *subtitle_id,
                 range: *range,
                 text: text.clone(),
+                style: TextStyle::Caption,
             });
             seq.subtitles.sort_by_key(|s| s.range.start);
         }

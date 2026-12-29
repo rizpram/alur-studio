@@ -116,6 +116,7 @@ function trimToPlayhead(edge, ripple) {
   trimSelected(edge + (ripple ? '_ripple' : ''), n);
 }
 async function deleteSelected(ripple) {
+  if (selectedText) { await saveText({ text: '' }); return; }
   if (selectedClip) await call('delete_clip', { clipId: selectedClip, ripple });
 }
 function setTool(t) {
@@ -167,7 +168,7 @@ $('subs-btn').addEventListener('click', async () => {
   const path = await pick({ multiple: false, title: 'Impor subtitle', filters: [{ name: 'Subtitle', extensions: ['srt', 'vtt'] }] });
   if (!path) return;
   const r = await call('import_subtitles', { path });
-  if (r) toast(`${r.subtitles.length} baris subtitle masuk ke track T1.`, true);
+  if (r) toast(`${captions().length} baris subtitle masuk ke track T1.`, true);
 });
 
 // ---------- keyboard ----------
@@ -223,12 +224,13 @@ document.addEventListener('keydown', (e) => {
   else if (low === 'y') setTool('slip');
   else if (low === 'n') setTool('roll');
   else if (low === 'u') setTool('slide');
+  else if (low === 't') addTitle();
   else if (low === 'b') call('blade', { atFrame: playhead });
   else if (low === 'q') trimToPlayhead('in', e.shiftKey);
   else if (low === 'w') trimToPlayhead('out', e.shiftKey);
   else if (k === 'Delete' || k === 'Backspace') {
     if (e.shiftKey && markIn !== null && markOut !== null) rippleInOut();
-    else if (selectedClip) deleteSelected(e.shiftKey);
+    else if (selectedClip || selectedText) deleteSelected(e.shiftKey);
     else handled = false;
   }
   else if (e.code === 'Comma' || e.code === 'Period') {

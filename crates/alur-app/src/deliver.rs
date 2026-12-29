@@ -29,6 +29,9 @@ pub struct Spec {
     mbps: f64,
     #[serde(default)]
     target_lufs: Option<f64>,
+    /// draw the subtitles into the picture
+    #[serde(default)]
+    burn: bool,
 }
 
 struct Job {
@@ -159,7 +162,7 @@ pub fn deliver_checks(st: S, from: i64, to: i64, specs: Vec<Spec>) -> Result<Val
     let mut gone: Vec<Id> = vec![];
     for (id, at) in video
         .iter()
-        .filter_map(|v| v.asset_id.map(|a| (a, v.start_frame)))
+        .flat_map(|v| v.layers.iter().map(|l| (l.asset_id, v.start_frame)))
         .chain(audio.iter().map(|a| (a.asset_id, time_to_frame(a.start, fps))))
     {
         if let Some(a) = s.editor.project.assets.get(&id) {
@@ -171,7 +174,7 @@ pub fn deliver_checks(st: S, from: i64, to: i64, specs: Vec<Spec>) -> Result<Val
     }
     let luts = st.luts.lock().unwrap();
     for v in &video {
-        for l in v.grades.iter().filter(|g| g.enabled).filter_map(|g| g.lut.as_ref()) {
+        for l in v.layers.iter().flat_map(|l| &l.grades).filter(|g| g.enabled).filter_map(|g| g.lut.as_ref()) {
             match luts.iter().find(|(n, _)| n == l) {
                 Some((_, None)) => {}
                 Some((_, Some(_))) => add("hold", format!("LUT {l} tidak terbaca"), Some("color"), Some(v.start_frame)),
@@ -192,7 +195,7 @@ pub fn deliver_checks(st: S, from: i64, to: i64, specs: Vec<Spec>) -> Result<Val
             add("hold", format!("Ruang disk kurang: perlu sekitar {}, tersisa {}", gb(need), gb(f as f64)), None, None);
         }
     }
-    let black: Vec<_> = video.iter().filter(|v| v.asset_id.is_none()).collect();
+    let black: Vec<_> = video.iter().filter(|v| v.layers.is_empty()).collect();
     match black.first() {
         Some(b) => add("review", format!("Layar hitam di {} tempat", black.len()), Some("edit"), Some(b.start_frame)),
         None => add("ok", "Tidak ada celah gambar".into(), None, None),
@@ -216,13 +219,13 @@ pub fn deliver_checks(st: S, from: i64, to: i64, specs: Vec<Spec>) -> Result<Val
             }
         }
     }
-    let graded = video.iter().filter(|v| !v.grades.is_empty()).count();
-    let plain: Vec<_> = video.iter().filter(|v| v.asset_id.is_some() && v.grades.is_empty()).collect();
+    let graded = video.iter().filter(|v| v.layers.last().is_some_and(|l| !l.grades.is_empty())).count();
+    let plain: Vec<_> = video.iter().filter(|v| v.layers.last().is_some_and(|l| l.grades.is_empty())).collect();
     if graded > 0 && !plain.is_empty() {
         add("review", format!("{} klip belum dikoreksi warna", plain.len()), Some("color"), Some(plain[0].start_frame));
     }
     if specs.iter().any(|x| x.kind == "srt") {
-        let n = seq.subtitles.iter().filter(|t| time_to_frame(t.range.start, fps) < to && time_to_frame(t.range.end(), fps) > from).count();
+        let n = seq.subtitles.iter().filter(|t| t.style == TextStyle::Caption && time_to_frame(t.range.start, fps) < to && time_to_frame(t.range.end(), fps) > from).count();
         if n == 0 {
             add("hold", "Belum ada subtitle di rentang ini".into(), Some("edit"), None);
         } else {
@@ -377,7 +380,7 @@ fn run(
     match spec.kind.as_str() {
         "srt" => {
             let at = |f| frames_to_time(f, plan.frame_rate);
-            let cues = seq.subtitles.iter().map(|s| (s.range, s.text.as_str()));
+            let cues = seq.subtitles.iter().filter(|s| s.style == TextStyle::Caption).map(|s| (s.range, s.text.as_str()));
             let text = text::write_srt(cues, at(spec.from), at(spec.to));
             let out = named("srt");
             std::fs::write(&out, text).map_err(|e| e.to_string())?;
@@ -429,8 +432,12 @@ fn run(
                 .find(|r| (r.width as f64 / r.height as f64 - ratio).abs() < 0.01)
                 .map_or((0.5, 0.5), |r| (r.x, r.y));
             let out = named(ext);
+            let mut plan = plan.clone();
+            if !spec.burn {
+                plan.texts.retain(|t| t.style != TextStyle::Caption);
+            }
             let r = export::export_with(
-                plan,
+                &plan,
                 media,
                 &settings,
                 &out,

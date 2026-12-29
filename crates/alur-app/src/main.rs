@@ -181,6 +181,8 @@ fn clip_json(p: &Project, seq: &Sequence, c: &Clip) -> Value {
         "fade_in": time_to_frame(c.fade_in, fps),
         "fade_out": time_to_frame(c.fade_out, fps),
         "grade": c.grade,
+        "place": c.place,
+        "dissolve": time_to_frame(c.dissolve, fps),
         "multicam": c.multicam.and_then(|g| p.sync_groups.get(&g)).map(|g| json!({
             "group": g.id,
             "master_in": (c.source_in - g.offsets.get(&c.asset_id).copied().unwrap_or(Rational::ZERO)).to_f64(),
@@ -270,7 +272,7 @@ fn snapshot(st: &AppState) -> Value {
         "size": [seq.width, seq.height],
         "story": seq.story.iter().map(|b| json!({ "id": b.id, "title": b.title, "start": time_to_frame(b.time, fps) })).collect::<Vec<_>>(),
         "locks": seq.locks.iter().map(|l| json!({ "id": l.id, "label": l.label, "start": time_to_frame(l.range.start, fps), "end": time_to_frame(l.range.end(), fps) })).collect::<Vec<_>>(),
-        "subtitles": seq.subtitles.iter().map(|t| json!({ "id": t.id, "text": t.text, "start": time_to_frame(t.range.start, fps), "end": time_to_frame(t.range.end(), fps) })).collect::<Vec<_>>(),
+        "subtitles": seq.subtitles.iter().map(|t| json!({ "id": t.id, "text": t.text, "style": t.style, "start": time_to_frame(t.range.start, fps), "end": time_to_frame(t.range.end(), fps) })).collect::<Vec<_>>(),
     });
     screens::extend(st, s, seq, &mut v);
     v
@@ -318,6 +320,7 @@ fn set_draft(st: S, command: Option<Command>) -> Result<(), String> {
                 | Command::SetTrackMix { .. }
                 | Command::SetMaster { .. }
                 | Command::SetClipGain { .. }
+                | Command::SetClipPlace { .. }
         ) {
             return Err("Perubahan ini tidak bisa dicoba dulu.".into());
         }
@@ -375,7 +378,9 @@ fn install_session(st: &AppState, mut editor: Editor, path: PathBuf) -> Result<(
     } else {
         Preview::new(PREVIEW_W, PREVIEW_H)
     });
-    *st.small.lock().unwrap() = Some(Preview::new(screens::SMALL.0, screens::SMALL.1));
+    let mut small = Preview::new(screens::SMALL.0, screens::SMALL.1);
+    small.text = false; // scopes measure the picture; exports lay text out per ratio
+    *st.small.lock().unwrap() = Some(small);
     *st.angles.lock().unwrap() = Some(Preview::new(screens::SMALL.0, screens::SMALL.1));
     for slot in [&st.preview, &st.small] {
         if let Some(p) = slot.lock().unwrap().as_mut() {
@@ -1811,6 +1816,8 @@ fn main() {
             screens::set_clip_fades,
             screens::set_grade,
             screens::copy_attributes,
+            screens::set_place,
+            screens::set_dissolve,
             screens::import_lut,
             screens::set_compare,
             screens::set_track_mix,
@@ -1831,6 +1838,7 @@ fn main() {
             screens::cut_pauses,
             screens::save_gaps,
             screens::import_subtitles,
+            screens::set_text,
             screens::add_marker,
             screens::remove_marker,
             screens::set_asset_meta,

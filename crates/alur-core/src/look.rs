@@ -136,6 +136,44 @@ impl Grade {
     }
 }
 
+/// Position of a picture on the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    /// offset of its centre, in widths and heights of the frame
+    pub x: f32,
+    pub y: f32,
+    /// 1 = as large as fits the frame
+    pub scale: f32,
+    /// degrees, clockwise
+    pub rotation: f32,
+    /// 0..1
+    pub opacity: f32,
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Place {
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+            rotation: 0.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Place {
+    pub fn valid(&self) -> bool {
+        [self.x, self.y, self.rotation].iter().all(|v| v.is_finite())
+            && self.x.abs() <= 2.0
+            && self.y.abs() <= 2.0
+            && self.rotation.abs() <= 360.0
+            && (0.05..=8.0).contains(&self.scale)
+            && (0.0..=1.0).contains(&self.opacity)
+    }
+}
+
 /// Track effects, applied in this order before the fader.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

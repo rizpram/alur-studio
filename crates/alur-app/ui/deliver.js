@@ -3,17 +3,18 @@
 
 const PRESETS = [
   { id: 'yt', label: 'YouTube 1080p', note: '16:9, H.264', kind: 'video', ratio: [16, 9], width: 1920, height: 1080, codec: 'h264', mbps: 16, target: -14, on: true, suffix: '16x9' },
-  { id: 'reels', label: 'Reels dan TikTok', note: '9:16, H.264', kind: 'video', ratio: [9, 16], width: 1080, height: 1920, codec: 'h264', mbps: 12, target: -14, suffix: '9x16' },
-  { id: 'feed', label: 'Feed Instagram', note: '1:1, H.264', kind: 'video', ratio: [1, 1], width: 1080, height: 1080, codec: 'h264', mbps: 8, target: -14, suffix: '1x1' },
+  { id: 'reels', label: 'Reels dan TikTok', note: '9:16, H.264', kind: 'video', ratio: [9, 16], width: 1080, height: 1920, codec: 'h264', mbps: 12, target: -14, burn: true, suffix: '9x16' },
+  { id: 'feed', label: 'Feed Instagram', note: '1:1, H.264', kind: 'video', ratio: [1, 1], width: 1080, height: 1080, codec: 'h264', mbps: 8, target: -14, burn: true, suffix: '1x1' },
   { id: 'master', label: 'Master untuk arsip', note: '16:9, ProRes 422 HQ', kind: 'video', ratio: [16, 9], width: 1920, height: 1080, codec: 'prores', mbps: 0, target: null, suffix: 'master' },
   { id: 'stems', label: 'Suara terpisah', note: 'Satu WAV 24-bit per track', kind: 'stems', suffix: 'suara' },
   { id: 'srt', label: 'Subtitle', note: 'SRT', kind: 'srt', suffix: 'subtitle' },
 ];
+const captions = () => S.subtitles.filter((t) => t.style === 'caption');
 const CODEC = { h264: 'H.264', hevc: 'H.265', prores: 'ProRes 422 HQ' };
 let versions = null, currentVersion = 'yt', deliverFolder = '', deliverRange = 'all', checks = null, freeDisk = null;
 function resetVersions() { versions = PRESETS.map((p) => ({ ...p, on: !!p.on, name: `${S.project} ${p.suffix}` })); currentVersion = 'yt'; deliverFolder = ''; deliverRange = 'all'; checks = null; }
 layoutParts.deliver = {
-  get: () => ({ folder: deliverFolder, range: deliverRange, versions: (versions || []).map(({ id, on, name, width, height, codec, mbps, target }) => ({ id, on, name, width, height, codec, mbps, target })) }),
+  get: () => ({ folder: deliverFolder, range: deliverRange, versions: (versions || []).map(({ id, on, name, width, height, codec, mbps, target, burn }) => ({ id, on, name, width, height, codec, mbps, target, burn })) }),
   set: (v) => {
     resetVersions();
     deliverFolder = v.folder || ''; deliverRange = v.range === 'marks' ? 'marks' : 'all';
@@ -23,7 +24,7 @@ layoutParts.deliver = {
 function deliverSpan() { return deliverRange === 'marks' && markIn !== null && markOut !== null && markOut > markIn ? [markIn, markOut] : [0, S.duration_frames]; }
 function specsOf(list) {
   const [from, to] = deliverSpan();
-  return list.map((v) => ({ kind: v.kind, label: v.label, name: v.name, folder: deliverFolder, from, to, width: v.width || 0, height: v.height || 0, codec: v.codec || '', mbps: v.mbps || 0, target_lufs: v.target ?? null }));
+  return list.map((v) => ({ kind: v.kind, label: v.label, name: v.name, folder: deliverFolder, from, to, width: v.width || 0, height: v.height || 0, codec: v.codec || '', mbps: v.mbps || 0, target_lufs: v.target ?? null, burn: !!v.burn }));
 }
 
 function renderVersionsList() {
@@ -84,8 +85,9 @@ function renderSettings() {
     }
     fixed('Suara', v.codec === 'prores' ? 'PCM 24-bit, 48 kHz' : 'AAC 320 kbps, 48 kHz');
     choose('set-loud', 'Loudness', [['', 'Apa adanya'], [-14, '-14 LUFS'], [-16, '-16 LUFS'], [-23, '-23 LUFS']], v.target ?? '', (x) => { v.target = x === '' ? null : +x; });
+    if (captions().length) choose('set-burn', 'Subtitle', [['1', 'Masuk ke gambar'], ['', 'Tidak dimasukkan']], v.burn ? '1' : '', (x) => { v.burn = x === '1'; });
   } else if (v.kind === 'stems') fixed('Isi', 'Tiap track audio setelah efek dan volumenya, sebelum master');
-  else fixed('Isi', `${S.subtitles.length} baris subtitle, waktu dihitung dari awal rentang`);
+  else fixed('Isi', `${captions().length} baris subtitle, waktu dihitung dari awal rentang`);
   if (focus && $(focus)) $(focus).focus();
 }
 

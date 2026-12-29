@@ -13,6 +13,7 @@ pub mod probe;
 pub mod proxy;
 pub mod relink;
 pub mod sync;
+pub mod titles;
 pub mod verify;
 pub mod visuals;
 pub mod preview;

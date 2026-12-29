@@ -235,6 +235,20 @@
             <button type="submit" id="archive-btn">Pilih folder lalu buat arsip</button>
           </form>
         </div>
+        <div id="text-pane" class="stack" hidden>
+          <h3>Teks di gambar</h3>
+          <label for="text-body">Isi</label>
+          <textarea id="text-body" rows="4" maxlength="500"></textarea>
+          <div class="field"><label for="text-style">Gaya</label><select id="text-style"><option value="title">Judul</option><option value="lower_third">Nama</option><option value="caption">Subtitle</option></select></div>
+          <p id="text-note" class="muted"></p>
+          <h4>Waktu</h4>
+          <dl class="facts" id="text-facts"></dl>
+          <div class="field"><label for="text-len">Lama (dtk)</label><input id="text-len" type="number" min="0.1" step="0.1"></div>
+          <button type="button" id="text-in">Mulai di playhead</button>
+          <button type="button" id="text-out">Selesai di playhead</button>
+          <h4>Tindakan</h4>
+          <button type="button" id="text-del" title="Hapus teks ini (Delete)">Hapus teks</button>
+        </div>
         <div id="clip-pane" hidden>
           <h3 id="clip-name" aria-live="polite"></h3>
           <p id="clip-kind" class="muted"></p>
@@ -244,9 +258,20 @@
           <div id="gain-block">
             <h4>Suara</h4>
             <div class="field"><label for="gain">Volume (dB)</label><input id="gain" type="number" min="-60" max="24" step="0.5"></div>
-            <div class="field"><label for="fade-in">Fade masuk (dtk)</label><input id="fade-in" type="number" min="0" step="0.1"></div>
-            <div class="field"><label for="fade-out">Fade keluar (dtk)</label><input id="fade-out" type="number" min="0" step="0.1"></div>
           </div>
+          <div id="place-block">
+            <h4>Gambar</h4>
+            <div class="field two"><label for="pl-x">Posisi (%)</label><input id="pl-x" type="number" min="-200" max="200" step="1" title="Geser ke kanan" aria-label="Posisi mendatar (%)"><input id="pl-y" type="number" min="-200" max="200" step="1" title="Geser ke bawah" aria-label="Posisi tegak (%)"></div>
+            <div class="field"><label for="pl-scale">Skala (%)</label><input id="pl-scale" type="number" min="5" max="800" step="1"></div>
+            <div class="field"><label for="pl-rotation">Rotasi (°)</label><input id="pl-rotation" type="number" min="-360" max="360" step="1"></div>
+            <div class="field"><label for="pl-opacity">Opasitas (%)</label><input id="pl-opacity" type="number" min="0" max="100" step="1"></div>
+            <button type="button" id="pl-reset">Kembali memenuhi bingkai</button>
+          </div>
+          <h4>Peralihan</h4>
+          <div id="blend-row" class="field"><label for="blend">Lebur (dtk)</label><input id="blend" type="number" min="0" step="0.1"></div>
+          <div class="field"><label for="fade-in">Fade masuk (dtk)</label><input id="fade-in" type="number" min="0" step="0.1"></div>
+          <div class="field"><label for="fade-out">Fade keluar (dtk)</label><input id="fade-out" type="number" min="0" step="0.1"></div>
+          <p id="blend-note" class="muted"></p>
           <h4>Tindakan</h4>
           <div class="stack">
             <button type="button" id="replace-btn"></button>
@@ -258,7 +283,7 @@
             </form>
             <button type="button" id="compound-btn">Jadikan compound</button>
             <button type="button" id="expand-btn" hidden>Buka compound</button>
-            <button type="button" id="copy-attr" title="Volume dan fade untuk klip suara, koreksi warna untuk klip gambar">Salin setelan</button>
+            <button type="button" id="copy-attr" title="Volume dan fade untuk klip suara, posisi dan koreksi warna untuk klip gambar">Salin setelan</button>
             <button type="button" id="paste-attr">Tempel setelan</button>
             <button type="button" id="lock-btn">Kunci dari Alur AI</button>
             <button type="button" id="del-clip-btn" title="Hapus tanpa merapatkan (Delete)">Hapus klip</button>
@@ -305,7 +330,8 @@
         <span class="inout tnum" id="inout"></span>
         <div class="tools end" role="group" aria-label="Tampilan timeline">
           <button type="button" id="marker-btn" title="Pasang atau cabut marker di playhead. Page Up dan Page Down melompat antar marker.">Marker <kbd>Shift+M</kbd></button>
-          <button type="button" id="subs-btn" title="Impor subtitle .srt atau .vtt, menggantikan yang ada">Impor subtitle</button>
+          <button type="button" id="subs-btn" title="Impor subtitle .srt atau .vtt, menggantikan subtitle yang ada. Judul dan nama tetap.">Impor subtitle</button>
+          <button type="button" id="title-btn" title="Judul baru di playhead, tiga detik">Judul <kbd>T</kbd></button>
           <button type="button" id="story-btn" title="Mulai bagian cerita baru di playhead">Bagian baru <kbd>M</kbd></button>
           <button type="button" id="zoom-out" title="Perkecil (minus)" aria-label="Perkecil timeline">&minus;</button>
           <button type="button" id="zoom-in" title="Perbesar (plus)" aria-label="Perbesar timeline">+</button>

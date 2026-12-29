@@ -11,6 +11,7 @@ let S = null;            // last snapshot from the backend
 let playhead = 0;        // frame
 let markIn = null, markOut = null;
 let selectedClip = null;
+let selectedText = null; // a clip or a text is selected, never both
 let selectedAsset = null;
 let tool = 'select';
 let playing = 0;         // 0 stopped, 1 forward, -1 reverse

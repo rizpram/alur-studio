@@ -124,6 +124,9 @@ html.native .screen canvas { display: none; }
 .facts dt { color: var(--muted); }
 #clip-none .facts { margin-top: 12px; }
 .field { display: grid; grid-template-columns: 94px 1fr; align-items: center; }
+.field.two { grid-template-columns: 94px 1fr 1fr; gap: 0 4px; }
+#clip-pane .field { margin-bottom: 4px; }
+#pl-reset { width: 100%; }
 .field label, .inline-form label { color: var(--muted); }
 .stack, .inline-form { display: grid; gap: 6px; align-content: start; }
 .with-icon { display: flex; align-items: center; gap: 6px; margin-top: 4px; }

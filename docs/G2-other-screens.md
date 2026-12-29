@@ -90,7 +90,15 @@ shows only values it has measured.
     PASS  Shift+M sets a marker, Page Down jumps to it
     PASS  Fade in of one second
     PASS  Copied settings pasted on another clip
-    PASS  Loop stays inside In and Out  -> frame 64
+    PASS  Scale 50% shrinks the picture on the frame  -> 89,122,160 -> 22,30,40
+    PASS  Fills the frame again
+    PASS  Two-second dissolve: half way both cameras show  -> 109,63,35 | 98,91,97 | 89,122,160
+    PASS  First clip explains why it cannot dissolve  -> Lebur butuh klip lain yang menempel di depannya pada track yang sama.
+    PASS  T adds a title, typed text shows on the picture  -> {"end":135,"start":60,"style":"title","id":"6a6d88a2-6afa-4df7-8298-37d3d5287118","text":"Nelayan Pagi"}
+    PASS  Style and end follow the controls  -> {"end":90,"start":60,"style":"lower_third","id":"6a6d88a2-6afa-4df7-8298-37d3d5287118","text":"Nelayan Pagi"}
+    PASS  Delete removes the text, the subtitle stays
+    PASS  Undo brings it back
+    PASS  Loop stays inside In and Out  -> frame 63
     PASS  Queue waits for a folder and says so  -> Pilih folder tujuan dulu.
     PASS  9:16 frame moved by keyboard, kept in the project  -> [{"height":16,"x":0.6000000238418579,"width":9,"y":0.5}]
     PASS  Checks list what was looked at  -> TinjauLoudness belum diukur untuk susunan iniUkur sekarangLolosTidak ada celah gambarLolos1 baris subtitle
@@ -98,6 +106,7 @@ shows only values it has measured.
     PASS  Queue button is ready  -> Masukkan 4 versi ke antrean 
     PASS  All four versions finished  -> [["Pelabuhan 16x9","done",null],["Pelabuhan 9x16","done",null],["Pelabuhan suara","done",null],["Pelabuhan subtitle","done",null]]
     PASS  Files are the right size and length  -> h264,1920,1080,100 aac,189 | h264,1080,1920,100 aac,189
+    PASS  Subtitle is in the 9:16 picture and not in the 16:9 one  -> 9:16 21 -> 52, 16:9 61 -> 61
     PASS  Subtitle file holds the text
     PASS  Finished exports cleared from the queue, files stay
     PASS  Cancel stops an export and leaves no file  -> Pelabuhan 16x9.mp4, Pelabuhan 9x16.mp4, Pelabuhan suara A1 Dialog.wav, Pelabuhan subtitle.srt, Rekaman kurang.txt

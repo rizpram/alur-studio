@@ -1,7 +1,7 @@
 //! Commands behind the Story, Multicam, Color and Mix screens.
 
 use crate::*;
-use alur_core::look::{Grade, Master, TrackFx};
+use alur_core::look::{Grade, Master, Place, TrackFx};
 use alur_core::text;
 use alur_media::export::{self, MediaRef};
 use alur_media::loudness::Loudness;
@@ -189,11 +189,46 @@ pub fn set_compare(st: S, at: Option<f32>) {
 }
 
 #[tauri::command]
-pub fn copy_attributes(app: tauri::AppHandle, from: Id, to: Vec<Id>) -> Result<Value, String> {
+pub fn copy_attributes(
+    app: tauri::AppHandle,
+    st: S,
+    from: Id,
+    to: Vec<Id>,
+    place: bool,
+) -> Result<Value, String> {
     if to.is_empty() {
         return Err("Tidak ada klip tujuan untuk setelan ini.".into());
     }
-    commit(&app, "Salin setelan klip", vec![Command::CopyAttributes { from, to }])
+    let mut commands = vec![Command::CopyAttributes {
+        from,
+        to: to.clone(),
+    }];
+    if place {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or(NO_PROJECT)?;
+        let seq = s.editor.sequence(s.seq).ok_or(NO_PROJECT)?;
+        let src = seq.clip(from).ok_or("Klip asal sudah tidak ada")?;
+        if src.kind == StreamKind::Video {
+            let spot = src.place;
+            commands.extend(to.iter().map(|id| Command::SetClipPlace {
+                clip_id: *id,
+                place: spot,
+            }));
+        }
+    }
+    commit(&app, "Salin setelan klip", commands)
+}
+
+#[tauri::command]
+pub fn set_place(app: tauri::AppHandle, clip_id: Id, place: Option<Place>) -> Result<Value, String> {
+    commit(&app, "Ubah posisi gambar", vec![Command::SetClipPlace { clip_id, place }])
+}
+
+/// Blend from the previous clip over `frames`; 0 is a plain cut.
+#[tauri::command]
+pub fn set_dissolve(app: tauri::AppHandle, st: S, clip_id: Id, frames: i64) -> Result<Value, String> {
+    let duration = frames_to_time(frames, seq_fps(&st)?);
+    commit(&app, "Ubah peralihan", vec![Command::SetDissolve { clip_id, duration }])
 }
 
 // ---------- sound ----------
@@ -257,7 +292,7 @@ pub fn plan_media(
     let ids = plan
         .video
         .iter()
-        .filter_map(|v| v.asset_id)
+        .flat_map(|v| v.layers.iter().map(|l| l.asset_id))
         .chain(plan.audio.iter().map(|a| a.asset_id));
     for id in ids {
         let Some(a) = s.editor.project.assets.get(&id) else {
@@ -914,17 +949,67 @@ pub fn save_gaps(st: S, folder: String) -> Result<String, String> {
     Ok(to.to_string_lossy().replace('\\', "/"))
 }
 
+fn texts(st: &S) -> Result<Vec<Subtitle>, String> {
+    let g = st.session.lock().unwrap();
+    let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
+    Ok(s.editor.sequence(s.seq).unwrap().subtitles.clone())
+}
+
+/// Add a text, change one, or take it away with an empty `text`.
 #[tauri::command]
-pub fn import_subtitles(app: tauri::AppHandle, path: String) -> Result<Value, String> {
-    let subtitles = text::parse_cues(&read_text(&path)?)
+pub fn set_text(
+    app: tauri::AppHandle,
+    st: S,
+    id: Option<Id>,
+    text: String,
+    style: TextStyle,
+    start: i64,
+    end: i64,
+) -> Result<Value, String> {
+    let text = text.trim().to_string();
+    if text.chars().count() > 500 {
+        return Err("Teks terlalu panjang. Batasnya 500 huruf.".into());
+    }
+    if start < 0 || end <= start {
+        return Err("Akhir teks harus setelah awalnya.".into());
+    }
+    let fps = seq_fps(&st)?;
+    let range = TimeRange::from_bounds(frames_to_time(start, fps), frames_to_time(end, fps));
+    let mut subtitles = texts(&st)?;
+    let label = match (id, text.is_empty()) {
+        (None, true) => return Err("Tulis teksnya dulu.".into()),
+        (None, false) => {
+            subtitles.push(Subtitle { id: new_id(), range, text, style });
+            "Tambah teks"
+        }
+        (Some(id), true) => {
+            subtitles.retain(|t| t.id != id);
+            "Hapus teks"
+        }
+        (Some(id), false) => {
+            let t = subtitles.iter_mut().find(|t| t.id == id).ok_or("Teks itu sudah tidak ada")?;
+            *t = Subtitle { id, range, text, style };
+            "Ubah teks"
+        }
+    };
+    commit(&app, label, vec![Command::SetSubtitles { subtitles }])
+}
+
+#[tauri::command]
+pub fn import_subtitles(app: tauri::AppHandle, st: S, path: String) -> Result<Value, String> {
+    // titles and names stay
+    let mut subtitles = texts(&st)?;
+    subtitles.retain(|t| t.style != TextStyle::Caption);
+    let read = text::parse_cues(&read_text(&path)?)
         .map_err(|_| "File ini tidak berisi subtitle. Pakai .srt atau .vtt.".to_string())?
         .into_iter()
         .map(|l| Subtitle {
             id: new_id(),
             range: l.range,
             text: l.text,
-        })
-        .collect();
+            style: TextStyle::Caption,
+        });
+    subtitles.extend(read);
     commit(&app, "Impor subtitle", vec![Command::SetSubtitles { subtitles }])
 }
 

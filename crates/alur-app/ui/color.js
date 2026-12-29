@@ -245,7 +245,7 @@ function renderStrip() {
 function copyGrade(all) {
   const cur = findClip(gradeClip);
   const to = pictureClips().map((x) => x.c).filter((c) => c.id !== cur.id && (all || c.asset_id === cur.asset_id)).map((c) => c.id);
-  call('copy_attributes', { from: cur.id, to }).then((r) => r && toast(`Koreksi disalin ke ${to.length} klip.`, true));
+  call('copy_attributes', { from: cur.id, to, place: false }).then((r) => r && toast(`Koreksi disalin ke ${to.length} klip.`, true));
 }
 $('copy-same').addEventListener('click', () => copyGrade(false));
 $('copy-all').addEventListener('click', () => copyGrade(true));

@@ -1051,8 +1051,8 @@ fn compound_clip_nests_linked_content_and_expands_back() {
     // preview/export flatten sees the original media at the same place
     let plan = render::plan(sq);
     assert_eq!(plan.video.len(), 1);
-    assert_eq!(plan.video[0].asset_id, Some(fx.cam_a));
-    assert_eq!(plan.video[0].source_in, r(3, 2));
+    assert_eq!(plan.video[0].asset_id(), Some(fx.cam_a));
+    assert_eq!(plan.video[0].layers[0].source_in, r(3, 2));
     assert_eq!(plan.video[0].frames, 500);
     assert_eq!(plan.audio.len(), 1);
     assert_eq!(plan.audio[0].asset_id, fx.rec);
@@ -1307,6 +1307,8 @@ fn nesting_rejects_duplicates_and_cycles() {
         fade_in: Rational::ZERO,
         fade_out: Rational::ZERO,
         grade: None,
+        place: None,
+        dissolve: Rational::ZERO,
         multicam: None,
     };
     cyclic.nested.get_mut(&outer).unwrap().tracks[0]
@@ -1527,4 +1529,74 @@ fn multicam_switches_keep_sound_linked_and_heal_when_switched_back() {
         sync_group: Some(fx.group),
     };
     assert!(run(&mut fx, vec![bad]).is_err());
+}
+
+#[test]
+fn placed_and_dissolving_pictures_keep_what_is_under_them() {
+    use alur_core::look::Place;
+    let mut fx = fixture();
+    place_main(&mut fx);
+    fn go(fx: &mut Fx, c: Command) -> bool {
+        let t = tx(fx.seq, Origin::User, vec![c]);
+        fx.ed.commit(t).is_ok()
+    }
+    let v1 = fx.v1;
+    let seq = fx.ed.sequence(fx.seq).unwrap();
+    let first = seq.track(v1).unwrap().clips[0].clone();
+    let at = first.start + s(4);
+    assert!(go(&mut fx, Command::Blade {
+        at,
+        track_ids: Some(vec![v1]),
+    }));
+    let second = fx.ed.sequence(fx.seq).unwrap().track(v1).unwrap().clips[1].id;
+    // a dissolve needs a touching clip in front
+    assert!(!go(&mut fx, Command::SetDissolve {
+            clip_id: first.id,
+            duration: s(1)
+        }));
+    assert!(go(&mut fx, Command::SetDissolve {
+        clip_id: second,
+        duration: s(1),
+    }));
+    let plan = render::plan(fx.ed.sequence(fx.seq).unwrap());
+    let seg = plan.video.iter().find(|v| v.layers.len() == 2).unwrap();
+    assert_eq!((seg.start_frame, seg.frames), (time_to_frame(at, r(25, 1)), 25));
+    // the clip in front runs on past its cut
+    assert_eq!(seg.layers[0].source_in, first.source_in + s(4));
+    assert!((seg.layers[1].opacity(at + r(1, 2)) - 0.5).abs() < 1e-6);
+    // after it, the second clip hides everything again
+    let after = plan.video.iter().find(|v| v.start_frame == seg.start_frame + 25).unwrap();
+    assert!(after.layers.len() == 1 && after.layers[0].covers());
+
+    let small = Place {
+        scale: 0.5,
+        ..Place::default()
+    };
+    assert!(go(&mut fx, Command::SetClipPlace {
+        clip_id: second,
+        place: Some(small),
+    }));
+    let plan = render::plan(fx.ed.sequence(fx.seq).unwrap());
+    assert!(plan.video.iter().any(|v| v.layers.iter().any(|l| l.places == vec![small])));
+    assert!(!go(&mut fx, Command::SetClipPlace {
+            clip_id: second,
+            place: Some(Place {
+                scale: 0.0,
+                ..small
+            })
+        }));
+}
+
+#[test]
+fn old_projects_read_their_subtitles_and_text_reaches_the_plan() {
+    let mut fx = fixture();
+    let range = TimeRange::from_bounds(Rational::int(1), Rational::int(3));
+    let style = |text: &str| serde_json::from_str::<Subtitle>(text).map(|s| s.style);
+    let mut json = serde_json::to_value(Subtitle { id: new_id(), range, text: "Halo".into(), style: TextStyle::Title }).unwrap();
+    json.as_object_mut().unwrap().remove("style");
+    assert_eq!(style(&json.to_string()).unwrap(), TextStyle::Caption);
+    let t = Subtitle { id: new_id(), range, text: "Judul".into(), style: TextStyle::Title };
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SetSubtitles { subtitles: vec![t] }])).unwrap();
+    let plan = render::plan(fx.ed.sequence(fx.seq).unwrap());
+    assert_eq!((plan.texts[0].start_frame, plan.texts[0].end_frame, plan.texts[0].style), (25, 75, TextStyle::Title));
 }

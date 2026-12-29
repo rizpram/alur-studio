@@ -38,7 +38,8 @@ let b = await session();
 const state = () => b.execute(() => window.__TAURI__.core.invoke('get_state'));
 const text = async (s) => (await b.$(s)).getText();
 const click = async (s) => (await b.$(s)).click();
-const fill = async (s, v) => (await b.$(s)).setValue(v);
+// as a person does it: go to the field, select what is there, type over it
+const fill = async (s, v) => { await (await b.$(s)).scrollIntoView(); await click(s); await b.execute((x) => document.querySelector(x).select(), s); for (const c of String(v)) await b.keys(c); };
 const shown = (s) => b.execute((x) => { const e = document.querySelector(x); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; }, s);
 const next = (p) => b.execute((v) => { window.__ALUR_TEST_PICK = v; }, p);
 const go = async (ws) => { await click(`.screen-tab[data-ws="${ws}"]`); await sleep(400); };
@@ -224,6 +225,42 @@ try {
   await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('A1')).clips[1].id));
   await click('#paste-attr'); await sleep(400);
   record('Copied settings pasted on another clip', tr(await state(), 'A1').clips[1].fade_in === 25);
+  // position, opacity and dissolve of a picture
+  const cut = tr(await state(), 'V1').clips[1];
+  await b.execute((id) => select(id), cut.id);
+  await seekTo(cut.start + 40);
+  const fullPic = await mean('#screen');
+  await fill('#pl-scale', '50'); await b.keys('Tab'); await sleep(600);
+  const halfPic = await mean('#screen');
+  record('Scale 50% shrinks the picture on the frame', tr(await state(), 'V1').clips[1].place.scale === 0.5 && halfPic[2] < fullPic[2] * 0.5, `${fullPic} -> ${halfPic}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-posisi.png'));
+  await click('#pl-reset'); await sleep(500);
+  record('Fills the frame again', tr(await state(), 'V1').clips[1].place === null && Math.abs((await mean('#screen'))[2] - fullPic[2]) < 12);
+  await seekTo(cut.start - 1); const left = await mean('#screen');
+  await fill('#blend', '2'); await b.keys('Tab'); await sleep(400);
+  await seekTo(cut.start + 25);
+  let mid = await mean('#screen');
+  for (let i = 0; i < 20 && String(mid) === String(left); i += 1) { await sleep(150); mid = await mean('#screen'); } // two decoders open here
+  record('Two-second dissolve: half way both cameras show', tr(await state(), 'V1').clips[1].dissolve === 50 && Math.abs(mid[2] - (left[2] + fullPic[2]) / 2) < 15, `${left} | ${mid} | ${fullPic}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-lebur.png'));
+  await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('V1')).clips[0].id));
+  record('First clip explains why it cannot dissolve', !(await (await b.$('#blend')).isEnabled()) && (await text('#blend-note')).includes('menempel'), await text('#blend-note'));
+  await go('edit');
+  // text on the picture
+  await seekTo(60); const bare = await mean('#screen');
+  await b.keys('t'); await sleep(500);
+  await fill('#text-body', 'Nelayan Pagi'); await b.keys('Tab'); await sleep(600);
+  let words = (await state()).subtitles.find((t) => t.style === 'title');
+  record('T adds a title, typed text shows on the picture', words.text === 'Nelayan Pagi' && words.start === 60 && words.end === 135 && JSON.stringify(await mean('#screen')) !== JSON.stringify(bare), JSON.stringify(words));
+  await b.saveScreenshot(path.join(OUT, '6-edit-judul.png'));
+  await (await b.$('#text-style')).selectByAttribute('value', 'lower_third'); await sleep(400);
+  await seekTo(90); await click('#text-out'); await sleep(400);
+  words = (await state()).subtitles.find((t) => t.style === 'lower_third');
+  record('Style and end follow the controls', words && words.end === 90, JSON.stringify(words));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys('Delete'); await sleep(400);
+  record('Delete removes the text, the subtitle stays', (await state()).subtitles.length === 1);
+  await b.keys(['Control', 'z']); await sleep(400);
+  record('Undo brings it back', (await state()).subtitles.length === 2);
   // loop In..Out
   await b.execute(() => { markIn = 40; markOut = 70; updateInOut(); setLoop(true); });
   await seekTo(40); await b.keys(' '); await sleep(3500);
@@ -258,6 +295,10 @@ try {
   const pathOf = (l) => st.exports.find((j) => j.label.startsWith(l)).path;
   const yt = probe(pathOf('YouTube')), reels = probe(pathOf('Reels'));
   record('Files are the right size and length', yt.startsWith('h264,1920,1080,100') && reels.startsWith('h264,1080,1920,100'), `${yt} | ${reels}`);
+  // brightness of a strip where the subtitle panel goes, while it shows (2 s) and after (3.6 s)
+  const strip = (p, t, crop) => [...execFileSync('ffmpeg', ['-v', 'error', '-ss', String(t), '-i', p, '-frames:v', '1', '-vf', `crop=${crop},scale=1:1:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])][0];
+  const [r0, r1] = [2, 3.6].map((t) => strip(pathOf('Reels'), t, '300:16:390:1396')), [y0, y1] = [2, 3.6].map((t) => strip(pathOf('YouTube'), t, '100:30:910:968'));
+  record('Subtitle is in the 9:16 picture and not in the 16:9 one', r1 - r0 > 15 && Math.abs(y1 - y0) < 6, `9:16 ${r0} -> ${r1}, 16:9 ${y0} -> ${y1}`);
   record('Subtitle file holds the text', fs.readFileSync(pathOf('Subtitle'), 'utf8').includes('Pelabuhan pagi hari'));
   await sleep(300);
   await b.saveScreenshot(path.join(OUT, '5-deliver-selesai.png'));
