@@ -28,7 +28,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function session() {
   return remote({
-    hostname: '127.0.0.1', port: 4444, logLevel: 'error',
+    hostname: '127.0.0.1', port: +(process.env.PORT || 4444), logLevel: 'error',
     capabilities: { 'wdio:enforceWebDriverClassic': true, 'tauri:options': { application: APP } },
   });
 }

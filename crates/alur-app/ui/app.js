@@ -30,6 +30,7 @@ $('open-btn').addEventListener('click', async () => {
 });
 
 // ---------- state ----------
+let shownState = null;
 function apply(snap) {
   S = snap;
   $('start').hidden = !!snap.open;
@@ -64,7 +65,14 @@ function apply(snap) {
   renderStatus();
   updateInOut();
   if (fresh) newProject();
-  else { relayout(); renderScreen(); }
+  else {
+    relayout();
+    // proxies report progress all the time; rebuilding controls for that
+    // would pull them away from under the pointer
+    const key = JSON.stringify(snap, (k, v) => (k === 'proxy' ? undefined : v));
+    if (key !== shownState) renderScreen();
+    shownState = key;
+  }
   if (!playing) { requestFrame(playhead); playheadMoved(); }
 }
 

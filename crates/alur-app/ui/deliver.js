@@ -149,7 +149,7 @@ function drawFrames() {
   }
 }
 const loadFrames = smallLoader((im) => { frameIm = im; if (im) frameBuf.getContext('2d').putImageData(im, 0, 0); drawFrames(); });
-new ResizeObserver(drawFrames).observe($('frames'));
+onResize($('frames'), drawFrames);
 
 // ---------- checks ----------
 const LEVEL = { hold: 'Tahan', review: 'Tinjau', ok: 'Lolos' };

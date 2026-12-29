@@ -94,13 +94,39 @@ jobs:
           wait $APP_PID; code=$?
           cat work/viewer/report.json || true
           # second run without vsync, to separate vsync waits from render cost
-          ALUR_PRESENT_MODE=immediate ALUR_SELFTEST_HOLD_S=1 ALUR_VIEWER_SELFTEST=$PWD/work/viewer/report-novsync.json ALUR_SELFTEST_MEDIA=$PWD/work/fixture/camA.mp4 ./target/release/alur-app > work/viewer/app-novsync.log 2>&1 || true
+          ALUR_SELFTEST_SCREEN=color ALUR_PRESENT_MODE=immediate ALUR_VIEWER_SELFTEST=$PWD/work/viewer/report-novsync.json ALUR_SELFTEST_MEDIA=$PWD/work/fixture/camA.mp4 ./target/release/alur-app > work/viewer/app-novsync.log 2>&1 &
+          APP_PID=$!
+          for i in $(seq 1 240); do [ -f work/viewer/report-novsync.hold ] && break; sleep 1; done
+          sleep 2
+          screencapture -x work/viewer/color-macos.png || echo "screencapture failed"
+          if [ -f work/viewer/color-macos.png ]; then
+            sips -Z 960 work/viewer/color-macos.png --out work/viewer/small.png >/dev/null
+            echo "COLOR-BASE64-BEGIN"; base64 -i work/viewer/small.png; echo "COLOR-BASE64-END"
+          fi
+          wait $APP_PID || code=$?
           cat work/viewer/report-novsync.json || true
           exit $code
       - name: Viewer self-test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          function Save-Screen($name, $tag) {
+            try {
+              Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+              $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+              $bmp.Save("$PWD\work\viewer\$name.png")
+              $w = 960; $h = [int]($b.Height * 960 / $b.Width)
+              $small = New-Object System.Drawing.Bitmap $bmp, $w, $h
+              $ms = New-Object System.IO.MemoryStream
+              $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+              Write-Host "$tag-BASE64-BEGIN"
+              Write-Host ([Convert]::ToBase64String($ms.ToArray()))
+              Write-Host "$tag-BASE64-END"
+            } catch { Write-Host "screenshot failed: $_" }
+          }
           New-Item -ItemType Directory -Force work/viewer | Out-Null
           $env:ALUR_VIEWER_SELFTEST = "$PWD\work\viewer\report.json"
           $env:ALUR_SELFTEST_MEDIA = "$PWD\work\fixture\camA.mp4"
@@ -108,32 +134,22 @@ jobs:
           $null = $p.Handle  # keeps ExitCode readable after exit
           for ($i = 0; $i -lt 240; $i++) { if (Test-Path work/viewer/report.hold) { break }; Start-Sleep 1 }
           Start-Sleep 2
-          try {
-            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-            $bmp.Save("$PWD\work\viewer\screen-windows.png")
-            $w = 960; $h = [int]($b.Height * 960 / $b.Width)
-            $small = New-Object System.Drawing.Bitmap $bmp, $w, $h
-            $ms = New-Object System.IO.MemoryStream
-            $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-            Write-Host "SCREENSHOT-BASE64-BEGIN"
-            Write-Host ([Convert]::ToBase64String($ms.ToArray()))
-            Write-Host "SCREENSHOT-BASE64-END"
-          } catch { Write-Host "screenshot failed: $_" }
+          Save-Screen 'screen-windows' 'SCREENSHOT'
           $p.WaitForExit()
           Get-Content work/viewer/report.json
           $code = $p.ExitCode
           # second run without vsync, to separate vsync waits from render cost
           $env:ALUR_VIEWER_SELFTEST = "$PWD\work\viewer\report-novsync.json"
           $env:ALUR_PRESENT_MODE = "immediate"
-          $env:ALUR_SELFTEST_HOLD_S = "1"
+          $env:ALUR_SELFTEST_SCREEN = "color"
           $q = Start-Process -FilePath .\target\release\alur-app.exe -PassThru
           $null = $q.Handle
+          for ($i = 0; $i -lt 240; $i++) { if (Test-Path work/viewer/report-novsync.hold) { break }; Start-Sleep 1 }
+          Start-Sleep 2
+          Save-Screen 'color-windows' 'COLOR'
           $q.WaitForExit()
           Get-Content work/viewer/report-novsync.json
+          if ($code -eq 0) { $code = $q.ExitCode }
           exit $code
       - if: always()
         uses: actions/upload-artifact@v4
@@ -158,7 +174,12 @@ jobs:
           sleep 1
           DISPLAY=:99 tauri-driver --port 4444 &
           sleep 2
-          cd tests/e2e && DISPLAY=:99 APP=$GITHUB_WORKSPACE/target/release/alur-app FIXTURE=$GITHUB_WORKSPACE/work/fixture OUT=$GITHUB_WORKSPACE/work/e2e node clickthrough.mjs
+          cd tests/e2e
+          export DISPLAY=:99 APP=$GITHUB_WORKSPACE/target/release/alur-app FIXTURE=$GITHUB_WORKSPACE/work/fixture OUT=$GITHUB_WORKSPACE/work/e2e
+          code=0
+          node clickthrough.mjs || code=1
+          node screens.mjs || code=1
+          exit $code
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: e2e-linux, path: work/e2e/*.png }
+        with: { name: e2e-linux, path: "work/e2e*/*.png" }

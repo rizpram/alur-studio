@@ -44,6 +44,9 @@ function el(tag, props, ...kids) {
   return e;
 }
 
+// Redraws a frame later, so drawing never resizes what is being measured.
+function onResize(target, fn) { new ResizeObserver(() => requestAnimationFrame(fn)).observe(target); }
+
 let toastTimer = null;
 function toast(msg, info = false) {
   const t = $('toast');
@@ -65,6 +68,7 @@ async function call(cmd, args) {
     return r === null ? true : r;
   } catch (e) {
     toast(String(e));
+    renderScreen(); // put refused values back
     return null;
   }
 }

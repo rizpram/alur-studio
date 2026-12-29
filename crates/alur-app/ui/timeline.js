@@ -403,7 +403,7 @@ function relayout() {
   if (fitMode) fit(); else updateScroll();
   drawTimeline();
 }
-new ResizeObserver(relayout).observe(tlBody);
+onResize(tlBody, relayout);
 document.fonts.load(FONT).then(() => document.fonts.load(FONT_BOLD)).then(drawTimeline);
 
 // ---------- pointer editing ----------

@@ -149,7 +149,7 @@
     <section class="scopes" data-only="color" aria-labelledby="scope-title">
       <div class="panel-head"><h2 id="scope-title">Scope</h2><span class="head-note muted">RGB parade</span></div>
       <div class="scope-body">
-        <canvas id="parade" width="600" height="256" role="img" aria-label="RGB parade frame ini"></canvas>
+        <div class="parade-box"><canvas id="parade" role="img" aria-label="RGB parade frame ini"></canvas></div>
         <div class="vector-row"><canvas id="vector" width="256" height="256" role="img" aria-label="Vectorscope frame ini"></canvas>
           <p><strong>Vectorscope</strong><br><span class="muted">Garis terang menandai arah warna kulit.</span></p></div>
       </div>
@@ -346,6 +346,7 @@
     <p id="toast" class="toast" role="alert" hidden></p>
   </div>
 
+  <script src="selftest.js"></script>
   <script src="state.js"></script>
   <script src="viewer.js"></script>
   <script src="timeline.js"></script>

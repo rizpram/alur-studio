@@ -163,6 +163,7 @@ function renderWaitingThumbs() {
 function thumbCanvas(ref) {
   const cv = el('canvas', { width: 160, height: 90 });
   cv.setAttribute('aria-hidden', 'true');
+  if (!ref) cv.className = 'none';
   if (ref) cv.dataset.ref = `${ref.asset}/${ref.frame}`;
   return cv;
 }

@@ -104,7 +104,7 @@ function drawMeter() {
   $('meter-text').textContent = hold > -60 ? `${comma(hold)} dB` : 'Stereo';
   $('meter').setAttribute('aria-label', hold > -60 ? `Meter master stereo, puncak ${comma(hold)} dB` : 'Meter master stereo');
 }
-new ResizeObserver(() => { if (S && S.open) drawMeter(); }).observe($('meter-bars'));
+onResize($('meter-bars'), () => { if (S && S.open) drawMeter(); });
 
 // In to Out, or the whole timeline, over and over.
 let loop = false;

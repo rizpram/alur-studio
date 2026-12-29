@@ -133,7 +133,7 @@ function drawStripMeters() {
   if (ws !== 'mix') return;
   for (const cv of document.querySelectorAll('#strips canvas')) drawBars(cv, meterCh.get(cv.dataset.meter === 'master' ? 'master' : +cv.dataset.meter));
 }
-new ResizeObserver(drawStripMeters).observe($('strips'));
+onResize($('strips'), drawStripMeters);
 
 // ---------- effects ----------
 function fxCheck(name, on, toggle, ...rows) {

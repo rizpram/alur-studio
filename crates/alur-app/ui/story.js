@@ -138,7 +138,9 @@ function renderQuotes() {
       }
       body.append(p);
     } else body.append(el('p', { className: s.missing ? 'error' : 'muted' }, s.missing ? 'Belum ada rekaman untuk bagian ini.' : any ? 'Tidak ada ucapan yang tertulis di transkrip untuk bagian ini.' : 'Impor transkrip rekaman untuk melihat ucapannya di sini.'));
-    li.append(thumbCanvas(v && !v.offline ? v.thumb : null), body);
+    const pic = thumbCanvas(v && !v.offline ? v.thumb : null);
+    if (s.missing) pic.className = '';
+    li.append(pic, body);
     if (s.missing && any) {
       const b = el('button', { type: 'button' }, 'Cari di transkrip');
       b.addEventListener('click', () => { setFinding(true); $('find-section').value = s.id; $('find-text').value = ''; renderFind(); $('find-text').focus(); });

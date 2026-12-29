@@ -203,7 +203,8 @@ function placeCompare() {
   s.left = `${r.x + r.w * compareAt - 1}px`; s.top = `${r.y}px`; s.height = `${r.h}px`;
   $('compare').setAttribute('aria-valuenow', String(Math.round(compareAt * 100)));
 }
-new ResizeObserver(placeCompare).observe(document.querySelector('.screen'));
+onResize(document.querySelector('.screen'), placeCompare);
+onResize($('parade'), () => { if (S && S.open && ws === 'color') screens.color.moved(); });
 $('compare-btn').addEventListener('click', () => setCompare(compareAt === null ? 0.5 : null));
 $('compare').addEventListener('pointerdown', (e) => $('compare').setPointerCapture(e.pointerId));
 $('compare').addEventListener('pointermove', (e) => {
@@ -256,7 +257,7 @@ function density(cv, W, H, plot) {
   const c = cv.getContext('2d'), out = c.createImageData(W, H), n = new Float32Array(W * H * 3);
   plot((x, y, ch) => { if (x >= 0 && x < W && y >= 0 && y < H) n[((y | 0) * W + (x | 0)) * 3 + ch] += 1; });
   for (let i = 0; i < W * H; i += 1) {
-    const v = [0, 1, 2].map((k) => Math.min(1, Math.sqrt(n[i * 3 + k]) / 5));
+    const v = [0, 1, 2].map((k) => Math.min(1, Math.sqrt(n[i * 3 + k]) / 3));
     const w = Math.max(...v) * 0.35;
     out.data[i * 4] = 22 + 233 * Math.min(1, v[0] + w * (v[0] ? 0 : 1)); out.data[i * 4 + 1] = 22 + 233 * Math.min(1, v[1] + w * (v[1] ? 0 : 1)); out.data[i * 4 + 2] = 22 + 233 * Math.min(1, v[2] + w * (v[2] ? 0 : 1));
     out.data[i * 4 + 3] = 255;
@@ -265,16 +266,16 @@ function density(cv, W, H, plot) {
   return c;
 }
 function drawParade(im) {
-  const W = 600, H = 256;
+  const box = $('parade').getBoundingClientRect(), col = Math.max(40, Math.floor(box.width / 3)), W = col * 3, H = Math.max(60, Math.round(box.height)), k = (H - 1) / 255;
   const c = density($('parade'), W, H, (put) => {
     if (!im) return;
     for (let y = 0; y < SMALL_H; y += 1) for (let x = 0; x < SMALL_W; x += 1) {
       const i = (y * SMALL_W + x) * 4;
-      for (let ch = 0; ch < 3; ch += 1) put(ch * 200 + 4 + x * 0.4, 255 - im.data[i + ch], ch);
+      for (let ch = 0; ch < 3; ch += 1) put(ch * col + 4 + x * (col - 8) / SMALL_W, H - 1 - im.data[i + ch] * k, ch);
     }
   });
-  c.fillStyle = COL.muted; c.font = '16px "IBM Plex Sans Condensed"';
-  c.fillText('100', 4, 16); c.fillText('0', 4, H - 5);
+  c.fillStyle = COL.muted; c.font = FONT;
+  c.fillText('100', 4, 13); c.fillText('0', 4, H - 5);
 }
 function drawVector(im) {
   const N = 256, k = 118 / 0.5;

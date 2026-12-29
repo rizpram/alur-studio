@@ -46,7 +46,7 @@ const seekTo = async (f) => { await b.execute((x) => { stop(); seek(x); document
 const slide = async (sel, v) => { await b.execute((s, x) => { const e = document.querySelector(s); e.value = String(x); e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, sel, v); await sleep(400); };
 const mean = (sel) => b.execute((s) => { const c = document.querySelector(s), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, g = 0, l = 0; for (let i = 0; i < d.length; i += 40) { r += d[i]; g += d[i + 1]; l += d[i + 2]; } const n = d.length / 40; return [r / n, g / n, l / n].map(Math.round); }, sel);
 const tr = (st, n) => st.tracks.find((t) => t.name.startsWith(n + ' '));
-const overflow = () => b.execute(() => [...document.querySelectorAll('.topbar, .app > section, .app > aside, .status, .transport, .tl-toolbar, .panel-head, .grade > div, .ch, .wheels, .basic')].filter((e) => !e.closest('[hidden]') && e.getClientRects().length && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().bottom > innerHeight + 1) && !e.matches('.mixer')).map((e) => e.className || e.tagName));
+const overflow = () => b.execute(() => [...document.querySelectorAll('.topbar, .app > section, .app > aside, .status, .transport, .tl-toolbar, .panel-head, .grade > div, .ch, .wheels, .basic')].filter((e) => !e.closest('[hidden]') && e.getClientRects().length && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().bottom > innerHeight + 1 || (e.matches('.app > section') && e.clientHeight < 90)) && !e.matches('.mixer')).map((e) => e.className || e.tagName));
 const shots = async (name) => {
   await sleep(500);
   const a = await overflow();
@@ -181,8 +181,9 @@ try {
   for (let i = 0; i < 6; i += 1) await b.keys('ArrowDown');
   await sleep(500);
   record('Fader by keyboard: -3 dB on the first track', tr(await state(), 'A1').gain_db === -3, await text('#strips .ch-foot output'));
-  await click('#fx-body .fx-block:nth-child(3) input'); await sleep(400);
-  record('Compressor added, named on the strip', !!tr(await state(), 'A1').fx.compressor && (await text('#strips .ch-fx')).includes('Compressor'));
+  await click('#fx-body .fx-block:nth-child(3) input'); await sleep(900);
+  const fx = tr(await state(), 'A1').fx, named = await b.execute(() => document.querySelector('#strips .ch-fx').textContent);
+  record('Compressor added, named on the strip', !!fx.compressor && named.includes('Compressor'), named);
   await click('#fx-bypass'); await sleep(300);
   record('Effects can be bypassed', tr(await state(), 'A1').fx.bypass);
   await click('#fx-bypass'); await sleep(300);

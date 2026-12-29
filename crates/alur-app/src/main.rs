@@ -1631,8 +1631,33 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
                 "underrun_callbacks": under,
             });
         }
+        // every screen opens without script errors in this OS's webview
+        let page = app.get_webview_window("main").ok_or("no window")?;
+        take_metrics(app.state());
+        page.eval("selftestScreens()").map_err(err)?;
+        let mut opened = vec![];
+        let t = Instant::now();
+        while opened.len() < 6 && t.elapsed() < Duration::from_secs(40) {
+            std::thread::sleep(Duration::from_millis(300));
+            opened.extend(
+                take_metrics(app.state())
+                    .into_iter()
+                    .filter(|m| m["kind"] == "screen"),
+            );
+        }
+        report["screens"] = json!(opened);
+        let clean = |m: &Value| m["errors"].as_array().is_some_and(|e| e.is_empty());
+        if opened.len() < 6 || !opened.iter().all(clean) {
+            return Err("layar tidak terbuka tanpa error, lihat screens".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
         // 4. hold a known frame so CI can take a screenshot of the window
-        show_native(&st, 100.min(total - 1))?;
+        if std::env::var("ALUR_SELFTEST_SCREEN").as_deref() == Ok("color") {
+            page.eval("selftestColor()").map_err(err)?;
+            std::thread::sleep(Duration::from_secs(2));
+        } else {
+            show_native(&st, 100.min(total - 1))?;
+        }
         // CI waits for this file, then takes the screenshot
         let _ = std::fs::write(out.with_extension("hold"), b"hold");
         let hold: u64 = std::env::var("ALUR_SELFTEST_HOLD_S")
