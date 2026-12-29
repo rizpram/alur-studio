@@ -36,11 +36,37 @@ Selesai (core, belum di UI):
 Belum:
 
 * UI untuk compound/expand, copy attributes, edit isi nested di UI.
-* Push & GitHub Actions (macOS/Windows) — menunggu `gh auth login` di server.
 * Verifikasi di Mac/Windows nyata.
 
-Langkah berikutnya:
+## Tugas 2 — REL-01 version snapshots (branch feat/version-snapshots)
 
-1. Push `feat/nest-compound` setelah gh login, cek CI hijau di macOS dan Windows.
-2. Tugas 2: version snapshots (REL-01) di alur-core + alur-app.
-3. Tugas 3: relink by fingerprint (MED-02).
+Selesai (core + Tauri command, belum ada UI):
+
+* Model: `Snapshot { id, sequence_id, name, note, created_unix, revision, sequence }`,
+  `Project.snapshots: BTreeMap<Id, Snapshot>` (`serde(default)`, file lama tetap terbaca).
+* `Editor::create_snapshot` (nama wajib, bukan edit timeline — revisi tidak naik),
+  `Editor::snapshots(seq)` (terbaru dulu), `Editor::delete_snapshot`,
+  `Editor::restore_snapshot` (jadi revisi baru, revisi tidak pernah mundur,
+  bisa di-undo, redo dikosongkan, isi snapshot divalidasi `check_invariants` dulu).
+* Tauri command baru: `create_snapshot`, `restore_snapshot`, `delete_snapshot`;
+  snapshot state JSON punya `snapshots`; restore langsung simpan manifest penuh
+  (restore bukan entri jurnal).
+* 4 tes di `tests/snapshots.rs`: restore = revisi baru + tidak menggeser histori,
+  undo/redo restore, simpan-muat + replay jurnal, input salah + isi rusak ditolak.
+
+Belum:
+
+* UI daftar/buat/pulihkan snapshot (arah visual belum diputuskan, jadi tidak menyentuh app.js/index.html).
+
+## Integrasi (branch feat/integration-nest-snapshots)
+
+* `feat/nest-compound` + `feat/version-snapshots` digabung di branch integrasi baru;
+  konflik hanya di `docs/PROGRESS.md` (diselesaikan dengan memuat kedua bagian).
+  `model.rs`, `main.rs`, `REQUIREMENTS.md` auto-merge dan dicek manual.
+* CI macOS (`core`, `app-build`) gagal karena kapasitas runner GitHub
+  ("The job was not acquired by Runner of type hosted"), bukan kode; job
+  Windows dan `media-macos-arm64` hijau. Rerun dijadwalkan.
+
+## Tugas 3 — MED-02 relink by fingerprint (branch feat/relink-fingerprint, dari branch integrasi)
+
+Belum dikerjakan.

@@ -299,6 +299,26 @@ pub struct Project {
     pub assets: BTreeMap<Id, Asset>,
     pub sequences: BTreeMap<Id, Sequence>,
     pub sync_groups: BTreeMap<Id, SyncGroup>,
+    /// Named snapshots of whole sequences (a sequence's content at a point in
+    /// time, kept for the user to return to later).
+    #[serde(default)]
+    pub snapshots: BTreeMap<Id, Snapshot>,
+}
+
+/// A named copy of a sequence taken at a particular revision. Restoring one
+/// never moves the revision counter backwards; it becomes a new revision.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Snapshot {
+    pub id: Id,
+    pub sequence_id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Unix seconds when the snapshot was taken.
+    pub created_unix: u64,
+    /// Content revision the sequence was at when the snapshot was taken.
+    pub revision: u64,
+    pub sequence: Sequence,
 }
 
 impl Project {
@@ -310,6 +330,7 @@ impl Project {
             assets: BTreeMap::new(),
             sequences: BTreeMap::new(),
             sync_groups: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
         }
     }
 }
