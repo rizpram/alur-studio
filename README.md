@@ -3,17 +3,21 @@
 *Dari naskah ke cerita.* Desktop video editor (macOS Apple Silicon + Windows x64)
 with an NLE core and Alur AI assistance. Product spec: `docs/blueprint/`.
 
-**Current state: G1 engine spike.** There is no app UI yet. What exists is a
-tested project core and a media-engine spike that proves
+**Current state: G2 Edit workspace draft + G1 engine spike.** The Tauri 2
+shell has a draft Edit workspace (bin, viewer, timeline) with no visual
+direction yet; underneath is a tested project core (timeline commands,
+transactions/undo, compound clips, Story Lock, AI proposal validation,
+atomic save/journal/recovery) and a media-engine spike that proves
 import → metadata → proxy → two-camera sync → command-based edit → seek/playback
 → export → objective frame/audio verification. See
-[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) for honest per-feature status.
+[`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) for honest per-feature status
+and [`docs/PROGRESS.md`](docs/PROGRESS.md) for what was done last.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/alur-core` | Rational time, data model, timeline commands, transactions/undo, Story Lock, AI proposal validation, atomic save/journal/recovery. No media deps. |
+| `crates/alur-core` | Rational time, data model, timeline commands, compound clips, transactions/undo, Story Lock, AI proposal validation, atomic save/journal/recovery. No media deps. |
 | `crates/alur-media` | FFmpeg-library engine spike: probe, fingerprint, proxies, frame-accurate seek, audio sync, export, verification, benchmarks, synthetic fixtures. |
 | `crates/alur-app` | Tauri 2 desktop shell: Edit workspace draft (bin, viewer, timeline) on top of core + media. |
 | `crates/alur-spike` | CLI that runs the whole G1 pipeline and writes `g1_report.json`. |

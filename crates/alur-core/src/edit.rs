@@ -42,37 +42,114 @@ pub struct ClipSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
-    AddTrack { track_id: Id, name: String, kind: StreamKind },
+    AddTrack {
+        track_id: Id,
+        name: String,
+        kind: StreamKind,
+    },
     /// Place one or more clips of equal duration at `at`. More than one clip
     /// are linked together (e.g. camera video + its audio).
-    PlaceClips { clips: Vec<ClipSpec>, at: Time, duration: Time, mode: PlaceMode },
+    PlaceClips {
+        clips: Vec<ClipSpec>,
+        at: Time,
+        duration: Time,
+        mode: PlaceMode,
+    },
     /// Cut clips at `at`. `track_ids: None` means every unlocked track.
-    Blade { at: Time, track_ids: Option<Vec<Id>> },
-    Trim { clip_id: Id, edge: Edge, delta: Time, ripple: bool },
+    Blade {
+        at: Time,
+        track_ids: Option<Vec<Id>>,
+    },
+    Trim {
+        clip_id: Id,
+        edge: Edge,
+        delta: Time,
+        ripple: bool,
+    },
     /// Move the cut between a clip and the clip that starts where it ends:
     /// one gets longer, the other shorter, nothing else moves.
-    Roll { clip_id: Id, delta: Time },
+    Roll {
+        clip_id: Id,
+        delta: Time,
+    },
     /// Change which part of the source a clip shows; position and length
     /// stay.
-    Slip { clip_id: Id, delta: Time },
+    Slip {
+        clip_id: Id,
+        delta: Time,
+    },
     /// Move a clip along the track; the neighbour before it absorbs the
     /// change at its end and the neighbour after it at its start.
-    Slide { clip_id: Id, delta: Time },
+    Slide {
+        clip_id: Id,
+        delta: Time,
+    },
     /// Swap the media under one clip keeping position and length. Linked
     /// clips are left alone (replacing a picture keeps the interview audio).
-    Replace { clip_id: Id, asset_id: Id, source_in: Time },
+    Replace {
+        clip_id: Id,
+        asset_id: Id,
+        source_in: Time,
+    },
     /// Remove a range from every unlocked track and close the gap.
-    RippleDelete { range: TimeRange },
-    DeleteClip { clip_id: Id, ripple: bool },
-    SetClipGain { clip_id: Id, gain_db: f32 },
-    SetTrackState { track_id: Id, locked: Option<bool>, muted: Option<bool>, solo: Option<bool> },
+    RippleDelete {
+        range: TimeRange,
+    },
+    DeleteClip {
+        clip_id: Id,
+        ripple: bool,
+    },
+    SetClipGain {
+        clip_id: Id,
+        gain_db: f32,
+    },
+    SetTrackState {
+        track_id: Id,
+        locked: Option<bool>,
+        muted: Option<bool>,
+        solo: Option<bool>,
+    },
     /// Multicam: show another synchronised angle over `range` without
     /// touching the master audio.
-    SelectAngle { track_id: Id, range: TimeRange, sync_group: Id, angle_asset: Id },
-    AddStoryLock { lock_id: Id, label: String, range: TimeRange },
-    RemoveStoryLock { lock_id: Id },
-    AddSubtitle { subtitle_id: Id, range: TimeRange, text: String },
-    AddMarker { marker_id: Id, time: Time, label: String, anchor: MarkerAnchor },
+    SelectAngle {
+        track_id: Id,
+        range: TimeRange,
+        sync_group: Id,
+        angle_asset: Id,
+    },
+    /// Replace the selected clip and its linked partners with one compound
+    /// clip backed by a new nested sequence holding their content. Refused
+    /// if `compound_id` already exists or would nest a sequence in itself.
+    CompoundClip {
+        clip_id: Id,
+        compound_id: Id,
+        name: String,
+    },
+    /// Dissolve a compound clip back onto the timeline, trimmed to what the
+    /// clip shows. Refused on a locked track or if inner clips would overlap
+    /// existing material.
+    ExpandCompound {
+        clip_id: Id,
+    },
+    AddStoryLock {
+        lock_id: Id,
+        label: String,
+        range: TimeRange,
+    },
+    RemoveStoryLock {
+        lock_id: Id,
+    },
+    AddSubtitle {
+        subtitle_id: Id,
+        range: TimeRange,
+        text: String,
+    },
+    AddMarker {
+        marker_id: Id,
+        time: Time,
+        label: String,
+        anchor: MarkerAnchor,
+    },
 }
 
 impl Command {
@@ -91,6 +168,8 @@ impl Command {
             Command::SetClipGain { .. } => "set_clip_gain",
             Command::SetTrackState { .. } => "set_track_state",
             Command::SelectAngle { .. } => "select_angle",
+            Command::CompoundClip { .. } => "compound_clip",
+            Command::ExpandCompound { .. } => "expand_compound",
             Command::AddStoryLock { .. } => "add_story_lock",
             Command::RemoveStoryLock { .. } => "remove_story_lock",
             Command::AddSubtitle { .. } => "add_subtitle",
@@ -98,8 +177,9 @@ impl Command {
         }
     }
 
-    /// Commands an AI proposal may contain. Locks and track state are
-    /// user-only so a model can never unlock what it is told to protect.
+    /// Commands an AI proposal may contain. Locks, track state and structural
+    /// changes (new tracks, nesting) are user-only so a model can never
+    /// unlock what it is told to protect or rewrite the timeline structure.
     pub fn allowed_for_ai(&self) -> bool {
         !matches!(
             self,
@@ -107,6 +187,8 @@ impl Command {
                 | Command::RemoveStoryLock { .. }
                 | Command::SetTrackState { .. }
                 | Command::AddTrack { .. }
+                | Command::CompoundClip { .. }
+                | Command::ExpandCompound { .. }
         )
     }
 }
@@ -147,6 +229,12 @@ pub enum EditError {
     DuplicateId(Id),
     #[error("no clip directly after this one to roll against")]
     NoAdjacentClip,
+    #[error("nested sequence {0} not found")]
+    NestedNotFound(Id),
+    #[error("nesting {0} inside itself would create a cycle")]
+    NestingCycle(Id),
+    #[error("clip {0} is not a compound clip")]
+    NotCompound(Id),
     #[error("invariant broken: {0}")]
     Invariant(String),
 }
@@ -168,7 +256,10 @@ fn check_frame(t: Time, seq: &Sequence) -> EditResult {
 }
 
 fn check_source(ctx: &Ctx, asset_id: Id, kind: StreamKind, r: TimeRange) -> EditResult {
-    let a = ctx.assets.get(&asset_id).ok_or(EditError::AssetNotFound(asset_id))?;
+    let a = ctx
+        .assets
+        .get(&asset_id)
+        .ok_or(EditError::AssetNotFound(asset_id))?;
     let d = a.duration(kind).ok_or(EditError::MissingStream(kind))?;
     if r.start.is_negative() || r.end() > d {
         return Err(EditError::SourceOutOfRange { range: r, media: d });
@@ -181,6 +272,56 @@ fn check_locks(seq: &Sequence, r: TimeRange) -> EditResult {
         if l.range.overlaps(&r) {
             return Err(EditError::StoryLockViolation(l.label.clone()));
         }
+    }
+    Ok(())
+}
+
+/// Source bounds for a clip: nested sequence length for a compound clip,
+/// asset media length otherwise.
+fn check_clip_source(seq: &Sequence, ctx: &Ctx, clip: &Clip) -> EditResult {
+    match clip.nested {
+        Some(nid) => {
+            let ns = seq.nested.get(&nid).ok_or(EditError::NestedNotFound(nid))?;
+            let d = ns.duration();
+            let r = clip.source_range();
+            if r.start.is_negative() || r.end() > d {
+                return Err(EditError::SourceOutOfRange { range: r, media: d });
+            }
+            Ok(())
+        }
+        None => check_source(ctx, clip.asset_id, clip.kind, clip.source_range()),
+    }
+}
+
+/// Nested sequences must exist and must never contain themselves, directly
+/// or through another compound clip. Public so callers can validate a
+/// loaded or edited project.
+pub fn check_nesting(seq: &Sequence) -> EditResult {
+    fn visit(seq: &Sequence, id: Id, stack: &mut Vec<Id>) -> EditResult {
+        if stack.contains(&id) {
+            return Err(EditError::NestingCycle(id));
+        }
+        let ns = seq.nested.get(&id).ok_or(EditError::NestedNotFound(id))?;
+        stack.push(id);
+        for t in &ns.tracks {
+            for c in &t.clips {
+                if let Some(inner) = c.nested {
+                    visit(seq, inner, stack)?;
+                }
+            }
+        }
+        stack.pop();
+        Ok(())
+    }
+    for t in &seq.tracks {
+        for c in &t.clips {
+            if let Some(id) = c.nested {
+                visit(seq, id, &mut Vec::new())?;
+            }
+        }
+    }
+    for id in seq.nested.keys() {
+        visit(seq, *id, &mut Vec::new())?;
     }
     Ok(())
 }
@@ -234,7 +375,11 @@ fn split_track_at(track: &mut Track, t: Time, link_map: &mut HashMap<Id, Id>) {
         right.start = t;
         right.source_in = c.source_in + left_d;
         right.duration = c.duration - left_d;
-        right.link = c.link.map(|l| *link_map.entry(l).or_insert_with(|| derive_id(l, &format!("split@{t:?}"))));
+        right.link = c.link.map(|l| {
+            *link_map
+                .entry(l)
+                .or_insert_with(|| derive_id(l, &format!("split@{t:?}")))
+        });
         track.clips[i].duration = left_d;
         track.clips.insert(i + 1, right);
     }
@@ -243,7 +388,9 @@ fn split_track_at(track: &mut Track, t: Time, link_map: &mut HashMap<Id, Id>) {
 fn remove_range_on_track(track: &mut Track, r: TimeRange, link_map: &mut HashMap<Id, Id>) {
     split_track_at(track, r.start, link_map);
     split_track_at(track, r.end(), link_map);
-    track.clips.retain(|c| !(c.start >= r.start && c.end() <= r.end()));
+    track
+        .clips
+        .retain(|c| !(c.start >= r.start && c.end() <= r.end()));
 }
 
 fn shift_track(track: &mut Track, from: Time, delta: Time, exclude: &[Id]) {
@@ -255,10 +402,18 @@ fn shift_track(track: &mut Track, from: Time, delta: Time, exclude: &[Id]) {
 }
 
 fn insert_sorted(track: &mut Track, clip: Clip) -> EditResult {
-    if track.clips.iter().any(|c| c.range().overlaps(&clip.range())) {
+    if track
+        .clips
+        .iter()
+        .any(|c| c.range().overlaps(&clip.range()))
+    {
         return Err(EditError::Overlap(track.name.clone()));
     }
-    let pos = track.clips.iter().position(|c| c.start > clip.start).unwrap_or(track.clips.len());
+    let pos = track
+        .clips
+        .iter()
+        .position(|c| c.start > clip.start)
+        .unwrap_or(track.clips.len());
     track.clips.insert(pos, clip);
     Ok(())
 }
@@ -276,7 +431,11 @@ fn map_ripple_delete(t: Time, r: &TimeRange) -> Time {
 
 fn map_range_ripple_delete(x: TimeRange, r: &TimeRange) -> Option<TimeRange> {
     let s = map_ripple_delete(x.start, r);
-    let e = if x.end() > r.start && x.end() <= r.end() { r.start } else { map_ripple_delete(x.end(), r) };
+    let e = if x.end() > r.start && x.end() <= r.end() {
+        r.start
+    } else {
+        map_ripple_delete(x.end(), r)
+    };
     (e > s).then(|| TimeRange::from_bounds(s, e))
 }
 
@@ -292,7 +451,11 @@ fn ripple_insert_metadata(seq: &mut Sequence, at: Time, d: Time) {
     for s in seq.subtitles.iter_mut() {
         s.range.start = map_insert(s.range.start, at, d);
     }
-    for m in seq.markers.iter_mut().filter(|m| m.anchor == MarkerAnchor::Content) {
+    for m in seq
+        .markers
+        .iter_mut()
+        .filter(|m| m.anchor == MarkerAnchor::Content)
+    {
         m.time = map_insert(m.time, at, d);
     }
     for l in seq.locks.iter_mut() {
@@ -311,7 +474,11 @@ fn ripple_delete_metadata(seq: &mut Sequence, r: &TimeRange) {
             })
         })
         .collect();
-    for m in seq.markers.iter_mut().filter(|m| m.anchor == MarkerAnchor::Content) {
+    for m in seq
+        .markers
+        .iter_mut()
+        .filter(|m| m.anchor == MarkerAnchor::Content)
+    {
         m.time = map_ripple_delete(m.time, r);
     }
     seq.locks = seq
@@ -341,12 +508,20 @@ fn link_group(seq: &Sequence, clip_id: Id) -> EditResult<Vec<Id>> {
     let c = seq.clip(clip_id).ok_or(EditError::ClipNotFound(clip_id))?;
     Ok(match c.link {
         None => vec![clip_id],
-        Some(l) => seq.tracks.iter().flat_map(|t| t.clips.iter()).filter(|x| x.link == Some(l)).map(|x| x.id).collect(),
+        Some(l) => seq
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|x| x.link == Some(l))
+            .map(|x| x.id)
+            .collect(),
     })
 }
 
 fn track_of_clip(seq: &Sequence, clip_id: Id) -> EditResult<&Track> {
-    let (ti, _) = seq.find_clip(clip_id).ok_or(EditError::ClipNotFound(clip_id))?;
+    let (ti, _) = seq
+        .find_clip(clip_id)
+        .ok_or(EditError::ClipNotFound(clip_id))?;
     Ok(&seq.tracks[ti])
 }
 
@@ -377,7 +552,7 @@ fn check_clips(seq: &Sequence, ctx: &Ctx, touched: &[(usize, usize)]) -> EditRes
         if c.duration <= Rational::ZERO || c.start.is_negative() {
             return Err(EditError::InvalidDuration);
         }
-        check_source(ctx, c.asset_id, c.kind, c.source_range())?;
+        check_clip_source(seq, ctx, c)?;
     }
     Ok(())
 }
@@ -387,6 +562,7 @@ fn check_clips(seq: &Sequence, ctx: &Ctx, touched: &[(usize, usize)]) -> EditRes
 pub fn apply(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> EditResult {
     apply_inner(seq, ctx, cmd, origin)?;
     normalize_links(seq);
+    check_nesting(seq)?;
     Ok(())
 }
 
@@ -396,7 +572,11 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
     }
     let ai = origin == Origin::Ai;
     match cmd {
-        Command::AddTrack { track_id, name, kind } => {
+        Command::AddTrack {
+            track_id,
+            name,
+            kind,
+        } => {
             if seq.track(*track_id).is_some() {
                 return Err(EditError::DuplicateId(*track_id));
             }
@@ -404,7 +584,12 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             t.id = *track_id;
             seq.tracks.push(t);
         }
-        Command::PlaceClips { clips, at, duration, mode } => {
+        Command::PlaceClips {
+            clips,
+            at,
+            duration,
+            mode,
+        } => {
             check_frame(*at, seq)?;
             check_frame(*duration, seq)?;
             if *duration <= Rational::ZERO || at.is_negative() {
@@ -412,7 +597,9 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             let range = TimeRange::new(*at, *duration);
             for s in clips {
-                let tr = seq.track(s.track_id).ok_or(EditError::TrackNotFound(s.track_id))?;
+                let tr = seq
+                    .track(s.track_id)
+                    .ok_or(EditError::TrackNotFound(s.track_id))?;
                 if tr.locked {
                     return Err(EditError::TrackLocked(tr.name.clone()));
                 }
@@ -422,7 +609,12 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 if seq.clip(s.clip_id).is_some() {
                     return Err(EditError::DuplicateId(s.clip_id));
                 }
-                check_source(ctx, s.asset_id, s.kind, TimeRange::new(s.source_in, *duration))?;
+                check_source(
+                    ctx,
+                    s.asset_id,
+                    s.kind,
+                    TimeRange::new(s.source_in, *duration),
+                )?;
             }
             let link = (clips.len() > 1).then(|| derive_id(clips[0].clip_id, "link"));
             let mut lm = HashMap::new();
@@ -459,6 +651,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     link,
                     gain_db: 0.0,
                     enabled: true,
+                    nested: None,
                 };
                 let t = seq.track_mut(s.track_id).unwrap();
                 insert_sorted(t, clip)?;
@@ -484,7 +677,12 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 split_track_at(t, *at, &mut lm);
             }
         }
-        Command::Trim { clip_id, edge, delta, ripple } => {
+        Command::Trim {
+            clip_id,
+            edge,
+            delta,
+            ripple,
+        } => {
             check_frame(*delta, seq)?;
             let group = link_group(seq, *clip_id)?;
             let first = seq.clip(*clip_id).unwrap().clone();
@@ -496,8 +694,14 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             // affected range for lock checks
             let affected = match edge {
-                Edge::In => TimeRange::from_bounds(first.start.min(first.start + *delta), first.start.max(first.start + *delta)),
-                Edge::Out => TimeRange::from_bounds(first.end().min(first.end() + *delta), first.end().max(first.end() + *delta)),
+                Edge::In => TimeRange::from_bounds(
+                    first.start.min(first.start + *delta),
+                    first.start.max(first.start + *delta),
+                ),
+                Edge::Out => TimeRange::from_bounds(
+                    first.end().min(first.end() + *delta),
+                    first.end().max(first.end() + *delta),
+                ),
             };
             if ai && !delta.is_zero() {
                 check_locks(seq, affected)?;
@@ -506,6 +710,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             if *ripple {
                 check_ripple_locked(seq, old_end)?;
             }
+            let mut touched = vec![];
             for id in &group {
                 let (ti, ci) = seq.find_clip(*id).unwrap();
                 let c = &mut seq.tracks[ti].clips[ci];
@@ -523,11 +728,14 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                         c.duration = c.duration + *delta;
                     }
                 }
+                touched.push((ti, ci));
+            }
+            for &(ti, ci) in &touched {
+                let c = &seq.tracks[ti].clips[ci];
                 if c.duration <= Rational::ZERO {
                     return Err(EditError::InvalidDuration);
                 }
-                let (a, k, r) = (c.asset_id, c.kind, c.source_range());
-                check_source(ctx, a, k, r)?;
+                check_clip_source(seq, ctx, c)?;
             }
             if *ripple {
                 let shift = match edge {
@@ -551,7 +759,10 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             let first = seq.clip(*clip_id).unwrap().clone();
             if ai {
                 let cut = first.end();
-                check_locks(seq, TimeRange::from_bounds(cut.min(cut + *delta), cut.max(cut + *delta)))?;
+                check_locks(
+                    seq,
+                    TimeRange::from_bounds(cut.min(cut + *delta), cut.max(cut + *delta)),
+                )?;
             }
             let (pt, pc) = seq.find_clip(*clip_id).unwrap();
             if neighbours(seq, pt, pc).1.is_none() {
@@ -596,7 +807,10 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             let first = seq.clip(*clip_id).unwrap().clone();
             if ai {
                 let moved = TimeRange::new(first.start + *delta, first.duration);
-                let r = TimeRange::from_bounds(first.start.min(moved.start), first.end().max(moved.end()));
+                let r = TimeRange::from_bounds(
+                    first.start.min(moved.start),
+                    first.end().max(moved.end()),
+                );
                 check_locks(seq, r)?;
             }
             let mut touched = vec![];
@@ -628,10 +842,15 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 }
             }
         }
-        Command::Replace { clip_id, asset_id, source_in } => {
+        Command::Replace {
+            clip_id,
+            asset_id,
+            source_in,
+        } => {
             check_frame(*source_in, seq)?;
             let group = vec![*clip_id];
-            seq.clip(*clip_id).ok_or(EditError::ClipNotFound(*clip_id))?;
+            seq.clip(*clip_id)
+                .ok_or(EditError::ClipNotFound(*clip_id))?;
             check_group_unlocked(seq, &group)?;
             if ai {
                 check_locks(seq, seq.clip(*clip_id).unwrap().range())?;
@@ -642,6 +861,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 let c = &mut seq.tracks[ti].clips[ci];
                 c.asset_id = *asset_id;
                 c.source_in = *source_in;
+                c.nested = None;
                 touched.push((ti, ci));
             }
             check_clips(seq, ctx, &touched)?;
@@ -677,7 +897,10 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             if *ripple {
                 for t in &seq.tracks {
-                    if t.clips.iter().any(|x| !group.contains(&x.id) && x.range().overlaps(&c.range())) {
+                    if t.clips
+                        .iter()
+                        .any(|x| !group.contains(&x.id) && x.range().overlaps(&c.range()))
+                    {
                         return Err(EditError::RippleConflict(t.name.clone()));
                     }
                 }
@@ -694,14 +917,23 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
         }
         Command::SetClipGain { clip_id, gain_db } => {
-            let (ti, ci) = seq.find_clip(*clip_id).ok_or(EditError::ClipNotFound(*clip_id))?;
+            let (ti, ci) = seq
+                .find_clip(*clip_id)
+                .ok_or(EditError::ClipNotFound(*clip_id))?;
             if seq.tracks[ti].locked {
                 return Err(EditError::TrackLocked(seq.tracks[ti].name.clone()));
             }
             seq.tracks[ti].clips[ci].gain_db = *gain_db;
         }
-        Command::SetTrackState { track_id, locked, muted, solo } => {
-            let t = seq.track_mut(*track_id).ok_or(EditError::TrackNotFound(*track_id))?;
+        Command::SetTrackState {
+            track_id,
+            locked,
+            muted,
+            solo,
+        } => {
+            let t = seq
+                .track_mut(*track_id)
+                .ok_or(EditError::TrackNotFound(*track_id))?;
             if let Some(v) = locked {
                 t.locked = *v;
             }
@@ -712,12 +944,25 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 t.solo = *v;
             }
         }
-        Command::SelectAngle { track_id, range, sync_group, angle_asset } => {
+        Command::SelectAngle {
+            track_id,
+            range,
+            sync_group,
+            angle_asset,
+        } => {
             check_frame(range.start, seq)?;
             check_frame(range.duration, seq)?;
-            let g = ctx.sync_groups.get(sync_group).ok_or(EditError::SyncGroupNotFound(*sync_group))?;
-            let new_off = *g.offsets.get(angle_asset).ok_or(EditError::AssetNotFound(*angle_asset))?;
-            let tr = seq.track(*track_id).ok_or(EditError::TrackNotFound(*track_id))?;
+            let g = ctx
+                .sync_groups
+                .get(sync_group)
+                .ok_or(EditError::SyncGroupNotFound(*sync_group))?;
+            let new_off = *g
+                .offsets
+                .get(angle_asset)
+                .ok_or(EditError::AssetNotFound(*angle_asset))?;
+            let tr = seq
+                .track(*track_id)
+                .ok_or(EditError::TrackNotFound(*track_id))?;
             if tr.locked {
                 return Err(EditError::TrackLocked(tr.name.clone()));
             }
@@ -728,8 +973,14 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             let t = seq.track_mut(*track_id).unwrap();
             split_track_at(t, range.start, &mut lm);
             split_track_at(t, range.end(), &mut lm);
-            for c in t.clips.iter_mut().filter(|c| c.start >= range.start && c.end() <= range.end()) {
-                let Some(old_off) = g.offsets.get(&c.asset_id) else { continue };
+            for c in t
+                .clips
+                .iter_mut()
+                .filter(|c| c.start >= range.start && c.end() <= range.end())
+            {
+                let Some(old_off) = g.offsets.get(&c.asset_id) else {
+                    continue;
+                };
                 let master = c.source_in - *old_off;
                 c.source_in = master + new_off;
                 c.asset_id = *angle_asset;
@@ -739,18 +990,202 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 check_source(ctx, c.asset_id, c.kind, c.source_range())?;
             }
         }
-        Command::AddStoryLock { lock_id, label, range } => {
-            seq.locks.push(StoryLock { id: *lock_id, label: label.clone(), range: *range });
+        Command::CompoundClip {
+            clip_id,
+            compound_id,
+            name,
+        } => {
+            let (ti, ci) = seq
+                .find_clip(*clip_id)
+                .ok_or(EditError::ClipNotFound(*clip_id))?;
+            let first = seq.tracks[ti].clips[ci].clone();
+            if ai {
+                check_locks(seq, first.range())?;
+            }
+            let group = link_group(seq, *clip_id)?;
+            check_group_unlocked(seq, &group)?;
+            if seq.nested.contains_key(compound_id) {
+                return Err(EditError::DuplicateId(*compound_id));
+            }
+            if group
+                .iter()
+                .any(|id| seq.clip(*id).unwrap().nested == Some(*compound_id))
+            {
+                return Err(EditError::NestingCycle(*compound_id));
+            }
+            let members: Vec<(usize, Clip)> = group
+                .iter()
+                .map(|id| {
+                    let (t, c) = seq.find_clip(*id).unwrap();
+                    (t, seq.tracks[t].clips[c].clone())
+                })
+                .collect();
+            if members
+                .iter()
+                .any(|(_, c)| c.start != first.start || c.duration != first.duration)
+            {
+                return Err(EditError::Invariant("linked clips out of sync".into()));
+            }
+            // inner tracks keep the parent track ids so expanding restores
+            // the same layout
+            let mut inner_tracks: Vec<Track> = vec![];
+            for (pti, c) in &members {
+                let pt = &seq.tracks[*pti];
+                let pos = match inner_tracks.iter().position(|t| t.id == pt.id) {
+                    Some(p) => p,
+                    None => {
+                        inner_tracks.push(Track {
+                            id: pt.id,
+                            name: pt.name.clone(),
+                            kind: pt.kind,
+                            locked: false,
+                            muted: false,
+                            solo: false,
+                            gain_db: 0.0,
+                            clips: vec![],
+                        });
+                        inner_tracks.len() - 1
+                    }
+                };
+                let mut inner = c.clone();
+                inner.id = derive_id(c.id, "nested");
+                inner.start = c.start - first.start;
+                inner_tracks[pos].clips.push(inner);
+            }
+            for t in inner_tracks.iter_mut() {
+                t.clips.sort_by_key(|c| c.start);
+            }
+            let kind = if members.iter().any(|(_, c)| c.kind == StreamKind::Video) {
+                StreamKind::Video
+            } else {
+                StreamKind::Audio
+            };
+            // the compound clip lands on a video member's track when there is
+            // one (picture on top), otherwise where the clip was selected
+            let owner_ti = members
+                .iter()
+                .find(|(_, c)| c.kind == StreamKind::Video)
+                .map(|(t, _)| *t)
+                .unwrap_or(ti);
+            let ids: Vec<Id> = group.clone();
+            for t in seq.tracks.iter_mut() {
+                t.clips.retain(|c| !ids.contains(&c.id));
+            }
+            seq.nested.insert(
+                *compound_id,
+                NestedSequence {
+                    id: *compound_id,
+                    name: name.clone(),
+                    tracks: inner_tracks,
+                },
+            );
+            let compound = Clip {
+                id: derive_id(*compound_id, "compound-clip"),
+                asset_id: *compound_id,
+                kind,
+                start: first.start,
+                source_in: Rational::ZERO,
+                duration: first.duration,
+                link: None,
+                gain_db: 0.0,
+                enabled: first.enabled,
+                nested: Some(*compound_id),
+            };
+            insert_sorted(&mut seq.tracks[owner_ti], compound)?;
+        }
+        Command::ExpandCompound { clip_id } => {
+            let (ti, ci) = seq
+                .find_clip(*clip_id)
+                .ok_or(EditError::ClipNotFound(*clip_id))?;
+            let clip = seq.tracks[ti].clips[ci].clone();
+            if seq.tracks[ti].locked {
+                return Err(EditError::TrackLocked(seq.tracks[ti].name.clone()));
+            }
+            let nid = clip.nested.ok_or(EditError::NotCompound(*clip_id))?;
+            let ns = seq
+                .nested
+                .get(&nid)
+                .ok_or(EditError::NestedNotFound(nid))?
+                .clone();
+            if ai {
+                check_locks(seq, clip.range())?;
+            }
+            let src0 = clip.source_in;
+            let src1 = clip.source_in + clip.duration;
+            let mut restored: Vec<(usize, Clip)> = vec![];
+            for t in &ns.tracks {
+                let pti = seq
+                    .tracks
+                    .iter()
+                    .position(|x| x.id == t.id)
+                    .ok_or(EditError::TrackNotFound(t.id))?;
+                if seq.tracks[pti].locked {
+                    return Err(EditError::TrackLocked(seq.tracks[pti].name.clone()));
+                }
+                if seq.tracks[pti].kind != t.kind {
+                    return Err(EditError::KindMismatch);
+                }
+                for c in &t.clips {
+                    let s = c.start.max(src0);
+                    let e = c.end().min(src1);
+                    if e <= s {
+                        continue;
+                    }
+                    let mut nc = c.clone();
+                    nc.id = derive_id(c.id, &format!("expand@{}", clip.start));
+                    nc.start = clip.start + (s - src0);
+                    nc.source_in = c.source_in + (s - c.start);
+                    nc.duration = e - s;
+                    restored.push((pti, nc));
+                }
+            }
+            for (_, c) in &restored {
+                check_clip_source(seq, ctx, c)?;
+            }
+            seq.tracks[ti].clips.remove(ci);
+            for (pti, c) in restored {
+                insert_sorted(&mut seq.tracks[pti], c)?;
+            }
+            seq.nested.remove(&nid);
+        }
+        Command::AddStoryLock {
+            lock_id,
+            label,
+            range,
+        } => {
+            seq.locks.push(StoryLock {
+                id: *lock_id,
+                label: label.clone(),
+                range: *range,
+            });
         }
         Command::RemoveStoryLock { lock_id } => {
             seq.locks.retain(|l| l.id != *lock_id);
         }
-        Command::AddSubtitle { subtitle_id, range, text } => {
-            seq.subtitles.push(Subtitle { id: *subtitle_id, range: *range, text: text.clone() });
+        Command::AddSubtitle {
+            subtitle_id,
+            range,
+            text,
+        } => {
+            seq.subtitles.push(Subtitle {
+                id: *subtitle_id,
+                range: *range,
+                text: text.clone(),
+            });
             seq.subtitles.sort_by_key(|s| s.range.start);
         }
-        Command::AddMarker { marker_id, time, label, anchor } => {
-            seq.markers.push(Marker { id: *marker_id, time: *time, label: label.clone(), anchor: *anchor });
+        Command::AddMarker {
+            marker_id,
+            time,
+            label,
+            anchor,
+        } => {
+            seq.markers.push(Marker {
+                id: *marker_id,
+                time: *time,
+                label: label.clone(),
+                anchor: *anchor,
+            });
         }
     }
     Ok(())
@@ -758,10 +1193,14 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
 
 /// Structural invariants checked after every transaction.
 pub fn check_invariants(seq: &Sequence) -> EditResult {
+    check_nesting(seq)?;
     for t in &seq.tracks {
         for w in t.clips.windows(2) {
             if w[0].start > w[1].start {
-                return Err(EditError::Invariant(format!("track '{}' not sorted", t.name)));
+                return Err(EditError::Invariant(format!(
+                    "track '{}' not sorted",
+                    t.name
+                )));
             }
             if w[0].end() > w[1].start {
                 return Err(EditError::Overlap(t.name.clone()));
@@ -769,13 +1208,36 @@ pub fn check_invariants(seq: &Sequence) -> EditResult {
         }
         for c in &t.clips {
             if c.duration <= Rational::ZERO || c.start.is_negative() {
-                return Err(EditError::Invariant(format!("bad clip {} on '{}'", c.id, t.name)));
+                return Err(EditError::Invariant(format!(
+                    "bad clip {} on '{}'",
+                    c.id, t.name
+                )));
             }
             if c.kind != t.kind {
                 return Err(EditError::KindMismatch);
             }
-            if !is_on_frame_boundary(c.start, seq.frame_rate) || !is_on_frame_boundary(c.duration, seq.frame_rate) {
-                return Err(EditError::Invariant(format!("clip {} off frame grid", c.id)));
+            if !is_on_frame_boundary(c.start, seq.frame_rate)
+                || !is_on_frame_boundary(c.duration, seq.frame_rate)
+            {
+                return Err(EditError::Invariant(format!(
+                    "clip {} off frame grid",
+                    c.id
+                )));
+            }
+            if let Some(nid) = c.nested {
+                if nid != c.asset_id {
+                    return Err(EditError::Invariant(format!(
+                        "compound clip {} asset mismatch",
+                        c.id
+                    )));
+                }
+                let ns = seq.nested.get(&nid).ok_or(EditError::NestedNotFound(nid))?;
+                if c.source_in.is_negative() || c.source_in + c.duration > ns.duration() {
+                    return Err(EditError::SourceOutOfRange {
+                        range: c.source_range(),
+                        media: ns.duration(),
+                    });
+                }
             }
         }
     }
@@ -785,7 +1247,9 @@ pub fn check_invariants(seq: &Sequence) -> EditResult {
         if let Some(l) = c.link {
             if let Some(&(s, d)) = links.get(&l) {
                 if s != c.start || d != c.duration {
-                    return Err(EditError::Invariant(format!("linked clips out of sync ({l})")));
+                    return Err(EditError::Invariant(format!(
+                        "linked clips out of sync ({l})"
+                    )));
                 }
             } else {
                 links.insert(l, (c.start, c.duration));

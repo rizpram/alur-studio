@@ -79,7 +79,8 @@ pub struct Clip {
     pub kind: StreamKind,
     /// Position on the sequence.
     pub start: Time,
-    /// Position inside the source media.
+    /// Position inside the source media (or inside the nested sequence for a
+    /// compound clip).
     pub source_in: Time,
     pub duration: Time,
     /// Clips sharing a link id move/trim/delete together (linked A/V).
@@ -88,6 +89,10 @@ pub struct Clip {
     pub gain_db: f32,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Set on a compound clip: the clip's source is `Sequence.nested[id]`
+    /// instead of an asset. `asset_id` repeats the same id.
+    #[serde(default)]
+    pub nested: Option<Id>,
 }
 
 fn yes() -> bool {
@@ -126,7 +131,16 @@ pub struct Track {
 
 impl Track {
     pub fn new(name: &str, kind: StreamKind) -> Self {
-        Track { id: new_id(), name: name.into(), kind, locked: false, muted: false, solo: false, gain_db: 0.0, clips: vec![] }
+        Track {
+            id: new_id(),
+            name: name.into(),
+            kind,
+            locked: false,
+            muted: false,
+            solo: false,
+            gain_db: 0.0,
+            clips: vec![],
+        }
     }
     pub fn clip_at(&self, t: Time) -> Option<&Clip> {
         self.clips.iter().find(|c| c.range().contains(t))
@@ -181,6 +195,25 @@ pub struct SyncGroup {
     pub confidence: BTreeMap<Id, f32>,
 }
 
+/// Content of a compound clip: its own tracks, timed from zero.
+/// A nested sequence never references its owner (cycles are refused).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NestedSequence {
+    pub id: Id,
+    pub name: String,
+    pub tracks: Vec<Track>,
+}
+
+impl NestedSequence {
+    pub fn duration(&self) -> Time {
+        self.tracks
+            .iter()
+            .map(|t| t.end())
+            .max()
+            .unwrap_or(Rational::ZERO)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
     pub id: Id,
@@ -194,10 +227,19 @@ pub struct Sequence {
     pub locks: Vec<StoryLock>,
     pub subtitles: Vec<Subtitle>,
     pub markers: Vec<Marker>,
+    /// Nested sequences addressed by compound clips on this sequence.
+    #[serde(default)]
+    pub nested: BTreeMap<Id, NestedSequence>,
 }
 
 impl Sequence {
-    pub fn new(name: &str, frame_rate: FrameRate, width: u32, height: u32, sample_rate: u32) -> Self {
+    pub fn new(
+        name: &str,
+        frame_rate: FrameRate,
+        width: u32,
+        height: u32,
+        sample_rate: u32,
+    ) -> Self {
         Sequence {
             id: new_id(),
             name: name.into(),
@@ -210,6 +252,7 @@ impl Sequence {
             locks: vec![],
             subtitles: vec![],
             markers: vec![],
+            nested: BTreeMap::new(),
         }
     }
     pub fn track(&self, id: Id) -> Option<&Track> {
@@ -230,7 +273,11 @@ impl Sequence {
         self.find_clip(id).map(|(t, c)| &self.tracks[t].clips[c])
     }
     pub fn duration(&self) -> Time {
-        self.tracks.iter().map(|t| t.end()).max().unwrap_or(Rational::ZERO)
+        self.tracks
+            .iter()
+            .map(|t| t.end())
+            .max()
+            .unwrap_or(Rational::ZERO)
     }
     /// Topmost enabled video clip at `t` (later tracks are on top).
     pub fn video_at(&self, t: Time) -> Option<&Clip> {
