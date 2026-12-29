@@ -8,9 +8,9 @@ Dial: ENERGY 1 / RHYTHM 1 / MOTION 1
 
 ## Karakter
 
-Meja kerja editor yang padat dan tenang. Semua track dan alat terlihat sekaligus, dan timeline mendapat ruang terbesar. Layar gelap dipakai karena warna video perlu dinilai di sekeliling yang netral.
+Meja kerja editor yang padat dan tenang. Semua track dan alat terlihat sekaligus, dan di layar Edit timeline mendapat ruang terbesar. Layar gelap dipakai karena warna video perlu dinilai di sekeliling yang netral.
 
-Ciri khasnya **pita Alur cerita**: baris bernomor di atas track yang menunjukkan bagian naskah tepat di atas klipnya. Pita ini tetap ada di setiap layar yang memiliki timeline.
+Ciri khasnya **pita Alur cerita**: baris bernomor di atas track yang menunjukkan bagian naskah tepat di atas klipnya. Pita ini tetap ada di setiap layar yang memiliki timeline. Di Color, nomornya pindah ke strip klip.
 
 ## Warna
 
@@ -68,7 +68,7 @@ Layar yang belum dibuat tidak ditampilkan di bar atas.
 ## Komponen
 
 - Sudut 2px untuk tombol dan kolom isian. Panel dan klip bersudut siku.
-- Panel dipisahkan celah gelap. Tidak memakai bayangan, blur, gradasi, atau cahaya.
+- Panel dipisahkan celah gelap. Tidak memakai bayangan, blur, gradasi, atau cahaya. Pengecualiannya hanya cincin roda warna di Color.
 - Tombol alat memakai kata. Ikon hanya untuk pemutaran dan kunci.
 - Klip kamera menampilkan satu gambar kecil di kiri, lalu namanya. Klip terpilih diberi garis 2px kuning, termasuk audio pasangannya.
 - Bagian yang dilindungi Story Lock menampilkan ikon kunci dan kata "Terkunci".
@@ -84,7 +84,56 @@ Layar yang belum dibuat tidak ditampilkan di bar atas.
 
 ## Layar lain
 
-Story, Multicam, Color, Mix, dan Deliver memakai warna, huruf, bar atas, dan bar status yang sama. Tata letak masing-masing belum dirancang dan perlu contoh sendiri sebelum dibuat.
+Kelima layar ini rancangan Claude yang mengikuti arah pilihan pemilik produk. Pemilik produk belum meninjaunya satu per satu, jadi susunannya masih bisa berubah. Isi, angka loudness, offset, dan status di gambar adalah contoh. Aplikasi hanya boleh menampilkan nilai yang benar-benar diukur.
+
+Semua layar memakai warna, huruf, bar atas, bar status, playhead, dan klip terpilih yang sama. Tiap layar punya satu bagian yang paling besar, sesuai pekerjaannya.
+
+### Story: menyusun cerita dari ucapan
+
+Acuan: [story-workspace.png](docs/design/story-workspace.png)
+
+- Tiga kolom: rundown 25% (minimal 330px), susunan kutipan mengisi sisanya, lalu Program dan Usulan Alur AI 24% (minimal 300px). Timeline 212px di bawah: Kamera dan Dialog.
+- Kutipan memakai huruf 16px. Tiap kutipan menampilkan kamera dan timecode sumbernya.
+- Bagian rundown tanpa rekaman tetap terlihat, dengan tulisan "Belum ada rekaman".
+- Jeda yang diusulkan untuk dipotong dicoret di dalam kalimat. Setiap potongan bisa dimatikan sendiri sebelum diterapkan.
+- Panel AI menyebut data yang dikirim ke penyedia.
+
+### Multicam: memilih kamera
+
+Acuan: [multicam-workspace.png](docs/design/multicam-workspace.png)
+
+- Kisi 2x2 untuk 2 sampai 4 kamera, viewer Hasil, dan panel Sinkronisasi 300px. Timeline sekitar 46%.
+- Tiap kamera punya track sendiri. Bagian yang dipakai berwarna klip video, sisanya `#2c3339`.
+- Sinkronisasi menampilkan selisih frame di awal, tengah, dan akhir rekaman, serta isian geser manual.
+- Pergantian usulan AI berada di track terpisah dengan garis putus-putus sampai diterapkan.
+- Kisi dan viewer Hasil digambar pada satu permukaan GPU yang dibagi beberapa area. Semua area itu harus transparan di webview.
+
+### Color: menyamakan warna
+
+Acuan: [color-workspace.png](docs/design/color-workspace.png)
+
+- Viewer terbesar, dengan pembanding Sebelum dan Sesudah. Scope 30% (minimal 330px): RGB parade dan vectorscope.
+- Timeline diganti strip klip 132px yang tetap bernomor bagian cerita dan menampilkan status koreksi.
+- Alat 232px: roda Bayangan, Tengah, Terang; pengaturan dasar; kurva; LUT.
+- Cincin roda warna adalah satu-satunya gradasi dalam aplikasi, karena menunjukkan arah warna.
+- LUT yang tidak terbaca tetap terlihat dengan alasannya.
+
+### Mix: menyeimbangkan suara
+
+Acuan: [mix-workspace.png](docs/design/mix-workspace.png)
+
+- Timeline audio dengan gelombang tinggi dan garis volume, mixer 318px di bawah, kolom kanan 300px untuk Program, loudness, dan efek track terpilih.
+- Urutan mixer dari kiri: track, bus, master, dengan celah 6px antarkelompok.
+- Tiap strip menampilkan efek, fader, meter, nilai dB, bisu, dan solo.
+- Loudness menampilkan hasil ukur dan selisihnya dari target pilihan pengguna.
+
+### Deliver: membuat file jadi
+
+Acuan: [deliver-workspace.png](docs/design/deliver-workspace.png)
+
+- Versi yang dibuat 19% (minimal 250px), bingkai tiap rasio berdampingan, setelan 312px. Di bawahnya pemeriksaan dan antrean 206px, lalu timeline 146px.
+- Hasil pemeriksaan bertulisan "Tahan", "Tinjau", atau "Lolos", dan punya tautan ke tempat memperbaikinya. Hanya "Tahan" yang menghentikan ekspor.
+- Antrean menampilkan persentase terukur, alasan gagal, dan tindakan berikutnya.
 
 ## Bahasa
 
