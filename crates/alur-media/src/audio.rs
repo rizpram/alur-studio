@@ -179,6 +179,41 @@ impl AudioReader {
     }
 }
 
+/// Seconds of source sound, kept so playing backwards does not seek for
+/// every block.
+type Chunks = HashMap<i64, Vec<f32>>;
+
+/// `n` stereo frames from `at` on, at `speed` source samples per sample. The
+/// pitch follows the speed, as on tape.
+fn retimed(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, speed: f64, at: i64, n: usize, rate: u32) -> Result<Vec<f32>> {
+    let size = rate as i64;
+    let pos = |i: i64| src + (at + i) as f64 * speed - if speed < 0.0 { 1.0 } else { 0.0 };
+    let (p, q) = (pos(0), pos(n as i64));
+    // faster than normal averages what it skips, so high sounds do not alias
+    let taps = speed.abs().ceil() as i64;
+    let (first, last) = (((p.min(q)).floor() as i64 - 1).div_euclid(size), ((p.max(q)).ceil() as i64 + taps + 1).div_euclid(size));
+    chunks.retain(|k, _| *k >= first - 1 && *k <= last + 1);
+    for k in first..=last {
+        if !chunks.contains_key(&k) {
+            chunks.insert(k, reader.read(k * size, size as usize)?);
+        }
+    }
+    let sample = |x: i64, c: usize| chunks[&x.div_euclid(size)][x.rem_euclid(size) as usize * 2 + c];
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n as i64 {
+        let x = pos(i);
+        let (x0, f) = (x.floor() as i64, (x - x.floor()) as f32);
+        for c in 0..2 {
+            let mut v = 0.0;
+            for t in 0..taps {
+                v += sample(x0 + t, c) * (1.0 - f) + sample(x0 + t + 1, c) * f;
+            }
+            out.push(v / taps as f32);
+        }
+    }
+    Ok(out)
+}
+
 fn samples(t: Time, rate: u32) -> i64 {
     t.mul(Rational::int(rate as i64)).floor()
 }
@@ -200,6 +235,7 @@ pub struct AudioMix {
     /// sources that could not be opened (moved or damaged); they play as
     /// silence so the rest of the timeline keeps going
     failed: HashSet<Id>,
+    chunks: HashMap<(Id, usize), Chunks>,
     chains: HashMap<usize, TrackChain>,
     limiter: Limiter,
     /// where the filters' memory belongs; anywhere else starts clean
@@ -214,6 +250,7 @@ impl AudioMix {
             sources: HashMap::new(),
             readers: HashMap::new(),
             failed: HashSet::new(),
+            chunks: HashMap::new(),
             chains: HashMap::new(),
             limiter: Limiter::new(rate),
             next: i64::MIN,
@@ -225,6 +262,7 @@ impl AudioMix {
         self.failed.remove(&asset);
         if self.sources.get(&asset) != Some(&path) {
             self.readers.retain(|(a, _), _| *a != asset);
+            self.chunks.retain(|(a, _), _| *a != asset);
             self.sources.insert(asset, path);
         }
     }
@@ -253,8 +291,14 @@ impl AudioMix {
                 }
             };
         }
-        let src = samples(seg.source_in, rate) + (a - s0);
-        let block = self.readers.get_mut(&key).unwrap().read(src, (b - a) as usize)?;
+        let reader = self.readers.get_mut(&key).unwrap();
+        let src = samples(seg.source_in, rate);
+        let block = if seg.speed == Rational::int(1) {
+            reader.read(src + (a - s0), (b - a) as usize)?
+        } else {
+            let chunks = self.chunks.entry(key).or_default();
+            retimed(reader, chunks, src as f64, seg.speed.to_f64(), a - s0, (b - a) as usize, rate)?
+        };
         let g = gain(seg.gain_db);
         // 2 ms ramp where a clip starts or stops in the middle of a sound
         let guard = (rate / 500) as f32;

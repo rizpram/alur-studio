@@ -102,11 +102,11 @@ function linesIn(s) {
   const taken = [];
   for (const t of tracks) for (const c of t.clips) {
     const lines = transcripts[c.asset_id];
-    if (!lines || c.compound || c.start >= s.end || c.start + c.frames <= s.start) continue;
-    const fps = fpsNum(), a = c.source_in / fps, b = (c.source_in + c.frames) / fps;
+    if (!lines || c.compound || c.speed <= 0 || c.start >= s.end || c.start + c.frames <= s.start) continue;
+    const fps = fpsNum(), a = c.source_in / fps, b = (c.source_in + c.frames * c.speed) / fps;
     for (const [from, to, text] of lines) {
       if (to <= a || from >= b) continue;
-      const at = c.start + Math.round((Math.max(from, a) - a) * fps);
+      const at = c.start + Math.round((Math.max(from, a) - a) / c.speed * fps);
       if (at < s.start || at >= s.end || taken.some((x) => Math.abs(x - at) < 2)) continue;
       taken.push(at);
       out.push({ at, text, clip: c, src: from });

@@ -322,7 +322,7 @@ fn verify_export(
             let k = (seg.start_frame + i) as usize;
             if let Some(l) = seg.layers.last() {
                 let a = l.asset_id;
-                let st = l.source_in + frames_to_time(i, Rational::int(25));
+                let st = l.source_time(i, Rational::int(25));
                 expected[k] = Some(((st.to_f64() * fps + 1e-9).floor() as u32, cam_id[&a]));
             }
         }

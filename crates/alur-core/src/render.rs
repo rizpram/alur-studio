@@ -2,9 +2,9 @@
 //! Compound clips are expanded recursively so preview/export see the media
 //! inside them at the right place and source offset.
 
-use crate::look::{Grade, Master, Place, TrackFx};
-use crate::model::{Id, Sequence, StreamKind, TextStyle, Track};
-use crate::time::{time_to_frame, Rational, Time};
+use crate::look::{place_at, Grade, Master, Place, PlaceKey, TrackFx};
+use crate::model::{Clip, Id, Sequence, StreamKind, TextStyle, Track};
+use crate::time::{frames_to_time, time_to_frame, Rational, Time};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -29,23 +29,71 @@ pub struct Layer {
     pub asset_id: Id,
     /// at the start of the segment
     pub source_in: Time,
+    /// see `Clip::speed`
+    pub speed: Rational,
     /// corrections from the inside out (a clip, then the compound around it)
     pub grades: Vec<Grade>,
     /// positions, from the inside out
-    pub places: Vec<Place>,
+    pub places: Vec<Placed>,
     /// opacity ramps that touch this segment
     pub fades: Vec<Fade>,
 }
 
 impl Layer {
+    /// Source time of the picture `frames` after the segment's start. Played
+    /// backwards, a frame shows the start of the stretch it covers.
+    pub fn source_time(&self, frames: i64, fps: Rational) -> Time {
+        let n = if self.speed.is_negative() { frames + 1 } else { frames };
+        self.source_in + frames_to_time(n, fps).mul(self.speed)
+    }
+
     /// Fills the frame and hides what is under it.
     pub fn covers(&self) -> bool {
         self.places.is_empty() && self.fades.is_empty()
     }
 
     pub fn opacity(&self, t: Time) -> f32 {
-        self.places.iter().map(|p| p.opacity).product::<f32>()
+        self.places.iter().map(|p| p.at(t).opacity).product::<f32>()
             * self.fades.iter().map(|f| f.level(t)).product::<f32>()
+    }
+}
+
+/// Where a picture, or a compound with everything in it, sits over time.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Placed {
+    /// in timeline time, at least one
+    pub keys: Vec<PlaceKey>,
+    pub linear: bool,
+    /// crop and mask count from the frame of a compound, not from the
+    /// edges of a picture
+    pub frame: bool,
+}
+
+impl Placed {
+    pub fn still(place: Place) -> Self {
+        let keys = vec![PlaceKey { time: Rational::ZERO, place }];
+        Placed { keys, linear: false, frame: false }
+    }
+
+    fn of(c: &Clip, offset: Time) -> Option<Self> {
+        let mut p = match (&c.keys[..], c.place) {
+            ([], None) => return None,
+            ([], Some(p)) => Placed::still(p),
+            (keys, _) => Placed {
+                keys: keys
+                    .iter()
+                    .map(|k| PlaceKey { time: offset + c.start + k.time, ..*k })
+                    .collect(),
+                linear: c.keys_linear,
+                frame: false,
+            },
+        };
+        p.frame = c.nested.is_some();
+        Some(p)
+    }
+
+    pub fn at(&self, t: Time) -> Place {
+        place_at(&self.keys, self.linear, t)
     }
 }
 
@@ -79,6 +127,8 @@ pub struct AudioSegment {
     pub duration: Time,
     pub asset_id: Id,
     pub source_in: Time,
+    /// never 0: a held picture is silent
+    pub speed: Rational,
     /// clip volume; the track fader is in `RenderPlan::tracks`
     pub gain_db: f32,
     pub fades: Vec<Fade>,
@@ -134,13 +184,14 @@ struct Flat {
     duration: Time,
     asset_id: Id,
     source_in: Time,
+    speed: Rational,
     gain_db: f32,
     enabled: bool,
     muted: bool,
     solo: bool,
     fades: Vec<Fade>,
     grades: Vec<Grade>,
-    places: Vec<Place>,
+    places: Vec<Placed>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -153,7 +204,7 @@ fn collect(
     acc: Acc,
     fades: &[Fade],
     grades: &[Grade],
-    places: &[Place],
+    places: &[Placed],
     out: &mut Vec<Flat>,
 ) {
     for t in tracks {
@@ -176,7 +227,7 @@ fn collect(
             }
             let start = offset + s;
             let duration = e - s;
-            let source_in = c.source_in + (s - c.start);
+            let source_in = c.to_source(s);
             let here = Acc {
                 enabled: acc.enabled && c.enabled,
                 gain_db: base.gain_db + c.gain_db,
@@ -198,7 +249,7 @@ fn collect(
                 .cloned()
                 .collect();
             looks.extend_from_slice(grades);
-            let mut spots: Vec<Place> = c.place.into_iter().collect();
+            let mut spots: Vec<Placed> = Placed::of(c, offset).into_iter().collect();
             spots.extend_from_slice(places);
             // the previous clip runs on under a dissolve
             let blend = c.dissolve.min(c.duration);
@@ -212,7 +263,7 @@ fn collect(
                     let mut under: Vec<Grade> =
                         p.grade.iter().filter(|g| !g.is_neutral()).cloned().collect();
                     under.extend_from_slice(grades);
-                    let mut spot: Vec<Place> = p.place.into_iter().collect();
+                    let mut spot: Vec<Placed> = Placed::of(p, offset).into_iter().collect();
                     spot.extend_from_slice(places);
                     out.push(Flat {
                         kind: c.kind,
@@ -220,7 +271,8 @@ fn collect(
                         start,
                         duration: tail - s,
                         asset_id: p.asset_id,
-                        source_in: p.source_in + p.duration + (s - c.start),
+                        source_in: p.to_source(s),
+                        speed: p.speed,
                         gain_db: 0.0,
                         enabled: here.enabled,
                         muted: here.muted,
@@ -245,6 +297,7 @@ fn collect(
                     duration,
                     asset_id: c.asset_id,
                     source_in,
+                    speed: c.speed,
                     gain_db: here.gain_db,
                     enabled: here.enabled,
                     muted: here.muted,
@@ -344,7 +397,8 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
             .iter()
             .map(|c| Layer {
                 asset_id: c.asset_id,
-                source_in: c.source_in + (a - c.start),
+                source_in: c.source_in + (a - c.start).mul(c.speed),
+                speed: c.speed,
                 grades: c.grades.clone(),
                 places: c.places.clone(),
                 fades: c
@@ -371,7 +425,7 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
     let mut audio = vec![];
     for c in flats
         .iter()
-        .filter(|f| f.kind == StreamKind::Audio && f.enabled && !f.muted && (!any_solo || f.solo))
+        .filter(|f| f.kind == StreamKind::Audio && f.enabled && !f.muted && !f.speed.is_zero() && (!any_solo || f.solo))
     {
         audio.push(AudioSegment {
             track_index: c.track_index,
@@ -379,6 +433,7 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
             duration: c.duration,
             asset_id: c.asset_id,
             source_in: c.source_in,
+            speed: c.speed,
             gain_db: c.gain_db,
             fades: c.fades.clone(),
             joined_in: false,
@@ -387,12 +442,13 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
     }
     for i in 0..audio.len() {
         let a: &AudioSegment = &audio[i];
-        let (end, source_end) = (a.start + a.duration, a.source_in + a.duration);
+        let (end, source_end) = (a.start + a.duration, a.source_in + a.duration.mul(a.speed));
         let next = audio.iter().position(|b| {
             b.track_index == a.track_index
                 && b.asset_id == a.asset_id
                 && b.start == end
                 && b.source_in == source_end
+                && b.speed == a.speed
                 && b.gain_db == a.gain_db
         });
         if let Some(j) = next {

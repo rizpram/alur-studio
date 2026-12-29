@@ -1,6 +1,6 @@
 //! Project data model. Identity is always a stable UUID, never a file name.
 
-use crate::look::{Grade, Master, TrackFx, Place};
+use crate::look::{Grade, Master, TrackFx, Place, PlaceKey};
 use crate::time::{FrameRate, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -111,12 +111,26 @@ pub struct Clip {
     /// Where the picture sits on the frame; `None` fills it.
     #[serde(default)]
     pub place: Option<Place>,
+    /// Moves over time, sorted. Not empty: these count instead of `place`.
+    #[serde(default)]
+    pub keys: Vec<PlaceKey>,
+    /// Move evenly between keys instead of starting and stopping softly.
+    #[serde(default)]
+    pub keys_linear: bool,
+    /// Source seconds per second of timeline. Below 0 plays backwards from
+    /// `source_in`, 0 holds one picture and is silent.
+    #[serde(default = "one")]
+    pub speed: Rational,
     /// Blend from the clip that ends where this one starts, over this long.
     #[serde(default = "zero")]
     pub dissolve: Time,
     /// Set on a multicam clip: the sync group its angles come from.
     #[serde(default)]
     pub multicam: Option<Id>,
+}
+
+fn one() -> Rational {
+    Rational::int(1)
 }
 
 fn zero() -> Time {
@@ -135,11 +149,21 @@ impl Clip {
         self.start + self.duration
     }
     pub fn source_range(&self) -> TimeRange {
-        TimeRange::new(self.source_in, self.duration)
+        let end = self.to_source(self.end());
+        TimeRange::from_bounds(self.source_in.min(end), self.source_in.max(end))
     }
     /// Map a sequence time inside this clip to source time.
     pub fn to_source(&self, t: Time) -> Time {
-        self.source_in + (t - self.start)
+        self.source_in + (t - self.start).mul(self.speed)
+    }
+    /// Take `d` off the front, or put it back when negative. The clip's end
+    /// stays where it is in the source; `start` is up to the caller.
+    pub fn cut_front(&mut self, d: Time) {
+        self.source_in = self.source_in + d.mul(self.speed);
+        self.duration = self.duration - d;
+        for k in self.keys.iter_mut() {
+            k.time = k.time - d;
+        }
     }
 }
 

@@ -167,3 +167,5 @@ function thumbCanvas(ref) {
   if (ref) cv.dataset.ref = `${ref.asset}/${ref.frame}`;
   return cv;
 }
+// the shown place follows the playhead between keyframes
+screens.edit.moved = () => { const cl = selectedClip && findClip(selectedClip), t = cl && trackOf(cl.id); if (t && t.kind === 'video') renderPlace(cl, t); };

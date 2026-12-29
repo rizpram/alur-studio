@@ -1,7 +1,7 @@
 //! Commands behind the Story, Multicam, Color and Mix screens.
 
 use crate::*;
-use alur_core::look::{Grade, Master, Place, TrackFx};
+use alur_core::look::{place_at, Grade, Master, Place, TrackFx};
 use alur_core::text;
 use alur_media::export::{self, MediaRef};
 use alur_media::loudness::Loudness;
@@ -210,18 +210,93 @@ pub fn copy_attributes(
         let src = seq.clip(from).ok_or("Klip asal sudah tidak ada")?;
         if src.kind == StreamKind::Video {
             let spot = src.place;
-            commands.extend(to.iter().map(|id| Command::SetClipPlace {
-                clip_id: *id,
-                place: spot,
-            }));
+            for id in &to {
+                commands.push(Command::SetClipPlace { clip_id: *id, place: spot, at: None });
+                if !src.keys.is_empty() {
+                    commands.push(Command::SetPlaceKeys { clip_id: *id, keys: src.keys.clone(), linear: src.keys_linear });
+                }
+            }
         }
     }
     commit(&app, "Salin setelan klip", commands)
 }
 
 #[tauri::command]
-pub fn set_place(app: tauri::AppHandle, clip_id: Id, place: Option<Place>) -> Result<Value, String> {
-    commit(&app, "Ubah posisi gambar", vec![Command::SetClipPlace { clip_id, place }])
+pub fn set_place(app: tauri::AppHandle, st: S, clip_id: Id, place: Option<Place>, at: Option<i64>) -> Result<Value, String> {
+    let fps = seq_fps(&st)?;
+    let at = at.map(|f| frames_to_time(f, fps));
+    commit(&app, "Ubah posisi gambar", vec![Command::SetClipPlace { clip_id, place, at }])
+}
+
+/// Take one key away, or change how the picture moves between keys. The last
+/// key leaves its place behind for the whole clip.
+#[tauri::command]
+pub fn set_keys(app: tauri::AppHandle, st: S, clip_id: Id, remove: Option<i64>, linear: bool) -> Result<Value, String> {
+    let fps = seq_fps(&st)?;
+    let mut keys = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or(NO_PROJECT)?;
+        let c = s.editor.sequence(s.seq).and_then(|q| q.clip(clip_id)).ok_or("Klip itu sudah tidak ada")?;
+        c.keys.iter().map(|k| (time_to_frame(c.start + k.time, fps), *k)).collect::<Vec<_>>()
+    };
+    let last = keys.last().map(|(_, k)| k.place);
+    keys.retain(|(f, _)| Some(*f) != remove);
+    let command = if keys.is_empty() {
+        Command::SetClipPlace { clip_id, place: last, at: None }
+    } else {
+        Command::SetPlaceKeys { clip_id, keys: keys.into_iter().map(|(_, k)| k).collect(), linear }
+    };
+    commit(&app, if remove.is_some() { "Hapus keyframe" } else { "Ubah gerak" }, vec![command])
+}
+
+/// Speed in percent; what comes after the clip moves with its new end.
+#[tauri::command]
+pub fn set_speed(app: tauri::AppHandle, clip_id: Id, percent: f64, reverse: bool) -> Result<Value, String> {
+    if !(10.0..=1000.0).contains(&percent) {
+        return Err("Kecepatan harus antara 10 dan 1000 persen.".into());
+    }
+    let n = (percent * 10.0).round() as i64;
+    let speed = Rational::new(if reverse { -n } else { n }, 1000);
+    commit(&app, "Ubah kecepatan", vec![Command::SetClipSpeed { clip_id, speed, ripple: true }])
+}
+
+/// Insert the picture under the playhead as a still of `frames` frames;
+/// everything after it moves back and stays in sync.
+#[tauri::command]
+pub fn freeze_frame(app: tauri::AppHandle, st: S, clip_id: Id, at: i64, frames: i64) -> Result<Value, String> {
+    let fps = seq_fps(&st)?;
+    let t = frames_to_time(at, fps);
+    let commands = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or(NO_PROJECT)?;
+        let seq = s.editor.sequence(s.seq).ok_or(NO_PROJECT)?;
+        let c = seq.clip(clip_id).ok_or("Klip itu sudah tidak ada")?;
+        if c.kind != StreamKind::Video || c.nested.is_some() || !c.range().contains(t) {
+            return Err("Taruh playhead di dalam klip gambar yang bukan compound.".into());
+        }
+        let (ti, _) = seq.find_clip(clip_id).unwrap();
+        let mut source = c.to_source(t);
+        if c.speed.is_negative() {
+            source = source + frames_to_time(1, fps).mul(c.speed);
+        }
+        let id = new_id();
+        let still = ClipSpec {
+            clip_id: id,
+            track_id: seq.tracks[ti].id,
+            asset_id: c.asset_id,
+            kind: StreamKind::Video,
+            source_in: Rational::ZERO,
+        };
+        let place = if c.keys.is_empty() { c.place } else { Some(place_at(&c.keys, c.keys_linear, t - c.start)) };
+        vec![
+            Command::PlaceClips { clips: vec![still], at: t, duration: frames_to_time(frames, fps), mode: PlaceMode::Insert },
+            Command::SetClipSpeed { clip_id: id, speed: Rational::ZERO, ripple: false },
+            Command::ShiftSource { clip_id: id, delta: source },
+            Command::SetClipGrade { clip_id: id, grade: c.grade.clone() },
+            Command::SetClipPlace { clip_id: id, place, at: None },
+        ]
+    };
+    commit(&app, "Tahan gambar", commands)
 }
 
 /// Blend from the previous clip over `frames`; 0 is a plain cut.
@@ -858,14 +933,14 @@ pub fn find_pauses(st: S, min_s: f64) -> Result<Value, String> {
     };
     let per_s = visuals::PEAKS_PER_SEC as f64;
     let mut out = vec![];
-    for c in clips.iter().filter(|c| c.nested.is_none()) {
+    for c in clips.iter().filter(|c| c.nested.is_none() && c.speed > Rational::ZERO) {
         let r = peaks_response(&st, c.asset_id);
         if r.status() != 200 {
             continue;
         }
         let p = r.body();
         let from = (c.source_in.to_f64() * per_s) as usize;
-        let to = ((c.source_in + c.duration).to_f64() * per_s) as usize;
+        let to = (c.source_range().end().to_f64() * per_s) as usize;
         let p = &p[from.min(p.len())..to.min(p.len())];
         if p.is_empty() {
             continue;
@@ -882,7 +957,8 @@ pub fn find_pauses(st: S, min_s: f64) -> Result<Value, String> {
                 (true, None) => run = Some(i),
                 (false, Some(a)) => {
                     run = None;
-                    let (a, b) = (a as f64 / per_s + 0.25, i as f64 / per_s - 0.25);
+                    let speed = c.speed.to_f64() * per_s;
+                    let (a, b) = (a as f64 / speed + 0.25, i as f64 / speed - 0.25);
                     if b - a + 0.5 < min_s || b <= a {
                         continue;
                     }

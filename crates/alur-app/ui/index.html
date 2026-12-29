@@ -265,7 +265,26 @@
             <div class="field"><label for="pl-scale">Skala (%)</label><input id="pl-scale" type="number" min="5" max="800" step="1"></div>
             <div class="field"><label for="pl-rotation">Rotasi (°)</label><input id="pl-rotation" type="number" min="-360" max="360" step="1"></div>
             <div class="field"><label for="pl-opacity">Opasitas (%)</label><input id="pl-opacity" type="number" min="0" max="100" step="1"></div>
+            <div class="field two"><label for="pl-crop0">Crop kiri, kanan (%)</label><input id="pl-crop0" type="number" min="0" max="99" step="1" title="" aria-label="Crop kiri (%)"><input id="pl-crop2" type="number" min="0" max="99" step="1" title="" aria-label="Crop kanan (%)"></div>
+            <div class="field two"><label for="pl-crop1">Crop atas, bawah (%)</label><input id="pl-crop1" type="number" min="0" max="99" step="1" title="" aria-label="Crop atas (%)"><input id="pl-crop3" type="number" min="0" max="99" step="1" title="" aria-label="Crop bawah (%)"></div>
+            <div class="field"><label for="mask-shape">Mask</label><select id="mask-shape"><option value="">Tidak ada</option><option value="rect">Persegi</option><option value="ellipse">Elips</option></select></div>
+            <div id="mask-block" hidden>
+              <div class="field two"><label for="mk-x">Titik tengah (%)</label><input id="mk-x" type="number" min="-100" max="100" step="1" title="Geser ke kanan" aria-label="Tengah mask mendatar (%)"><input id="mk-y" type="number" min="-100" max="100" step="1" title="Geser ke bawah" aria-label="Tengah mask tegak (%)"></div>
+              <div class="field two"><label for="mk-w">Lebar, tinggi (%)</label><input id="mk-w" type="number" min="1" max="200" step="1" title="" aria-label="Lebar mask (%)"><input id="mk-h" type="number" min="1" max="200" step="1" title="" aria-label="Tinggi mask (%)"></div>
+              <div class="field"><label for="mk-feather">Tepi halus (%)</label><input id="mk-feather" type="number" min="0" max="100" step="1" title="" aria-label="Tepi halus mask (%)"></div>
+              <label class="check"><input type="checkbox" id="mk-invert"> Balik, tampilkan yang di luar bentuk</label>
+            </div>
+            <div class="row keys-row"><button type="button" id="key-prev" title="Ke keyframe sebelumnya" aria-label="Keyframe sebelumnya"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 4 8l6 5z"/></svg></button><button type="button" id="key-btn"></button><button type="button" id="key-next" title="Ke keyframe berikutnya" aria-label="Keyframe berikutnya"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 6 5-6 5z"/></svg></button></div>
+            <div class="field" id="key-ease"><label for="key-linear">Gerak</label><select id="key-linear" title="Halus: mulai dan berhenti perlahan. Rata: kecepatan tetap."><option value="">Halus</option><option value="1">Rata</option></select></div>
+            <p id="key-note" class="muted"></p>
             <button type="button" id="pl-reset">Kembali memenuhi bingkai</button>
+          </div>
+          <div id="speed-block">
+            <h4>Kecepatan</h4>
+            <div class="field"><label for="speed">Kecepatan (%)</label><input id="speed" type="number" min="10" max="1000" step="5"></div>
+            <label class="check"><input type="checkbox" id="speed-back"> Putar mundur</label>
+            <button type="button" id="freeze-btn" title="Sisipkan gambar di playhead sebagai gambar diam selama dua detik">Tahan gambar 2 detik</button>
+            <p id="speed-note" class="muted"></p>
           </div>
           <h4>Peralihan</h4>
           <div id="blend-row" class="field"><label for="blend">Lebur (dtk)</label><input id="blend" type="number" min="0" step="0.1"></div>

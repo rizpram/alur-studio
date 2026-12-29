@@ -206,17 +206,19 @@ function renderInspector() {
     $(id).disabled = t.locked;
     $(id).max = String(cl.frames / fpsNum());
   }
-  const video = t.kind === 'video';
+  const video = t.kind === 'video', held = cl.speed === 0;
+  $('speed-block').hidden = !!cl.compound;
+  if (document.activeElement !== $('speed')) $('speed').value = held ? '' : String(+(Math.abs(cl.speed) * 100).toFixed(1));
+  $('speed-back').checked = cl.speed < 0;
+  $('speed').disabled = $('speed-back').disabled = t.locked || held;
+  $('freeze-btn').hidden = !video || held;
+  $('freeze-btn').disabled = t.locked;
+  $('speed-note').textContent = held ? 'Gambar diam. Tarik ujung klip untuk mengatur lamanya.'
+    : `Klip sesudahnya ikut bergeser${cl.linked || !video ? ', dan nada suara ikut berubah' : ''}.`;
   $('place-block').hidden = $('blend-row').hidden = !video;
   $('blend-note').hidden = !video;
   if (video) {
-    const p = cl.place || FULL;
-    for (const [k, f] of PLACE) {
-      const e = $('pl-' + k);
-      if (document.activeElement !== e) e.value = String(+(p[k] * f).toFixed(1));
-      e.disabled = t.locked;
-    }
-    $('pl-reset').disabled = !cl.place || t.locked;
+    renderPlace(cl, t);
     const prev = t.clips.find((x) => x.start + x.frames === cl.start);
     const why = !prev ? 'Lebur butuh klip lain yang menempel di depannya pada track yang sama.' : prev.compound ? 'Klip di depannya compound. Buka dulu untuk memakai lebur.' : '';
     if (document.activeElement !== $('blend')) $('blend').value = String(+(cl.dissolve / fpsNum()).toFixed(2));
@@ -255,21 +257,103 @@ for (const id of ['fade-in', 'fade-out']) {
     else renderInspector();
   });
 }
-const FULL = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
+const FULL = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, crop: [0, 0, 0, 0], mask: null };
 const PLACE = [['x', 100], ['y', 100], ['scale', 100], ['rotation', 1], ['opacity', 100]];
+const MASK = ['x', 'y', 'w', 'h', 'feather'];
+const placeOf = (cl) => cl.keys.length ? placeAt(cl, playhead) : cl.place || FULL;
+// The same sum as `place_at` in the engine; it fills the fields, the engine draws.
+function placeAt(cl, f) {
+  const i = cl.keys.findLastIndex((k) => k.at <= f), a = cl.keys[i], b = cl.keys[i + 1];
+  if (!a) return b.place;
+  if (!b) return a.place;
+  let k = (f - a.at) / (b.at - a.at);
+  if (!cl.keys_linear) k = k * k * (3 - 2 * k);
+  const mix = (x, y) => x + (y - x) * k, p = a.place, q = b.place, out = { crop: p.crop.map((v, j) => mix(v, q.crop[j])), mask: p.mask };
+  for (const [n] of PLACE) out[n] = mix(p[n], q[n]);
+  if (p.mask && q.mask && p.mask.shape === q.mask.shape && p.mask.invert === q.mask.invert) {
+    out.mask = { ...p.mask };
+    for (const n of MASK) out.mask[n] = mix(p.mask[n], q.mask[n]);
+  }
+  return out;
+}
+const covers = (cl) => playhead >= cl.start && playhead < cl.start + cl.frames;
+function renderPlace(cl, t) {
+  const p = placeOf(cl), away = cl.keys.length > 0 && !covers(cl);
+  const show = (id, v) => {
+    const e = $(id);
+    if (document.activeElement !== e || playing) e.value = String(+v.toFixed(1));
+    e.disabled = t.locked || away;
+  };
+  for (const [k, f] of PLACE) show('pl-' + k, p[k] * f);
+  p.crop.forEach((v, i) => show('pl-crop' + i, v * 100));
+  $('mask-shape').value = p.mask ? p.mask.shape : '';
+  $('mask-shape').disabled = $('mk-invert').disabled = t.locked || away;
+  $('mask-block').hidden = !p.mask;
+  if (p.mask) { for (const k of MASK) show('mk-' + k, p.mask[k] * 100); $('mk-invert').checked = p.mask.invert; }
+  const here = cl.keys.find((k) => k.at === playhead), inside = cl.keys.filter((k) => k.at >= cl.start && k.at < cl.start + cl.frames);
+  $('key-btn').textContent = here ? 'Hapus keyframe di sini' : 'Pasang keyframe di sini';
+  $('key-btn').disabled = t.locked || !covers(cl);
+  $('key-prev').disabled = !inside.some((k) => k.at < playhead);
+  $('key-next').disabled = !inside.some((k) => k.at > playhead);
+  $('key-ease').hidden = cl.keys.length < 2;
+  $('key-linear').value = cl.keys_linear ? '1' : '';
+  $('key-linear').disabled = t.locked;
+  $('key-note').textContent = !covers(cl) ? 'Taruh playhead di dalam klip untuk mengatur keyframe.'
+    : cl.keys.length ? `${cl.keys.length} keyframe. Mengubah nilai di atas memasang keyframe di playhead.`
+    : 'Tanpa keyframe, setelan ini berlaku untuk seluruh klip.';
+  $('pl-reset').disabled = (!cl.place && !cl.keys.length) || t.locked;
+}
 function readPlace() {
-  const p = {};
-  for (const [k, f] of PLACE) { p[k] = parseFloat($('pl-' + k).value) / f; if (!Number.isFinite(p[k])) return null; }
-  return p;
+  const n = (id, f = 100) => parseFloat($(id).value) / f;
+  const p = { crop: [0, 1, 2, 3].map((i) => n('pl-crop' + i)), mask: null };
+  for (const [k, f] of PLACE) p[k] = n('pl-' + k, f);
+  const shape = $('mask-shape').value;
+  if (shape) {
+    // a mask that was not there yet starts in the middle
+    const old = placeOf(findClip(selectedClip)).mask;
+    p.mask = old ? { shape, invert: $('mk-invert').checked } : { shape, x: 0, y: 0, w: 0.6, h: 0.6, feather: 0.02, invert: false };
+    if (old) for (const k of MASK) p.mask[k] = n('mk-' + k);
+  }
+  return [...p.crop, ...PLACE.map(([k]) => p[k]), ...(p.mask ? MASK.map((k) => p.mask[k]) : [])].every(Number.isFinite) ? p : null;
 }
-for (const [k] of PLACE) {
-  $('pl-' + k).addEventListener('input', () => { const p = readPlace(); if (p && $('pl-' + k).validity.valid) setDraft({ op: 'set_clip_place', clip_id: selectedClip, place: p }, true); });
-  $('pl-' + k).addEventListener('change', async () => {
-    const p = readPlace();
-    if (!p || !await call('set_place', { clipId: selectedClip, place: p })) { setDraft(null, true); renderInspector(); }
+const keyTime = () => findClip(selectedClip).keys.length ? playhead : null;
+async function savePlace() {
+  const p = readPlace();
+  if (!p || !await call('set_place', { clipId: selectedClip, place: p, at: keyTime() })) { setDraft(null, true); renderInspector(); }
+}
+for (const id of [...PLACE.map(([k]) => 'pl-' + k), ...[0, 1, 2, 3].map((i) => 'pl-crop' + i), ...MASK.map((k) => 'mk-' + k)]) {
+  $(id).addEventListener('input', () => {
+    const p = readPlace(), at = keyTime();
+    if (p && $(id).validity.valid && p.crop[0] + p.crop[2] < 0.99 && p.crop[1] + p.crop[3] < 0.99) setDraft({ op: 'set_clip_place', clip_id: selectedClip, place: p, at: at === null ? null : [at * S.fps[1], S.fps[0]] }, true);
   });
+  $(id).addEventListener('change', savePlace);
 }
-$('pl-reset').addEventListener('click', () => call('set_place', { clipId: selectedClip, place: null }));
+$('mask-shape').addEventListener('change', savePlace);
+$('mk-invert').addEventListener('change', savePlace);
+$('key-btn').addEventListener('click', () => {
+  const cl = findClip(selectedClip);
+  if (cl.keys.some((k) => k.at === playhead)) call('set_keys', { clipId: cl.id, remove: playhead, linear: cl.keys_linear });
+  else call('set_place', { clipId: cl.id, place: placeOf(cl), at: playhead });
+});
+function jumpKey(dir) {
+  const cl = findClip(selectedClip), at = cl.keys.map((k) => k.at).filter((f) => f >= cl.start && f < cl.start + cl.frames);
+  const to = dir > 0 ? at.find((f) => f > playhead) : at.findLast((f) => f < playhead);
+  if (to !== undefined) { stop(); seek(to); }
+}
+$('key-prev').addEventListener('click', () => jumpKey(-1));
+$('key-next').addEventListener('click', () => jumpKey(1));
+$('key-linear').addEventListener('change', (e) => call('set_keys', { clipId: selectedClip, remove: null, linear: e.target.value === '1' }));
+$('pl-reset').addEventListener('click', () => call('set_place', { clipId: selectedClip, place: null, at: null }));
+async function saveSpeed() {
+  const percent = parseFloat($('speed').value);
+  if (!Number.isFinite(percent) || !await call('set_speed', { clipId: selectedClip, percent, reverse: $('speed-back').checked })) renderInspector();
+  else seek(playhead);
+}
+$('speed').addEventListener('change', saveSpeed);
+$('speed-back').addEventListener('change', saveSpeed);
+$('freeze-btn').addEventListener('click', async () => {
+  if (await call('freeze_frame', { clipId: selectedClip, at: playhead, frames: Math.round(2 * fpsNum()) })) seek(playhead);
+});
 $('blend').addEventListener('change', async () => {
   const v = Math.round(parseFloat($('blend').value) * fpsNum());
   if (!(v >= 0) || !await call('set_dissolve', { clipId: selectedClip, frames: v })) renderInspector();

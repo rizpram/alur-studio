@@ -45,7 +45,9 @@ const next = (p) => b.execute((v) => { window.__ALUR_TEST_PICK = v; }, p);
 const go = async (ws) => { await click(`.screen-tab[data-ws="${ws}"]`); await sleep(400); };
 const seekTo = async (f) => { await b.execute((x) => { stop(); seek(x); document.getElementById('tl').focus(); }, f); await sleep(300); };
 const slide = async (sel, v) => { await b.execute((s, x) => { const e = document.querySelector(s); e.value = String(x); e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, sel, v); await sleep(400); };
-const mean = (sel) => b.execute((s) => { const c = document.querySelector(s), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, g = 0, l = 0; for (let i = 0; i < d.length; i += 40) { r += d[i]; g += d[i + 1]; l += d[i + 2]; } const n = d.length / 40; return [r / n, g / n, l / n].map(Math.round); }, sel);
+// the program picture is only read once the frame that was asked for is on it
+const mean = async (sel) => { if (sel === '#screen') await until(() => b.execute(() => !inflight && pending === null && !draftBusy), 10000, 'picture'); return meanNow(sel); };
+const meanNow = (sel) => b.execute((s) => { const c = document.querySelector(s), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, g = 0, l = 0; for (let i = 0; i < d.length; i += 40) { r += d[i]; g += d[i + 1]; l += d[i + 2]; } const n = d.length / 40; return [r / n, g / n, l / n].map(Math.round); }, sel);
 const tr = (st, n) => st.tracks.find((t) => t.name.startsWith(n + ' '));
 const overflow = () => b.execute(() => [...document.querySelectorAll('.topbar, .app > section, .app > aside, .status, .transport, .tl-toolbar, .panel-head, .grade > div, .ch, .wheels, .basic')].filter((e) => !e.closest('[hidden]') && e.getClientRects().length && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().bottom > innerHeight + 1 || (e.matches('.app > section') && e.clientHeight < 90)) && !e.matches('.mixer')).map((e) => e.className || e.tagName));
 const shots = async (name) => {
@@ -234,6 +236,35 @@ try {
   const halfPic = await mean('#screen');
   record('Scale 50% shrinks the picture on the frame', tr(await state(), 'V1').clips[1].place.scale === 0.5 && halfPic[2] < fullPic[2] * 0.5, `${fullPic} -> ${halfPic}`);
   await b.saveScreenshot(path.join(OUT, '6-edit-posisi.png'));
+  // crop, mask and keyframes on the same clip
+  const spot = async () => tr(await state(), 'V1').clips[1];
+  await click('#pl-reset'); await sleep(400); await seekTo(cut.start + 40);
+  await fill('#pl-crop0', '50'); await b.keys('Tab'); await sleep(500);
+  const cropped = await mean('#screen');
+  record('Crop 50% from the left takes away half the picture', (await spot()).place.crop[0] === 0.5 && cropped[2] < fullPic[2] * 0.65, `${fullPic} -> ${cropped}`);
+  await fill('#pl-crop0', '0'); await b.keys('Tab'); await sleep(300);
+  await (await b.$('#mask-shape')).selectByAttribute('value', 'ellipse'); await sleep(500);
+  const masked = await mean('#screen');
+  await click('#mk-invert'); await sleep(500);
+  const inverted = await mean('#screen');
+  // an ellipse of 60% by 60% covers 0.28 of the frame
+  record('Ellipse mask and its inverse share the picture between them', Math.abs(masked[2] / fullPic[2] - 0.28) < 0.06 && Math.abs((masked[2] + inverted[2]) / fullPic[2] - 1) < 0.05, `${masked} + ${inverted} = ${fullPic}`);
+  await click('#mk-invert'); await sleep(300);
+  await b.saveScreenshot(path.join(OUT, '6-edit-mask.png'));
+  await click('#pl-reset'); await sleep(400);
+  await seekTo(cut.start); await click('#key-btn'); await sleep(400);
+  await seekTo(cut.start + 40); await fill('#pl-scale', '50'); await b.keys('Tab'); await sleep(400);
+  let keyed = await spot();
+  record('Second value at another time makes a second keyframe', keyed.keys.length === 2 && keyed.keys[1].at === cut.start + 40 && keyed.keys[1].place.scale === 0.5, JSON.stringify(keyed.keys.map((k) => [k.at, k.place.scale])));
+  await seekTo(cut.start + 20);
+  const halfway = await (await b.$('#pl-scale')).getValue(), between = await mean('#screen');
+  record('Half way the picture is at 75%', halfway === '75' && Math.abs(between[2] / fullPic[2] - 0.5625) < 0.06, `${halfway}%, ${between}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-keyframe.png'));
+  await click('#key-prev'); await sleep(300);
+  const back = await b.execute(() => playhead);
+  await click('#key-btn'); await sleep(400);
+  keyed = await spot();
+  record('Keyframe found with the arrow and removed', back === cut.start && keyed.keys.length === 1);
   await click('#pl-reset'); await sleep(500);
   record('Fills the frame again', tr(await state(), 'V1').clips[1].place === null && Math.abs((await mean('#screen'))[2] - fullPic[2]) < 12);
   await seekTo(cut.start - 1); const left = await mean('#screen');
@@ -246,6 +277,29 @@ try {
   await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('V1')).clips[0].id));
   record('First clip explains why it cannot dissolve', !(await (await b.$('#blend')).isEnabled()) && (await text('#blend-note')).includes('menempel'), await text('#blend-note'));
   await go('edit');
+  // speed, backwards, still
+  const linked = async () => { const q = await state(); return { v: tr(q, 'V1').clips, a: tr(q, 'A1').clips, n: q.duration_frames }; };
+  const was = await linked(), slow = was.v[1];
+  await b.execute((id) => select(id), slow.id);
+  await fill('#speed', '50'); await b.keys('Tab'); await sleep(500);
+  let now = await linked();
+  record('Half speed doubles the clip and its sound, the rest moves along', now.v[1].frames === slow.frames * 2 && now.v[2].start === was.v[2].start + slow.frames && now.a[1].frames === slow.frames * 2 && now.n === was.n + slow.frames, `${slow.frames} -> ${now.v[1].frames}`);
+  await click('#speed-back'); await sleep(500);
+  now = await linked();
+  record('Backwards keeps length and source part', now.v[1].speed === -0.5 && now.a[1].speed === -0.5 && now.v[1].frames === slow.frames * 2);
+  await b.saveScreenshot(path.join(OUT, '6-edit-kecepatan.png'));
+  await b.keys(['Control', 'z']); await b.keys(['Control', 'z']); await sleep(400);
+  await seekTo(slow.start + 60);
+  const live = await mean('#screen');
+  await click('#freeze-btn'); await sleep(500);
+  now = await linked();
+  const still = now.v.find((x) => x.speed === 0);
+  await seekTo(slow.start + 100);
+  record('Still of two seconds goes in at the playhead', still && still.start === slow.start + 60 && still.frames === 50 && now.n === was.n + 50 && String(await mean('#screen')) === String(live), JSON.stringify(still && [still.start, still.frames]));
+  await b.execute((id) => select(id), still.id);
+  record('Still explains how to change its length', (await text('#speed-note')).includes('Gambar diam') && !(await (await b.$('#speed')).isEnabled()));
+  await b.keys(['Control', 'z']); await sleep(400);
+  record('One undo takes the still out', (await linked()).n === was.n);
   // text on the picture
   await seekTo(60); const bare = await mean('#screen');
   await b.keys('t'); await sleep(500);

@@ -1,6 +1,7 @@
 //! Colour and sound settings stored on clips and tracks. Pure values and
 //! maths; the media crate turns them into pixels and samples.
 
+use crate::time::Time;
 use serde::{Deserialize, Serialize};
 
 fn one() -> f32 {
@@ -149,6 +150,56 @@ pub struct Place {
     pub rotation: f32,
     /// 0..1
     pub opacity: f32,
+    /// shares of the picture cut off at the left, top, right and bottom
+    pub crop: [f32; 4],
+    pub mask: Option<Mask>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskShape {
+    Rect,
+    Ellipse,
+}
+
+/// The part of a picture that shows, in shares of its width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mask {
+    pub shape: MaskShape,
+    /// centre, from the middle of the picture
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// width of the soft edge, as a share of the picture's height
+    #[serde(default)]
+    pub feather: f32,
+    /// show what is outside the shape
+    #[serde(default)]
+    pub invert: bool,
+}
+
+/// A `Place` at a time counted from the clip's start. Cutting the front of a
+/// clip moves its keys along, so the picture keeps moving as it did.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaceKey {
+    pub time: Time,
+    pub place: Place,
+}
+
+/// The place at `t` between sorted keys; before the first and after the last
+/// key it stands still.
+pub fn place_at(keys: &[PlaceKey], linear: bool, t: Time) -> Place {
+    let i = keys.partition_point(|k| k.time <= t);
+    match (i.checked_sub(1).map(|i| keys[i]), keys.get(i)) {
+        (Some(a), Some(b)) => {
+            let k = ((t - a.time).to_f64() / (b.time - a.time).to_f64()) as f32;
+            a.place.toward(&b.place, if linear { k } else { k * k * (3.0 - 2.0 * k) })
+        }
+        (Some(a), None) => a.place,
+        (None, Some(b)) => b.place,
+        (None, None) => Place::default(),
+    }
 }
 
 impl Default for Place {
@@ -159,6 +210,8 @@ impl Default for Place {
             scale: 1.0,
             rotation: 0.0,
             opacity: 1.0,
+            crop: [0.0; 4],
+            mask: None,
         }
     }
 }
@@ -171,6 +224,40 @@ impl Place {
             && self.rotation.abs() <= 360.0
             && (0.05..=8.0).contains(&self.scale)
             && (0.0..=1.0).contains(&self.opacity)
+            && self.crop.iter().all(|v| (0.0..=1.0).contains(v))
+            && self.crop[0] + self.crop[2] <= 0.99
+            && self.crop[1] + self.crop[3] <= 0.99
+            && self.mask.is_none_or(|m| {
+                m.x.abs() <= 1.0
+                    && m.y.abs() <= 1.0
+                    && (0.01..=2.0).contains(&m.w)
+                    && (0.01..=2.0).contains(&m.h)
+                    && (0.0..=1.0).contains(&m.feather)
+            })
+    }
+
+    fn toward(&self, to: &Place, k: f32) -> Place {
+        let mix = |a: f32, b: f32| a + (b - a) * k;
+        Place {
+            x: mix(self.x, to.x),
+            y: mix(self.y, to.y),
+            scale: mix(self.scale, to.scale),
+            rotation: mix(self.rotation, to.rotation),
+            opacity: mix(self.opacity, to.opacity),
+            crop: std::array::from_fn(|i| mix(self.crop[i], to.crop[i])),
+            mask: match (self.mask, to.mask) {
+                (Some(a), Some(b)) if a.shape == b.shape && a.invert == b.invert => Some(Mask {
+                    x: mix(a.x, b.x),
+                    y: mix(a.y, b.y),
+                    w: mix(a.w, b.w),
+                    h: mix(a.h, b.h),
+                    feather: mix(a.feather, b.feather),
+                    ..a
+                }),
+                // a shape cannot turn into another; it changes at the key
+                (a, _) => a,
+            },
+        }
     }
 }
 
