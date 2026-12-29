@@ -81,7 +81,8 @@ Selesai:
 
 Belum:
 
-* Crop, mask, blend mode, chroma key, keyframe, dan ubah kecepatan.
+* Chroma key, mask gambar bebas, pelacakan, speed ramp, dan ubah
+  kecepatan tanpa mengubah nada.
 * Dicoba orang di Mac dan Windows.
 
 ## Tugas 3: MED-02 relink by fingerprint (branch feat/relink-fingerprint, dari feat/edit-ui)
@@ -135,3 +136,19 @@ Belum:
 * Dicoba orang di Mac dan Windows, dan dengan rekaman asli.
 * Yang butuh model AI (transkrip otomatis, saran kamera, chat): belum ada
   penyedia yang terhubung.
+
+## Crop, mask, keyframe, dan kecepatan (branch feat/visual-tools, dari main)
+
+* Crop empat sisi, mask persegi atau elips dengan tepi halus dan bisa dibalik.
+* Keyframe untuk posisi, skala, rotasi, opasitas, crop, dan mask. Waktunya
+  dihitung dari awal klip, dan tetap pas dengan gambar setelah klip dipotong
+  atau di-trim.
+* Campuran dengan gambar di bawahnya: Multiply, Screen, Overlay, dan Add.
+* Kecepatan 10 sampai 1000 persen, putar mundur, dan gambar diam dua detik di
+  playhead. Bagian sumber yang dipakai tetap, klip sesudahnya bergeser, suara
+  yang terhubung ikut dan nadanya berubah. Gambar diam tanpa suara.
+* Tes: 2 di core, 1 suara, 1 gambar diperluas, 11 langkah uji klik.
+
+Belum:
+
+* Kecepatan untuk compound clip, dan kelancaran putar mundur di Mac dan Windows.

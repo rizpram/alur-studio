@@ -5,7 +5,7 @@
 use crate::decode::{VideoFrame, VideoReader};
 use crate::lut::Grader;
 use crate::titles::Titles;
-use alur_core::look::Place;
+use alur_core::look::{Blend, MaskShape, Place};
 use alur_core::model::Id;
 use alur_core::render::RenderPlan;
 use alur_core::time::{frames_to_time, Rational};
@@ -60,6 +60,47 @@ struct Picture {
     /// the size at which it fits the canvas
     fit: (u32, u32),
     index: i64,
+}
+
+/// Crop and mask of one place, tested per pixel of the window.
+struct Cut {
+    /// window pixel to a point counted from the middle of the picture
+    m: [f32; 6],
+    /// left, top, right, bottom in that space
+    crop: [f32; 4],
+    /// shape, middle, half size, soft edge, inverted
+    mask: Option<(MaskShape, f32, f32, f32, f32, f32, bool)>,
+    /// that many units make one window pixel
+    px: f32,
+}
+
+impl Cut {
+    fn new(q: &Place, m: [f64; 6], size: (f64, f64), px: f32) -> Self {
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let c = q.crop;
+        Cut {
+            m: m.map(|v| v as f32),
+            crop: [w * (c[0] - 0.5), h * (c[1] - 0.5), w * (0.5 - c[2]), h * (0.5 - c[3])],
+            mask: q.mask.map(|k| (k.shape, k.x * w, k.y * h, k.w * w / 2.0, k.h * h / 2.0, (k.feather * h).max(px), k.invert)),
+            px,
+        }
+    }
+
+    fn shows(&self, x: f32, y: f32) -> f32 {
+        let m = &self.m;
+        let u = m[0] * x + m[1] * y + m[2];
+        let v = m[3] * x + m[4] * y + m[5];
+        let [l, t, r, b] = self.crop;
+        let a = ((u - l).min(r - u).min(v - t).min(b - v) / self.px + 0.5).clamp(0.0, 1.0);
+        let Some((shape, cx, cy, hw, hh, soft, invert)) = self.mask else { return a };
+        let (dx, dy) = ((u - cx).abs(), (v - cy).abs());
+        let inside = match shape {
+            MaskShape::Rect => (hw - dx).min(hh - dy),
+            MaskShape::Ellipse => (1.0 - ((dx / hw).powi(2) + (dy / hh).powi(2)).sqrt()) * hw.min(hh),
+        };
+        let k = (inside / soft + 0.5).clamp(0.0, 1.0);
+        a * if invert { 1.0 - k } else { k }
+    }
 }
 
 pub struct Preview {
@@ -201,13 +242,15 @@ impl Preview {
     }
 
     /// Blend a picture over `rgba`, moved, scaled and turned by `places`.
-    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[Place], opacity: f32) {
+    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[(Place, bool)], opacity: f32) {
         // from a pixel of the window back to a point of the picture:
         // u = m[0] x + m[1] y + m[2], v = m[3] x + m[4] y + m[5]
         let (cw, ch) = (self.canvas.0 as f64, self.canvas.1 as f64);
         let mut m = [1.0, 0.0, self.origin.0 as f64 + 0.5 - cw / 2.0, 0.0, 1.0, self.origin.1 as f64 + 0.5 - ch / 2.0];
         let mut zoom = 1.0;
-        for q in places.iter().rev() {
+                // crop and mask are tested in the space of the picture they belong to
+        let mut cuts = vec![];
+        for (q, frame) in places.iter().rev() {
             let (sin, cos) = (q.rotation as f64).to_radians().sin_cos();
             let k = 1.0 / q.scale as f64;
             zoom *= q.scale as f64;
@@ -220,12 +263,19 @@ impl Preview {
                 k * (cos * m[4] - sin * m[1]),
                 k * (cos * dy - sin * dx),
             ];
+            if q.crop != [0.0; 4] || q.mask.is_some() {
+                let size = if *frame { (cw, ch) } else { (p.fit.0 as f64, p.fit.1 as f64) };
+                cuts.push(Cut::new(q, m, size, (1.0 / zoom) as f32));
+            }
         }
         let (w, h) = (p.size.0 as f64, p.size.1 as f64);
         let (kx, ky) = (w / p.fit.0 as f64, h / p.fit.1 as f64);
         let m = [m[0] * kx, m[1] * kx, m[2] * kx + w / 2.0, m[3] * ky, m[4] * ky, m[5] * ky + h / 2.0].map(|v| v as f32);
         // picture pixels per window pixel, to soften exactly one pixel of edge
         let step = (kx / zoom) as f32;
+        let cuts = &cuts;
+        // a mode set on the clip itself wins over one on the compound around it
+        let mode = places.iter().map(|(q, _)| q.blend).find(|m| *m != Blend::Normal).unwrap_or_default();
         let (w, h) = (p.size.0 as usize, p.size.1 as usize);
         let stride = self.width as usize * 4;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
@@ -243,7 +293,10 @@ impl Preview {
                             if edge <= 0.0 {
                                 continue;
                             }
-                            let a = opacity * edge.min(1.0);
+                            let a = cuts.iter().fold(opacity * edge.min(1.0), |a, c| a * c.shows(x, y));
+                            if a <= 0.0 {
+                                continue;
+                            }
                             let (u, v) = ((u - 0.5).clamp(0.0, w as f32 - 1.0), (v - 0.5).clamp(0.0, h as f32 - 1.0));
                             let (x0, y0) = (u as usize, v as usize);
                             let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
@@ -252,7 +305,10 @@ impl Preview {
                                 let g = |x: usize, y: usize| p.data[(y * w + x) * 4 + c] as f32;
                                 let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
                                 let low = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
-                                let s = top + (low - top) * ty;
+                                let mut s = top + (low - top) * ty;
+                                if mode != Blend::Normal {
+                                    s = mode.mix(px[c] as f32 / 255.0, s / 255.0) * 255.0;
+                                }
                                 px[c] = (px[c] as f32 + (s - px[c] as f32) * a + 0.5) as u8;
                             }
                         }
@@ -292,8 +348,11 @@ impl Preview {
                 continue;
             }
             let nth = seg.layers[..i].iter().filter(|o| o.asset_id == l.asset_id).count();
-            let zoom: f64 = l.places.iter().map(|p| p.scale as f64).product();
-            let t = l.source_in + frames_to_time(k - seg.start_frame, plan.frame_rate);
+            let places: Vec<(Place, bool)> = l.places.iter().map(|p| (p.at(now), p.frame)).collect();
+            // the largest size a move reaches: a new decode size per frame would
+            // mean a new seek per frame
+            let zoom: f64 = l.places.iter().map(|p| p.keys.iter().map(|k| k.place.scale).fold(0.0, f32::max) as f64).product();
+            let t = l.source_time(k - seg.start_frame, plan.frame_rate);
             let Some(mut p) = self.picture((l.asset_id, nth), t, zoom)? else { continue };
             if graded {
                 if let Some(cube) = self.grader.bake(&l.grades)? {
@@ -305,7 +364,7 @@ impl Preview {
                 out = self.black();
                 self.put(&mut out.rgba, &p);
             } else {
-                self.blend(&mut out.rgba, &p, &l.places, opacity);
+                self.blend(&mut out.rgba, &p, &places, opacity);
             }
             out.asset = Some(l.asset_id);
             out.source_frame = Some(p.index);

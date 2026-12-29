@@ -1308,6 +1308,9 @@ fn nesting_rejects_duplicates_and_cycles() {
         fade_out: Rational::ZERO,
         grade: None,
         place: None,
+        keys: vec![],
+        keys_linear: false,
+        speed: Rational::int(1),
         dissolve: Rational::ZERO,
         multicam: None,
     };
@@ -1575,15 +1578,17 @@ fn placed_and_dissolving_pictures_keep_what_is_under_them() {
     assert!(go(&mut fx, Command::SetClipPlace {
         clip_id: second,
         place: Some(small),
+        at: None,
     }));
     let plan = render::plan(fx.ed.sequence(fx.seq).unwrap());
-    assert!(plan.video.iter().any(|v| v.layers.iter().any(|l| l.places == vec![small])));
+    assert!(plan.video.iter().any(|v| v.layers.iter().any(|l| l.places.len() == 1 && l.places[0].at(s(0)) == small)));
     assert!(!go(&mut fx, Command::SetClipPlace {
             clip_id: second,
             place: Some(Place {
                 scale: 0.0,
                 ..small
-            })
+            }),
+            at: None,
         }));
 }
 
@@ -1599,4 +1604,92 @@ fn old_projects_read_their_subtitles_and_text_reaches_the_plan() {
     fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SetSubtitles { subtitles: vec![t] }])).unwrap();
     let plan = render::plan(fx.ed.sequence(fx.seq).unwrap());
     assert_eq!((plan.texts[0].start_frame, plan.texts[0].end_frame, plan.texts[0].style), (25, 75, TextStyle::Title));
+}
+
+#[test]
+fn moves_stay_with_the_picture_through_split_and_trim() {
+    use alur_core::look::*;
+    let mut fx = fixture();
+    place_main(&mut fx);
+    fn run(fx: &mut Fx, c: Vec<Command>) -> Result<(), String> {
+        let seq = fx.seq;
+        fx.ed.commit(tx(seq, Origin::User, c)).map(|_| ()).map_err(|e| format!("{e:?}"))
+    }
+    let seq = |fx: &Fx| fx.ed.sequence(fx.seq).unwrap().clone();
+    let track = seq(&fx).tracks.iter().position(|t| t.kind == StreamKind::Video && !t.clips.is_empty()).unwrap();
+    let c = seq(&fx).tracks[track].clips[0].clone();
+    let key = |at: Time, scale: f32| Command::SetClipPlace {
+        clip_id: c.id,
+        place: Some(Place { scale, ..Place::default() }),
+        at: Some(at),
+    };
+    run(&mut fx, vec![key(c.start, 1.0), key(c.start + s(4), 3.0)]).unwrap();
+    let scale = |fx: &Fx, t: Time| {
+        let q = seq(fx);
+        let p = render::plan(&q);
+        let k = time_to_frame(t, p.frame_rate);
+        let v = p.video.iter().find(|v| k >= v.start_frame && k < v.start_frame + v.frames).unwrap();
+        v.layers.last().unwrap().places[0].at(t).scale
+    };
+    assert_eq!(scale(&fx, c.start + s(2)), 2.0);
+    let soft = scale(&fx, c.start + s(1));
+    assert!(soft < 1.4 && soft > 1.0, "starts softly: {soft}");
+    run(&mut fx, vec![Command::Blade { track_ids: None, at: c.start + s(1) }]).unwrap();
+    assert_eq!(scale(&fx, c.start + s(1)), soft);
+    assert_eq!(scale(&fx, c.start + s(2)), 2.0);
+    let keys = seq(&fx).tracks[track].clips[0].keys.clone();
+    run(&mut fx, vec![Command::SetPlaceKeys { clip_id: c.id, keys: keys.clone(), linear: true }]).unwrap();
+    assert_eq!(scale(&fx, c.start + r(1, 2)), 1.25);
+    // out of order, and outside the clip
+    let turned = keys.into_iter().rev().collect();
+    assert!(run(&mut fx, vec![Command::SetPlaceKeys { clip_id: c.id, keys: turned, linear: true }]).is_err());
+    assert!(run(&mut fx, vec![key(c.start + s(3), 1.0)]).is_err());
+    // one place for the whole clip again
+    run(&mut fx, vec![Command::SetClipPlace { clip_id: c.id, place: None, at: None }]).unwrap();
+    assert!(seq(&fx).tracks[track].clips[0].keys.is_empty());
+}
+
+#[test]
+fn speed_keeps_the_source_part_and_ripples_the_rest() {
+    let mut fx = fixture();
+    let (v, a) = place_main(&mut fx);
+    let id = |fx: &Fx| fx.ed.sequence(fx.seq).unwrap().clone();
+    let seq = fx.seq;
+    let mut go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(seq, Origin::User, c)).map(|_| ());
+    let whole = id(&fx).clip(v).unwrap().clone();
+    go(&mut fx, vec![Command::Blade { at: whole.start + s(4), track_ids: None }]).unwrap();
+    let part = id(&fx).clip(v).unwrap().source_range();
+    let next = |fx: &Fx| {
+        let q = fx.ed.sequence(seq).unwrap();
+        let t = &q.tracks[q.find_clip(v).unwrap().0];
+        (t.clips[0].clone(), t.clips[1].clone())
+    };
+    let old_next = next(&fx).1;
+    let speed = |n: i64, d: i64| Command::SetClipSpeed { clip_id: v, speed: r(n, d), ripple: true };
+    go(&mut fx, vec![speed(2, 1)]).unwrap();
+    let (c, n) = next(&fx);
+    assert_eq!((c.duration, c.source_range(), n.start), (s(2), part, c.end()));
+    assert_eq!(n.source_range(), old_next.source_range());
+    assert_eq!(id(&fx).clip(a).unwrap().duration, s(2), "linked sound follows");
+    // cutting it later keeps source and picture together, first to last frame
+    go(&mut fx, vec![speed(-1, 1)]).unwrap();
+    let (c, n) = next(&fx);
+    assert_eq!((c.duration, c.source_range(), n.start), (s(4), part, c.end()));
+    let shown = |fx: &Fx, t: Time| {
+        let p = render::plan(fx.ed.sequence(seq).unwrap());
+        let k = time_to_frame(t, p.frame_rate);
+        let g = p.video.iter().find(|g| k >= g.start_frame && k < g.start_frame + g.frames).unwrap();
+        g.layers.last().unwrap().source_time(k - g.start_frame, p.frame_rate)
+    };
+    assert_eq!(shown(&fx, c.start), part.end() - f(1));
+    assert_eq!(shown(&fx, c.end() - f(1)), part.start);
+    go(&mut fx, vec![Command::Blade { at: c.start + s(1), track_ids: None }]).unwrap();
+    assert_eq!(shown(&fx, c.start + s(1)), part.end() - s(1) - f(1));
+    // a held picture lasts as long as the clip and makes no sound
+    go(&mut fx, vec![speed(0, 1)]).unwrap();
+    let c = id(&fx).clip(v).unwrap().clone();
+    assert_eq!((c.duration, shown(&fx, c.start), shown(&fx, c.end() - f(1))), (s(1), part.end() - f(1), part.end() - f(1)));
+    let p = render::plan(&id(&fx));
+    assert!(p.audio.iter().all(|x| x.start >= c.end()));
+    assert!(go(&mut fx, vec![speed(20, 1)]).is_err());
 }

@@ -35,8 +35,7 @@ Dial: ENERGY 1 / RHYTHM 1 / MOTION 1.
 ## Different from the picture in DESIGN.md, on purpose
 
 Controls for things the engine cannot do yet are absent instead of faked:
-Naskah, Transkrip and Efek tabs, Sumber viewer, speed
-fields, keyframes, Alur AI tab, Magnet, Ekspor, automation lines on clips.
+Naskah, Transkrip and Efek tabs, Sumber viewer, Alur AI tab, Magnet, Ekspor, automation lines on clips.
 The other five screens are in `docs/G2-other-screens.md`.
 
 ## Not proven
@@ -62,7 +61,7 @@ The other five screens are in `docs/G2-other-screens.md`.
     PASS  Viewer shows source frame 0 of camA  -> {"frame":0,"cam":1}
     PASS  Right arrow x10 -> timecode 00:00:00:10, viewer frame 10  -> 00:00:00:10 {"frame":10,"cam":1}
     PASS  Step-back button -> frame 9  -> {"frame":9,"cam":1}
-    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":38,"audio_underruns":0,"width":640,"height":360,"dropped":3,"fetch_ms_p50":20,"meter_peak_db":-9.54846872262576,"native":false,"wanted":123,"kind":"playback","engine_ms_
+    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":40,"audio_underruns":0,"width":640,"height":360,"dropped":6,"fetch_ms_p50":21,"meter_peak_db":-9.54846872262576,"native":false,"wanted":122,"kind":"playback","engine_ms_
     PASS  B key blades V1 and A1 at 00:00:10:00
     PASS  In/Out shown  -> In 00:00:12:00 Out 00:00:16:00
     PASS  Ripple delete In..Out removes 100 frames on all tracks  -> 2900 -> 2800

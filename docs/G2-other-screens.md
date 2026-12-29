@@ -91,14 +91,25 @@ shows only values it has measured.
     PASS  Fade in of one second
     PASS  Copied settings pasted on another clip
     PASS  Scale 50% shrinks the picture on the frame  -> 89,122,160 -> 22,30,40
+    PASS  Crop 50% from the left takes away half the picture  -> 89,122,160 -> 46,62,81
+    PASS  Multiply over nothing is black  -> 0,0,0
+    PASS  Ellipse mask and its inverse share the picture between them  -> 26,36,47 + 63,86,113 = 89,122,160
+    PASS  Second value at another time makes a second keyframe  -> [[250,1],[290,0.5]]
+    PASS  Half way the picture is at 75%  -> 75%, 51,69,90
+    PASS  Keyframe found with the arrow and removed
     PASS  Fills the frame again
-    PASS  Two-second dissolve: half way both cameras show  -> 109,63,35 | 98,91,97 | 89,122,160
+    PASS  Two-second dissolve: half way both cameras show  -> 109,63,35 | 96,90,97 | 89,122,160
     PASS  First clip explains why it cannot dissolve  -> Lebur butuh klip lain yang menempel di depannya pada track yang sama.
-    PASS  T adds a title, typed text shows on the picture  -> {"end":135,"start":60,"style":"title","id":"6a6d88a2-6afa-4df7-8298-37d3d5287118","text":"Nelayan Pagi"}
-    PASS  Style and end follow the controls  -> {"end":90,"start":60,"style":"lower_third","id":"6a6d88a2-6afa-4df7-8298-37d3d5287118","text":"Nelayan Pagi"}
+    PASS  Half speed doubles the clip and its sound, the rest moves along  -> 86 -> 172
+    PASS  Backwards keeps length and source part
+    PASS  Still of two seconds goes in at the playhead  -> [310,50]
+    PASS  Still explains how to change its length
+    PASS  One undo takes the still out
+    PASS  T adds a title, typed text shows on the picture  -> {"end":135,"start":60,"style":"title","id":"db94cca6-ebdd-49a7-9b1b-5b725ff20e98","text":"Nelayan Pagi"}
+    PASS  Style and end follow the controls  -> {"end":90,"start":60,"style":"lower_third","id":"db94cca6-ebdd-49a7-9b1b-5b725ff20e98","text":"Nelayan Pagi"}
     PASS  Delete removes the text, the subtitle stays
     PASS  Undo brings it back
-    PASS  Loop stays inside In and Out  -> frame 63
+    PASS  Loop stays inside In and Out  -> frame 64
     PASS  Queue waits for a folder and says so  -> Pilih folder tujuan dulu.
     PASS  9:16 frame moved by keyboard, kept in the project  -> [{"height":16,"x":0.6000000238418579,"width":9,"y":0.5}]
     PASS  Checks list what was looked at  -> TinjauLoudness belum diukur untuk susunan iniUkur sekarangLolosTidak ada celah gambarLolos1 baris subtitle

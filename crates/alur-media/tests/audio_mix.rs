@@ -36,7 +36,7 @@ fn plan(asset: alur_core::model::Id) -> RenderPlan {
         frame_rate: Rational::int(25),
         total_frames: 500,
         video: vec![],
-        audio: vec![AudioSegment { track_index: 1, start: Rational::int(2), duration: Rational::int(15), asset_id: asset, source_in: Rational::int(1), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
+        audio: vec![AudioSegment { track_index: 1, start: Rational::int(2), duration: Rational::int(15), asset_id: asset, source_in: Rational::int(1), speed: Rational::int(1), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
         texts: vec![],
         tracks: vec![],
         master: Default::default(),
@@ -108,7 +108,7 @@ fn wav(name: &str, ch: u16, x: &[f32]) -> PathBuf {
 
 fn seg(asset: alur_core::model::Id, track: usize, start: i64, len: i64, src: i64) -> AudioSegment {
     let int = Rational::int;
-    AudioSegment { track_index: track, start: int(start), duration: int(len), asset_id: asset, source_in: int(src), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }
+    AudioSegment { track_index: track, start: int(start), duration: int(len), asset_id: asset, source_in: int(src), speed: int(1), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }
 }
 
 #[test]
@@ -154,6 +154,43 @@ fn cuts_do_not_click_and_unbroken_sound_stays_unbroken() {
     p.audio[1].joined_in = true;
     let v = mix.render(&p, RATE as i64, 2 * RATE as usize).unwrap();
     assert!(v.iter().all(|x| (x - 0.5).abs() < 1e-3), "a blade cut must not be heard");
+    drop(mix);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn retimed_sound_is_found_where_the_picture_is() {
+    // a tone that starts at 2 s in the source, 440 Hz
+    let n = 6 * RATE as usize;
+    let x: Vec<f32> = (0..n).map(|i| if i < 2 * RATE as usize { 0.0 } else { (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.5 }).collect();
+    let id = new_id();
+    let path = wav("speed", 1, &x);
+    let mut mix = AudioMix::new(RATE);
+    mix.set_source(id, path.clone());
+    let mut p = plan(id);
+    p.master.limiter_db = None;
+    let mut run = |speed: Rational, source: i64, len: i64| {
+        p.audio = vec![AudioSegment { speed, ..seg(id, 0, 0, len, source) }];
+        let mut v = vec![];
+        for b in 0..len * RATE as i64 / 1920 {
+            v.extend(mix.render(&p, b * 1920, 1920).unwrap().chunks(2).map(|f| f[0]));
+        }
+        v
+    };
+    let edge = |v: &[f32]| v.iter().position(|s| s.abs() > 0.05).unwrap() as f64 / RATE as f64;
+    let hz = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f64 / (v.len() as f64 / RATE as f64);
+    let r = RATE as usize;
+    let fast = run(Rational::int(2), 0, 3);
+    assert!((edge(&fast) - 1.0).abs() < 0.002, "{}", edge(&fast));
+    assert!((hz(&fast[2 * r..3 * r]) - 880.0).abs() < 3.0);
+    let slow = run(Rational::new(1, 2), 1, 4);
+    assert!((edge(&slow) - 2.0).abs() < 0.002, "{}", edge(&slow));
+    assert!((hz(&slow[3 * r..4 * r]) - 220.0).abs() < 3.0);
+    // backwards from 6 s: sound for four seconds, then silence
+    let back = run(Rational::int(-1), 6, 6);
+    let last = back.iter().rposition(|s| s.abs() > 0.05).unwrap() as f64 / RATE as f64;
+    assert!((last - 4.0).abs() < 0.002, "{last}");
+    assert!((hz(&back[r..2 * r]) - 440.0).abs() < 3.0);
     drop(mix);
     std::fs::remove_file(path).unwrap();
 }

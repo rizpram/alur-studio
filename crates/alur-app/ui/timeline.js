@@ -146,14 +146,14 @@ function drawPadlock(c, x, y) {
 }
 function drawWave(c, cl, x0, x1, y, h, w) {
   const p = wave(cl.asset_id);
-  if (!p) return;
+  if (!p || !cl.speed) return;
   const perFrame = 50 / fpsNum(), gain = Math.pow(10, cl.gain_db / 20);
   const mid = y + h / 2, amp = h / 2 - 2;
   c.fillStyle = COL.wave;
   c.beginPath();
   for (let px = Math.max(0, Math.floor(x0)); px < Math.min(w, x1); px += 1) {
-    const f0 = (px / pxPerFrame + scrollFrame - cl.start + cl.source_in) * perFrame;
-    const f1 = f0 + perFrame / pxPerFrame;
+    const src = (px / pxPerFrame + scrollFrame - cl.start) * cl.speed + cl.source_in, wide = cl.speed / pxPerFrame;
+    const f0 = Math.min(src, src + wide) * perFrame, f1 = Math.max(src, src + wide) * perFrame;
     let m = 0;
     for (let i = Math.max(0, Math.floor(f0)), n = Math.max(i + 1, Math.ceil(f1)); i < n && i < p.length; i += 1) if (p[i] > m) m = p[i];
     const at = px / pxPerFrame + scrollFrame - cl.start;
@@ -194,9 +194,11 @@ function drawClip(c, t, cl, r, w) {
   }
   if (!isVideo && !cl.compound) drawWave(c, cl, x0, x1, y, h, w);
   const room = x1 - tx - 6;
+  const pace = cl.speed === 0 ? 'Gambar diam' : cl.speed !== 1 ? `${+(Math.abs(cl.speed) * 100).toFixed(1)}%${cl.speed < 0 ? ' mundur' : ''}`.replace('.', ',') : '';
+  const name = pace && !isVideo ? `${cl.name}, ${pace}` : cl.name;
   if (!isVideo && room > 14) {
     c.fillStyle = COL['clip-audio'];
-    c.fillRect(x0, y, Math.min(room, c.measureText(cl.name).width) + 10, 17);
+    c.fillRect(x0, y, Math.min(room, c.measureText(name).width) + 10, 17);
   }
   if (cl.dissolve) {
     // a wedge at the cut: the previous picture still shows here
@@ -211,7 +213,15 @@ function drawClip(c, t, cl, r, w) {
     if (cl.fade_out) { c.moveTo(x1 - cl.fade_out * pxPerFrame, y); c.lineTo(x1, y + h); }
     c.stroke();
   }
-  label(c, cl.name, tx, y + 13, room);
+  if (isVideo) {
+    c.fillStyle = COL.text;
+    for (const k of cl.keys) {
+      const x = xOf(k.at), m = y + h - 7;
+      c.beginPath(); c.moveTo(x, m - 4); c.lineTo(x + 4, m); c.lineTo(x, m + 4); c.lineTo(x - 4, m); c.fill();
+    }
+  }
+  label(c, name, tx, y + 13, room);
+  if (pace && isVideo && h > 30) label(c, pace, tx, y + 27, room);
   if (cl.compound && h > 30) label(c, `Compound, ${cl.compound} klip`, tx, y + 27, room);
   if (isVideo && h > 44 && room > 60 && lockOver(cl.start, cl.start + cl.frames)) {
     drawPadlock(c, tx, y + h - 17);
