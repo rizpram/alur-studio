@@ -5,26 +5,29 @@
 //! sound and not the other way round.
 
 use alur_core::render::RenderPlan;
-use alur_media::audio::AudioMix;
+use alur_media::audio::{AudioMix, Levels};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Default)]
 struct Shared {
+    /// interleaved stereo
     queue: Mutex<VecDeque<f32>>,
+    /// levels of each queued block with the sample it ends at
+    levels: Mutex<VecDeque<(i64, Levels)>>,
+    /// what is being played; replaced while an edit is heard
+    plan: Mutex<Option<Arc<RenderPlan>>>,
     playing: AtomicBool,
     /// timeline sample the current run started at
     start: AtomicI64,
     /// samples the device has consumed since start
     played: AtomicU64,
     underruns: AtomicU64,
-    /// loudest sample (f32 bits) sent to the device since it was last read
-    peak: AtomicU32,
     /// bumps on every play/stop so a stale feeder stops writing
     generation: AtomicU64,
 }
@@ -42,31 +45,32 @@ fn write<T: SizedSample + FromSample<f32>>(out: &mut [T], channels: usize, sh: &
     let playing = sh.playing.load(Ordering::Relaxed);
     let mut taken = 0u64;
     let mut missing = false;
-    let mut peak = 0f32;
     for frame in out.chunks_mut(channels) {
         let v = if playing {
-            match q.pop_front() {
-                Some(v) => {
+            match (q.pop_front(), q.pop_front()) {
+                (Some(l), Some(r)) => {
                     taken += 1;
-                    v
+                    [l, r]
                 }
-                None => {
+                _ => {
                     missing = true;
-                    0.0
+                    [0.0; 2]
                 }
             }
         } else {
-            0.0
+            [0.0; 2]
         };
-        peak = peak.max(v.abs());
-        let s = T::from_sample(v.clamp(-1.0, 1.0));
-        for x in frame.iter_mut() {
-            *x = s;
+        // the first two channels are left and right; a mono device gets both
+        for (i, x) in frame.iter_mut().enumerate() {
+            let v = match (channels, i) {
+                (1, _) => (v[0] + v[1]) / 2.0,
+                (_, 0 | 1) => v[i],
+                _ => 0.0,
+            };
+            *x = T::from_sample(v.clamp(-1.0, 1.0));
         }
     }
     sh.played.fetch_add(taken, Ordering::Relaxed);
-    // bit patterns of non-negative floats sort like the floats themselves
-    sh.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
     if missing {
         sh.underruns.fetch_add(1, Ordering::Relaxed);
     }
@@ -165,6 +169,8 @@ impl AudioOut {
         let gen = sh.generation.fetch_add(1, Ordering::SeqCst) + 1;
         sh.playing.store(false, Ordering::SeqCst);
         sh.queue.lock().unwrap().clear();
+        sh.levels.lock().unwrap().clear();
+        *sh.plan.lock().unwrap() = Some(Arc::new(plan));
         sh.start.store(from, Ordering::SeqCst);
         sh.played.store(0, Ordering::SeqCst);
         sh.underruns.store(0, Ordering::SeqCst);
@@ -176,13 +182,19 @@ impl AudioOut {
             // prime 100 ms before the device starts taking samples
             let mut primed = false;
             while sh.generation.load(Ordering::SeqCst) == gen {
-                let queued = sh.queue.lock().unwrap().len() as i64;
+                let queued = sh.queue.lock().unwrap().len() as i64 / 2;
                 if queued >= rate / 4 {
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 }
-                let r = mix.lock().unwrap().render(&plan, next, block);
-                let Ok(buf) = r else {
+                let Some(plan) = sh.plan.lock().unwrap().clone() else {
+                    break;
+                };
+                let r = {
+                    let mut m = mix.lock().unwrap();
+                    m.render(&plan, next, block).map(|b| (b, m.levels.clone()))
+                };
+                let Ok((buf, levels)) = r else {
                     eprintln!("audio render failed: {:?}", r.err());
                     break;
                 };
@@ -191,6 +203,7 @@ impl AudioOut {
                 }
                 sh.queue.lock().unwrap().extend(buf);
                 next += block as i64;
+                sh.levels.lock().unwrap().push_back((next, levels));
                 if !primed && next - from >= rate / 10 {
                     primed = true;
                     sh.playing.store(true, Ordering::SeqCst);
@@ -205,9 +218,29 @@ impl AudioOut {
         self.shared.queue.lock().unwrap().clear();
     }
 
-    /// Loudest sample played since the previous call, before clipping.
-    pub fn take_peak(&self) -> f32 {
-        f32::from_bits(self.shared.peak.swap(0, Ordering::Relaxed))
+    /// Let an edit be heard without restarting playback.
+    pub fn update(&self, plan: RenderPlan) {
+        *self.shared.plan.lock().unwrap() = Some(Arc::new(plan));
+    }
+
+    /// Loudest level per track and master among the blocks played since the
+    /// previous call.
+    pub fn take_levels(&self) -> Levels {
+        let now = self.position().0;
+        let mut q = self.shared.levels.lock().unwrap();
+        let mut out = Levels::default();
+        let max = |a: [f32; 2], b: [f32; 2]| [a[0].max(b[0]), a[1].max(b[1])];
+        while q.front().is_some_and(|(end, _)| *end <= now) {
+            let (_, l) = q.pop_front().unwrap();
+            out.master = max(out.master, l.master);
+            for (i, p) in l.tracks {
+                match out.tracks.iter_mut().find(|t| t.0 == i) {
+                    Some(t) => t.1 = max(t.1, p),
+                    None => out.tracks.push((i, p)),
+                }
+            }
+        }
+        out
     }
 
     /// (timeline sample now being heard, running, underrun callbacks)

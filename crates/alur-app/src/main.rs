@@ -23,8 +23,10 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
 mod audio;
+mod deliver;
 mod media_files;
 mod messages;
+mod screens;
 mod viewer;
 use audio::AudioOut;
 use viewer::NativeViewer;
@@ -59,6 +61,15 @@ struct Job {
 struct AppState {
     session: Mutex<Option<Session>>,
     preview: Mutex<Option<Preview>>,
+    /// small program pictures for scopes and reframing
+    small: Mutex<Option<Preview>>,
+    /// small pictures of single cameras
+    angles: Mutex<Option<Preview>>,
+    loudness: Mutex<Option<screens::Measured>>,
+    /// LUT files beside the project, with the reason when one is unreadable
+    luts: Mutex<Vec<(String, Option<String>)>>,
+    exports: Mutex<deliver::Queue>,
+    draft: Mutex<Option<Command>>,
     jobs: Mutex<Vec<Job>>,
     metrics: Mutex<Vec<Value>>,
     viewer: Mutex<Option<NativeViewer>>,
@@ -124,9 +135,11 @@ fn preview_source(st: &AppState, a: &Asset) -> Option<PreviewSource> {
 /// (Re)connect preview picture and sound to the files of one asset.
 fn use_sources(st: &AppState, a: &Asset) {
     audio_source(st, a);
-    if let Some(src) = preview_source(st, a) {
-        if let Some(pv) = st.preview.lock().unwrap().as_mut() {
-            pv.set_source(a.id, src);
+    for slot in [&st.preview, &st.small, &st.angles] {
+        if let Some(src) = preview_source(st, a) {
+            if let Some(pv) = slot.lock().unwrap().as_mut() {
+                pv.set_source(a.id, src);
+            }
         }
     }
 }
@@ -165,6 +178,13 @@ fn clip_json(p: &Project, seq: &Sequence, c: &Clip) -> Value {
         "frames": time_to_frame(c.duration, fps),
         "source_in": time_to_frame(c.source_in, fps),
         "gain_db": c.gain_db,
+        "fade_in": time_to_frame(c.fade_in, fps),
+        "fade_out": time_to_frame(c.fade_out, fps),
+        "grade": c.grade,
+        "multicam": c.multicam.and_then(|g| p.sync_groups.get(&g)).map(|g| json!({
+            "group": g.id,
+            "master_in": (c.source_in - g.offsets.get(&c.asset_id).copied().unwrap_or(Rational::ZERO)).to_f64(),
+        })),
         "link": c.link,
         "linked": c.link.is_some(),
         "compound": nested.map(|_| inner.len()),
@@ -200,6 +220,9 @@ fn snapshot(st: &AppState) -> Value {
                 "video": a.stream(StreamKind::Video).map(|v| format!("{} {}x{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0))),
                 "offline": is_offline(a),
                 "path": a.path,
+                "bin": a.bin,
+                "favorite": a.favorite,
+                "transcript": a.transcript.len(),
                 "file": media_files::file_name(&a.path),
                 "proxy": if !a.proxies.is_empty() { json!({"state": "completed", "progress": 1.0}) } else { job.map(|j| json!({"state": j.state, "progress": j.progress, "error": j.error})).unwrap_or(json!({"state": "none"})) },
             })
@@ -212,6 +235,7 @@ fn snapshot(st: &AppState) -> Value {
             json!({
                 "id": t.id, "name": t.name, "kind": t.kind, "locked": t.locked, "muted": t.muted,
                 "solo": t.solo,
+                "gain_db": t.gain_db, "pan": t.pan, "fx": t.fx,
                 "clips": t.clips.iter().map(|c| clip_json(&s.editor.project, seq, c)).collect::<Vec<_>>(),
             })
         })
@@ -227,7 +251,7 @@ fn snapshot(st: &AppState) -> Value {
             })
         })
         .collect();
-    json!({
+    let mut v = json!({
         "open": true,
         "project": s.editor.project.name,
         "path": s.path,
@@ -247,17 +271,78 @@ fn snapshot(st: &AppState) -> Value {
         "story": seq.story.iter().map(|b| json!({ "id": b.id, "title": b.title, "start": time_to_frame(b.time, fps) })).collect::<Vec<_>>(),
         "locks": seq.locks.iter().map(|l| json!({ "id": l.id, "label": l.label, "start": time_to_frame(l.range.start, fps), "end": time_to_frame(l.range.end(), fps) })).collect::<Vec<_>>(),
         "subtitles": seq.subtitles.iter().map(|t| json!({ "id": t.id, "text": t.text, "start": time_to_frame(t.range.start, fps), "end": time_to_frame(t.range.end(), fps) })).collect::<Vec<_>>(),
-    })
+    });
+    screens::extend(st, s, seq, &mut v);
+    v
+}
+
+/// The timeline as it should look and sound right now: the saved edit plus
+/// a control that is still being dragged.
+fn planned(st: &AppState, s: &Session) -> render::RenderPlan {
+    let seq = s.editor.sequence(s.seq).unwrap();
+    let draft = st.draft.lock().unwrap();
+    if let Some(cmd) = draft.as_ref() {
+        let mut copy = seq.clone();
+        let ctx = alur_core::edit::Ctx {
+            assets: &s.editor.project.assets,
+            sync_groups: &s.editor.project.sync_groups,
+        };
+        if alur_core::edit::apply(&mut copy, &ctx, cmd, Origin::User).is_ok() {
+            return render::plan(&copy);
+        }
+    }
+    render::plan(seq)
+}
+
+fn play_plan(st: &AppState) {
+    let playing = {
+        let a = st.audio.lock().unwrap();
+        a.as_ref().is_some_and(|a| a.position().1)
+    };
+    // never hold the audio lock while taking the session lock
+    if let Some(plan) = playing.then(|| current_plan(st)).flatten() {
+        if let Some(a) = st.audio.lock().unwrap().as_ref() {
+            a.update(plan);
+        }
+    }
+}
+
+/// Show and play a setting while its control moves; committing or passing
+/// null drops it. Only settings, never edits that move material.
+#[tauri::command]
+fn set_draft(st: S, command: Option<Command>) -> Result<(), String> {
+    if let Some(c) = &command {
+        if !matches!(
+            c,
+            Command::SetClipGrade { .. }
+                | Command::SetTrackMix { .. }
+                | Command::SetMaster { .. }
+                | Command::SetClipGain { .. }
+        ) {
+            return Err("Perubahan ini tidak bisa dicoba dulu.".into());
+        }
+    }
+    *st.draft.lock().unwrap() = command;
+    play_plan(&st);
+    Ok(())
+}
+
+fn current_plan(st: &AppState) -> Option<render::RenderPlan> {
+    let g = st.session.lock().unwrap();
+    let s = g.as_ref()?;
+    Some(planned(st, s))
 }
 
 fn notify(app: &tauri::AppHandle) {
     let st: S = app.state();
     let _ = app.emit("state", snapshot(&st));
+    play_plan(&st);
 }
 
 /// Commit, journal, and mark dirty. Errors come back as readable text.
 fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result<Value, String> {
     let st: S = app.state();
+    *st.draft.lock().unwrap() = None;
     {
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
@@ -290,6 +375,15 @@ fn install_session(st: &AppState, mut editor: Editor, path: PathBuf) -> Result<(
     } else {
         Preview::new(PREVIEW_W, PREVIEW_H)
     });
+    *st.small.lock().unwrap() = Some(Preview::new(screens::SMALL.0, screens::SMALL.1));
+    *st.angles.lock().unwrap() = Some(Preview::new(screens::SMALL.0, screens::SMALL.1));
+    for slot in [&st.preview, &st.small] {
+        if let Some(p) = slot.lock().unwrap().as_mut() {
+            p.grader.lut_dir = screens::lut_dir(&path);
+        }
+    }
+    screens::scan_luts(st, &path);
+    *st.loudness.lock().unwrap() = None;
     for a in editor.project.assets.values() {
         use_sources(st, a);
     }
@@ -982,7 +1076,7 @@ fn frame_response(st: &AppState, k: i64) -> tauri::http::Response<Vec<u8>> {
     let plan = {
         let g = st.session.lock().unwrap();
         g.as_ref()
-            .map(|s| render::plan(s.editor.sequence(s.seq).unwrap()))
+            .map(|s| planned(&st, s))
     };
     let resp = |status: u16, body: Vec<u8>, w: u32, h: u32, extra: &str| {
         tauri::http::Response::builder()
@@ -1118,7 +1212,7 @@ fn audio_play(st: S, from_frame: i64) -> Result<Value, String> {
     let plan = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
-        render::plan(s.editor.sequence(s.seq).unwrap())
+        planned(&st, s)
     };
     let g = st.audio.lock().unwrap();
     let a = g.as_ref().ok_or("Audio tidak tersedia")?;
@@ -1143,10 +1237,15 @@ fn audio_pos(st: S) -> Value {
     match st.audio.lock().unwrap().as_ref() {
         Some(a) => {
             let (smp, running, under) = a.position();
-            json!({ "frame": smp as f64 / a.rate as f64 * fps.to_f64(), "running": running, "underruns": under, "peak": a.take_peak() })
+            json!({ "frame": smp as f64 / a.rate as f64 * fps.to_f64(), "running": running, "underruns": under, "levels": levels(a) })
         }
         None => json!({ "frame": null, "running": false }),
     }
+}
+
+fn levels(a: &AudioOut) -> Value {
+    let l = a.take_levels();
+    json!({ "master": l.master, "tracks": l.tracks })
 }
 
 fn init_audio(app: &tauri::AppHandle) {
@@ -1210,7 +1309,7 @@ fn show_native(st: &AppState, k: i64) -> Result<Shown, String> {
     let plan = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
-        render::plan(s.editor.sequence(s.seq).unwrap())
+        planned(&st, s)
     };
     let t0 = Instant::now();
     let f = {
@@ -1430,7 +1529,7 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             let plan = {
                 let g = st.session.lock().unwrap();
                 let s = g.as_ref().unwrap();
-                render::plan(s.editor.sequence(s.seq).unwrap())
+                planned(&st, s)
             };
             let f = st
                 .preview
@@ -1512,7 +1611,7 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             let plan = {
                 let g = st.session.lock().unwrap();
                 let s = g.as_ref().unwrap();
-                render::plan(s.editor.sequence(s.seq).unwrap())
+                planned(&st, s)
             };
             a.play(plan, 0);
             let t = Instant::now();
@@ -1570,6 +1669,13 @@ fn main() {
                     .trim_start_matches('/')
                     .strip_prefix("frame/")
                     .and_then(|x| x.parse::<i64>().ok());
+                let small = path
+                    .trim_start_matches('/')
+                    .strip_prefix("small/")
+                    .and_then(|x| x.parse::<i64>().ok());
+                if let Some(k) = small {
+                    return responder.respond(screens::small_response(&st, k));
+                }
                 // /bench/<bytes>: diagnostics for the shell spike, measures
                 // the cost of moving a frame-sized body into the webview
                 let bench = path
@@ -1585,6 +1691,9 @@ fn main() {
                 match (what, id, arg) {
                     ("thumb", Some(id), Some(f)) => {
                         return responder.respond(thumb_response(&st, id, f))
+                    }
+                    ("src", Some(id), Some(ms)) => {
+                        return responder.respond(screens::source_response(&st, id, ms))
                     }
                     ("peaks", Some(id), None) => {
                         return responder.respond(peaks_response(&st, id))
@@ -1673,6 +1782,40 @@ fn main() {
             media_files::archive_size,
             media_files::make_archive,
             media_files::set_preview_original,
+            set_draft,
+            screens::set_clip_fades,
+            screens::set_grade,
+            screens::copy_attributes,
+            screens::import_lut,
+            screens::set_compare,
+            screens::set_track_mix,
+            screens::set_master,
+            screens::measure_loudness,
+            screens::set_reframe,
+            screens::sync_cameras,
+            screens::set_offset,
+            screens::place_multicam,
+            screens::switch_angle,
+            screens::remove_group,
+            screens::import_rundown,
+            screens::set_rundown,
+            screens::import_transcript,
+            screens::get_transcript,
+            screens::add_quote,
+            screens::find_pauses,
+            screens::cut_pauses,
+            screens::save_gaps,
+            screens::import_subtitles,
+            screens::add_marker,
+            screens::remove_marker,
+            screens::set_asset_meta,
+            screens::ui_state,
+            screens::save_ui_state,
+            deliver::deliver_checks,
+            deliver::queue_exports,
+            deliver::cancel_export,
+            deliver::clear_exports,
+            deliver::show_folder,
             compound_clip,
             expand_compound,
             replace_clip,

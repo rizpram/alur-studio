@@ -161,6 +161,28 @@ pub enum Command {
     ExpandCompound {
         clip_id: Id,
     },
+    /// Mark a picture clip as cut from a synchronised group, so its angle
+    /// can be switched while it stays linked to its sound.
+    SetMulticam {
+        clip_id: Id,
+        sync_group: Option<Id>,
+    },
+    /// Move the picture of one clip in its source without its linked
+    /// partners: a corrected sync offset.
+    ShiftSource {
+        clip_id: Id,
+        delta: Time,
+    },
+    SetRundown {
+        items: Vec<RundownItem>,
+    },
+    /// Replace every subtitle, e.g. with an imported file.
+    SetSubtitles {
+        subtitles: Vec<Subtitle>,
+    },
+    RemoveMarker {
+        marker_id: Id,
+    },
     AddStoryLock {
         lock_id: Id,
         label: String,
@@ -218,6 +240,11 @@ impl Command {
             Command::SetReframe { .. } => "set_reframe",
             Command::SetTrackState { .. } => "set_track_state",
             Command::SelectAngle { .. } => "select_angle",
+            Command::SetMulticam { .. } => "set_multicam",
+            Command::ShiftSource { .. } => "shift_source",
+            Command::SetRundown { .. } => "set_rundown",
+            Command::SetSubtitles { .. } => "set_subtitles",
+            Command::RemoveMarker { .. } => "remove_marker",
             Command::CompoundClip { .. } => "compound_clip",
             Command::ExpandCompound { .. } => "expand_compound",
             Command::AddStoryLock { .. } => "add_story_lock",
@@ -242,6 +269,8 @@ impl Command {
                 | Command::AddTrack { .. }
                 | Command::CompoundClip { .. }
                 | Command::ExpandCompound { .. }
+                | Command::SetRundown { .. }
+                | Command::SetSubtitles { .. }
                 | Command::AddStoryBeat { .. }
                 | Command::RenameStoryBeat { .. }
                 | Command::RemoveStoryBeat { .. }
@@ -295,6 +324,8 @@ pub enum EditError {
     StoryBeatNotFound(Id),
     #[error("a story section already starts at this frame")]
     StoryBeatTaken,
+    #[error("marker {0} not found")]
+    MarkerNotFound(Id),
     #[error("a setting is out of range")]
     BadSetting,
     #[error("story section title is empty")]
@@ -448,6 +479,69 @@ fn split_track_at(track: &mut Track, t: Time, link_map: &mut HashMap<Id, Id>) {
         track.clips[i].fade_out = Rational::ZERO;
         right.fade_in = Rational::ZERO;
         track.clips.insert(i + 1, right);
+    }
+}
+
+/// Undo cuts that switching angles back and forth left behind: neighbouring
+/// pieces of the same camera that play on without a jump become one clip,
+/// together with the sound linked to them.
+fn join_multicam(seq: &mut Sequence, track_id: Id, group: Id) {
+    fn runs_on(a: &Clip, b: &Clip) -> bool {
+        a.end() == b.start
+            && a.asset_id == b.asset_id
+            && a.source_in + a.duration == b.source_in
+            && a.gain_db == b.gain_db
+            && a.grade == b.grade
+            && a.enabled == b.enabled
+            && a.fade_out == Rational::ZERO
+            && b.fade_in == Rational::ZERO
+            && a.multicam == b.multicam
+    }
+    'again: loop {
+        let t = seq.track(track_id).unwrap();
+        for w in t.clips.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if a.multicam != Some(group) || !runs_on(a, b) || a.link.is_some() != b.link.is_some()
+            {
+                continue;
+            }
+            let pairs: Vec<(Id, Id)> = match (a.link, b.link) {
+                (Some(la), Some(lb)) => {
+                    let all = |l| {
+                        seq.tracks
+                            .iter()
+                            .flat_map(move |t| t.clips.iter().filter(move |c| c.link == Some(l)))
+                            .collect::<Vec<_>>()
+                    };
+                    let (xs, ys) = (all(la), all(lb));
+                    let next = |x: &Clip| {
+                        ys.iter()
+                            .find(|y| {
+                                runs_on(x, y)
+                                    && seq.find_clip(x.id).unwrap().0
+                                        == seq.find_clip(y.id).unwrap().0
+                            })
+                            .map(|y| (x.id, y.id))
+                    };
+                    let p: Vec<_> = xs.iter().filter_map(|x| next(x)).collect();
+                    if p.len() != xs.len() || p.len() != ys.len() {
+                        continue;
+                    }
+                    p
+                }
+                _ => vec![(a.id, b.id)],
+            };
+            for (x, y) in pairs {
+                let (ti, yi) = seq.find_clip(y).unwrap();
+                let gone = seq.tracks[ti].clips.remove(yi);
+                let (ti, xi) = seq.find_clip(x).unwrap();
+                let keep = &mut seq.tracks[ti].clips[xi];
+                keep.duration = keep.duration + gone.duration;
+                keep.fade_out = gone.fade_out;
+            }
+            continue 'again;
+        }
+        return;
     }
 }
 
@@ -1146,10 +1240,40 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             if tr.kind != StreamKind::Video {
                 return Err(EditError::KindMismatch);
             }
-            let mut lm = HashMap::new();
+            // sound linked to a multicam clip is cut at the same places, so
+            // each piece of picture keeps its own piece of the master sound
+            let multicam = |c: &Clip| c.multicam == Some(*sync_group);
+            let partners: Vec<Id> = tr
+                .clips
+                .iter()
+                .filter(|c| multicam(c) && c.range().overlaps(range))
+                .filter_map(|c| c.link)
+                .collect();
+            for at in [range.start, range.end()] {
+                let mut lm = HashMap::new();
+                for t in seq.tracks.iter_mut() {
+                    let under = t.clips.iter().find(|c| c.start < at && at < c.end());
+                    let linked = under
+                        .and_then(|c| c.link)
+                        .is_some_and(|l| partners.contains(&l));
+                    if t.id == *track_id || linked {
+                        split_track_at(t, at, &mut lm);
+                    }
+                }
+            }
+            // linked master sound tells the time even after an offset was
+            // corrected by hand; the picture's own offset may be the old one
+            let clock: HashMap<Id, Time> = match g.offsets.get(&g.master_audio) {
+                None => HashMap::new(),
+                Some(o) => seq
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .filter(|c| c.kind == StreamKind::Audio && c.asset_id == g.master_audio)
+                    .filter_map(|c| c.link.map(|l| (l, c.source_in - *o)))
+                    .collect(),
+            };
             let t = seq.track_mut(*track_id).unwrap();
-            split_track_at(t, range.start, &mut lm);
-            split_track_at(t, range.end(), &mut lm);
             for c in t
                 .clips
                 .iter_mut()
@@ -1158,13 +1282,71 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 let Some(old_off) = g.offsets.get(&c.asset_id) else {
                     continue;
                 };
-                let master = c.source_in - *old_off;
+                let by_sound = c.link.filter(|_| multicam(c)).and_then(|l| clock.get(&l));
+                let master = by_sound.copied().unwrap_or(c.source_in - *old_off);
                 c.source_in = master + new_off;
                 c.asset_id = *angle_asset;
-                // the picture now comes from another camera; it is no longer
-                // linked to the old camera's audio
-                c.link = None;
+                // a plain clip was linked to the old camera's own sound, which
+                // no longer belongs to the picture
+                if !multicam(c) {
+                    c.link = None;
+                }
                 check_source(ctx, c.asset_id, c.kind, c.source_range())?;
+            }
+            join_multicam(seq, *track_id, *sync_group);
+        }
+        Command::SetMulticam {
+            clip_id,
+            sync_group,
+        } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            let c = &mut seq.tracks[ti].clips[ci];
+            if let Some(g) = sync_group {
+                let known = ctx
+                    .sync_groups
+                    .get(g)
+                    .ok_or(EditError::SyncGroupNotFound(*g))?;
+                if c.kind != StreamKind::Video || !known.offsets.contains_key(&c.asset_id) {
+                    return Err(EditError::KindMismatch);
+                }
+            }
+            c.multicam = *sync_group;
+        }
+        Command::ShiftSource { clip_id, delta } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            let c = &mut seq.tracks[ti].clips[ci];
+            c.source_in = c.source_in + *delta;
+            let c = c.clone();
+            check_clip_source(seq, ctx, &c)?;
+        }
+        Command::SetRundown { items } => {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = items.clone();
+            for i in out.iter_mut() {
+                i.title = story_title(&i.title)?;
+                if !seen.insert(i.id) {
+                    return Err(EditError::DuplicateId(i.id));
+                }
+            }
+            seq.rundown = out;
+        }
+        Command::SetSubtitles { subtitles } => {
+            if subtitles
+                .iter()
+                .any(|s| s.range.start.is_negative() || s.range.duration <= Rational::ZERO)
+            {
+                return Err(EditError::InvalidDuration);
+            }
+            seq.subtitles = subtitles.clone();
+            seq.subtitles.sort_by_key(|s| s.range.start);
+        }
+        Command::RemoveMarker { marker_id } => {
+            let n = seq.markers.len();
+            seq.markers.retain(|m| m.id != *marker_id);
+            if seq.markers.len() == n {
+                return Err(EditError::MarkerNotFound(*marker_id));
             }
         }
         Command::CompoundClip {

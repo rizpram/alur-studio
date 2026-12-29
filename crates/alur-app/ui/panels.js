@@ -13,14 +13,24 @@ function assetStatus(a) {
 }
 function renderBin() {
   const q = $('bin-search').value.trim().toLowerCase();
-  const list = S.assets.filter((a) => a.name.toLowerCase().includes(q));
+  const pickBox = $('bin-filter'), was = pickBox.value || 'all';
+  const folders = [...new Set(S.assets.map((a) => a.bin).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (!pickBox.matches(':focus') || !pickBox.options.length) {
+    pickBox.textContent = '';
+    for (const [v, t] of [['all', 'Semua'], ['fav', 'Favorit'], ['video', 'Video'], ['audio', 'Audio'], ...folders.map((f) => ['bin:' + f, f])]) pickBox.append(el('option', { value: v, selected: v === was }, t));
+  }
+  $('bin-names').textContent = '';
+  for (const f of folders) $('bin-names').append(el('option', { value: f }));
+  const want = pickBox.value;
+  const keep = (a) => (want === 'fav' ? a.favorite : want === 'video' ? a.has_video : want === 'audio' ? !a.has_video : want.startsWith('bin:') ? a.bin === want.slice(4) : true);
+  const list = S.assets.filter((a) => a.name.toLowerCase().includes(q) && keep(a));
   const ul = $('bin-list');
   const focus = ul.contains(document.activeElement) ? document.activeElement.dataset.id : null;
   ul.textContent = '';
   $('bin-empty').hidden = S.assets.length > 0;
   $('bin-cols').hidden = list.length === 0;
   $('bin-nomatch').hidden = !(S.assets.length && !list.length);
-  $('bin-nomatch').textContent = `Tidak ada media bernama "${$('bin-search').value.trim()}".`;
+  $('bin-nomatch').textContent = q ? `Tidak ada media bernama "${$('bin-search').value.trim()}"${want === 'all' ? '' : ' di pilihan ini'}.` : want === 'fav' ? 'Belum ada favorit. Pilih media, lalu tekan Favorit.' : 'Tidak ada media di pilihan ini.';
   if (selectedAsset && !assetById(selectedAsset)) selectedAsset = null;
   for (const a of list) {
     const st = assetStatus(a);
@@ -82,6 +92,9 @@ function renderBinDetail() {
   $('target-note').hidden = !!st.gone;
   const to = [a.has_video && trackShort(target.video), a.has_audio && trackShort(target.audio)].filter(Boolean);
   $('target-note').textContent = to.length ? `Tujuan: ${to.join(' dan ')}. Klik nama track untuk menggantinya.` : 'Belum ada track tujuan. Klik nama track, misalnya V1.';
+  $('fav-btn').setAttribute('aria-pressed', String(a.favorite));
+  if (document.activeElement !== $('bin-name') || $('bin-name').dataset.for !== a.id) $('bin-name').value = a.bin || '';
+  $('bin-name').dataset.for = a.id;
   for (const id of ['insert-btn', 'overwrite-btn']) $(id).disabled = a.offline || !to.length;
 }
 function place(overwrite) {
@@ -94,6 +107,9 @@ $('insert-btn').addEventListener('click', () => place(false));
 $('overwrite-btn').addEventListener('click', () => place(true));
 $('retry-btn').addEventListener('click', () => call('retry_proxy', { assetId: selectedAsset }));
 $('bin-search').addEventListener('input', renderBin);
+$('bin-filter').addEventListener('change', renderBin);
+$('fav-btn').addEventListener('click', () => call('set_asset_meta', { assetId: selectedAsset, favorite: !assetById(selectedAsset).favorite }));
+$('bin-name').addEventListener('change', (e) => call('set_asset_meta', { assetId: e.target.dataset.for, bin: e.target.value.trim() }));
 $('import-btn').addEventListener('click', async () => {
   let paths = await pick({ multiple: true, title: 'Impor media' });
   if (!paths) return;
@@ -143,6 +159,16 @@ function renderInspector() {
   facts($('clip-facts'), [['Mulai', tc(cl.start)], ['Durasi', tc(cl.frames)], [cl.compound ? 'Masuk isi' : 'Masuk sumber', tc(cl.source_in)]]);
   $('gain-block').hidden = t.kind !== 'audio';
   if (document.activeElement !== $('gain')) $('gain').value = String(+cl.gain_db.toFixed(2));
+  for (const [id, v] of [['fade-in', cl.fade_in], ['fade-out', cl.fade_out]]) {
+    if (document.activeElement !== $(id)) $(id).value = String(+(v / fpsNum()).toFixed(2));
+    $(id).disabled = t.locked;
+    $(id).max = String(cl.frames / fpsNum());
+  }
+  const from = attrFrom && findClip(attrFrom);
+  $('copy-attr').disabled = !!cl.compound;
+  $('paste-attr').disabled = !from || from.id === cl.id || t.locked || trackOf(from.id).kind !== t.kind;
+  $('paste-attr').textContent = from ? `Tempel setelan dari ${from.name}` : 'Tempel setelan';
+  $('paste-attr').title = from ? '' : 'Salin setelan klip lain dulu';
   $('gain').disabled = t.locked;
   const why = replaceProblem(cl, t);
   const a = selectedAsset && assetById(selectedAsset);
@@ -162,6 +188,16 @@ $('gain').addEventListener('change', (e) => {
   if (Number.isFinite(v)) call('set_clip_gain', { clipId: selectedClip, gainDb: v });
   else renderInspector();
 });
+for (const id of ['fade-in', 'fade-out']) {
+  $(id).addEventListener('change', () => {
+    const [a, b] = ['fade-in', 'fade-out'].map((x) => Math.round(parseFloat($(x).value) * fpsNum()));
+    if (a >= 0 && b >= 0) call('set_clip_fades', { clipId: selectedClip, fadeIn: a, fadeOut: b }).then((r) => r || renderInspector());
+    else renderInspector();
+  });
+}
+let attrFrom = null; // clip whose settings are copied
+$('copy-attr').addEventListener('click', () => { attrFrom = selectedClip; renderInspector(); toast(`Setelan ${findClip(attrFrom).name} disalin. Pilih klip lain, lalu Tempel setelan.`, true); });
+$('paste-attr').addEventListener('click', () => call('copy_attributes', { from: attrFrom, to: [selectedClip] }));
 $('del-clip-btn').addEventListener('click', () => deleteSelected(false));
 $('lock-btn').addEventListener('click', () => {
   const cl = findClip(selectedClip), lock = lockOver(cl.start, cl.start + cl.frames);
@@ -264,8 +300,9 @@ function renderStatus() {
   const run = S.assets.find((a) => a.proxy.state === 'running' && !a.offline);
   const queued = S.assets.filter((a) => a.proxy.state === 'queued').length;
   const failed = S.assets.filter((a) => a.proxy.state === 'failed').length;
+  const job = S.exports.find((j) => j.state === 'running');
   const video = S.assets.some((a) => a.has_video);
-  $('status-proxy').textContent = run ? `Membuat proxy: ${run.name}, ${Math.round(run.proxy.progress * 100)}%${queued ? `, ${queued} antre` : ''}`
+  $('status-proxy').textContent = job ? `Mengekspor ${job.name}, ${Math.floor(job.progress * 100)}%` : run ? `Membuat proxy: ${run.name}, ${Math.round(run.proxy.progress * 100)}%${queued ? `, ${queued} antre` : ''}`
     : queued ? `${queued} proxy antre` : failed ? `${failed} proxy gagal, preview memakai file asli` : video ? 'Semua proxy siap' : '';
   const gone = S.assets.filter((a) => a.offline).length;
   $('status-missing').hidden = !gone;
@@ -282,6 +319,8 @@ function renderWork(w) {
   $('archive-btn').disabled = working;
   if (w && w.kind === 'relink') $('status-work').textContent = `Mencari: ${w.files.toLocaleString('id-ID')} file diperiksa`;
   if (w && w.kind === 'archive') $('status-work').textContent = `Membuat arsip: ${w.name}, ${bytes(w.done)} dari ${bytes(w.total)}`;
+  if (w && w.kind === 'loudness') $('status-work').textContent = `Mengukur loudness, ${Math.floor(w.progress * 100)}%`;
+  if (w && w.kind === 'sync') $('status-work').textContent = `Mencocokkan suara ${w.name}`;
   if (S && S.open) renderStatus();
 }
 $('work-stop').addEventListener('click', () => invoke('stop_work'));

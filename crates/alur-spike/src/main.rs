@@ -167,7 +167,7 @@ fn run(args: &[String]) -> Result<()> {
     for a in std::iter::once(master.clone()).chain(cams.iter().map(|c| c.1.clone())) {
         project.assets.insert(a.id, a);
     }
-    project.sync_groups.insert(group_id, SyncGroup { id: group_id, name: "interview".into(), master_audio: master.id, offsets: offsets.clone(), confidence: conf });
+    project.sync_groups.insert(group_id, SyncGroup { id: group_id, name: "interview".into(), master_audio: master.id, offsets: offsets.clone(), confidence: conf, checks: Default::default() });
 
     // ---------- edit via commands ----------
     let seq = Sequence::new("two-cam edit", Rational::int(25), 1920, 1080, 48_000);

@@ -9,4 +9,5 @@ pub mod model;
 pub mod persist;
 pub mod proposal;
 pub mod render;
+pub mod text;
 pub mod time;

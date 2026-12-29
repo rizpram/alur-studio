@@ -87,30 +87,29 @@ function pollAudio() {
   invoke('audio_pos').then((p) => {
     audioPos = p;
     audioPosAt = performance.now();
-    if (playing) meterInput(p.peak || 0);
+    if (playing && p.levels) meterLevels(p.levels);
   }).finally(() => { audioPolling = false; });
 }
 
-// Master meter, -60 to 0 dBFS. The bar falls 20 dB per second; the line
-// holds the loudest level of this playback.
-let meterDb = -Infinity, meterHold = -Infinity, meterAt = 0;
-function meterInput(peak) {
-  const now = performance.now();
-  const db = peak > 0 ? 20 * Math.log10(peak) : -Infinity;
-  meterDb = Math.max(db, meterDb - (now - meterAt) * 0.02);
-  meterAt = now;
-  meterHold = Math.max(meterHold, db);
+// Master meter, -60 to 0 dBFS, left and right. The bars fall 20 dB per
+// second; the lines hold the loudest level of this playback.
+function clearMeters(holdToo) {
+  for (const m of meterCh.values()) { m.db = [-Infinity, -Infinity]; if (holdToo) m.hold = [-Infinity, -Infinity]; }
+  drawStripMeters();
   drawMeter();
 }
-function resetMeter() { meterDb = -Infinity; drawMeter(); }
 function drawMeter() {
-  const pos = (db) => Math.max(0, Math.min(1, (db + 60) / 60));
-  $('meter-fill').style.transform = `scaleY(${pos(meterDb)})`;
-  $('meter-peak').style.bottom = meterHold > -60 ? `calc(${pos(meterHold) * 100}% - 2px)` : '-2px';
-  const label = meterHold > -60 ? `${meterHold.toFixed(1)} dB` : 'Mono';
-  $('meter-text').textContent = label;
-  $('meter').setAttribute('aria-label', meterHold > -60 ? `Meter master mono, puncak ${label}` : 'Meter master mono');
+  const m = meterCh.get('master'), hold = m ? Math.max(...m.hold) : -Infinity;
+  drawBars($('meter-bars'), m, (db) => (db + 60) / 60);
+  $('meter-text').textContent = hold > -60 ? `${comma(hold)} dB` : 'Stereo';
+  $('meter').setAttribute('aria-label', hold > -60 ? `Meter master stereo, puncak ${comma(hold)} dB` : 'Meter master stereo');
 }
+new ResizeObserver(() => { if (S && S.open) drawMeter(); }).observe($('meter-bars'));
+
+// In to Out, or the whole timeline, over and over.
+let loop = false;
+function setLoop(on) { loop = on; $('loop-btn').setAttribute('aria-pressed', String(on)); }
+$('loop-btn').addEventListener('click', () => { setLoop(!loop); saveLayout(); });
 
 // playback: target frame follows the audio or wall clock; frames that are
 // not ready in time are skipped and counted.
@@ -120,12 +119,14 @@ const PLAY = 'M4 2.5v11L13 8z', PAUSE = 'M4 3h3v10H4zM9 3h3v10H9z';
 function play(dir) {
   if (!S || S.duration_frames === 0) return;
   if (playing === dir) return;
+  if (playing) stop();
+  if (dir === 1 && (playhead >= S.duration_frames - 1 || (loop && playhead >= workRange()[1]))) { playhead = loop ? workRange()[0] : 0; }
   playing = dir;
   playT0 = performance.now();
   playStart = playhead;
   wanted = 0; shownDuringPlay.clear(); lastTarget = -1;
   fetchMs.length = 0; decodeMs.length = 0;
-  meterHold = -Infinity; meterAt = playT0;
+  clearMeters(true);
   audioClock = audioOk && dir === 1;
   audioPos = null;
   if (audioClock) invoke('audio_play', { fromFrame: playhead }).catch((e) => { audioClock = false; toast(String(e)); });
@@ -137,11 +138,12 @@ function stop() {
   if (!playing) return;
   playing = 0;
   if (audioClock) invoke('audio_stop');
-  resetMeter();
+  clearMeters(false);
   $('play-shape').setAttribute('d', PLAY);
   $('play').setAttribute('aria-label', 'Putar');
+  playheadMoved();
   const pq = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.round((s.length - 1) * p))] : null; };
-  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? 1280 : screenCanvas.width, height: nativeViewer ? 720 : screenCanvas.height, fetch_ms_p50: pq(fetchMs, 0.5), fetch_ms_p95: pq(fetchMs, 0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95), audio_clock: audioClock, audio_underruns: audioPos ? audioPos.underruns : null, meter_peak_db: Number.isFinite(meterHold) ? meterHold : null } });
+  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? 1280 : screenCanvas.width, height: nativeViewer ? 720 : screenCanvas.height, fetch_ms_p50: pq(fetchMs, 0.5), fetch_ms_p95: pq(fetchMs, 0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95), audio_clock: audioClock, audio_underruns: audioPos ? audioPos.underruns : null, meter_peak_db: ((h) => (Number.isFinite(h) ? h : null))(Math.max(-Infinity, ...((meterCh.get('master') || {}).hold || []))) } });
 }
 function tick() {
   if (!playing) return;
@@ -158,6 +160,13 @@ function tick() {
     const elapsed = (performance.now() - playT0) / 1000;
     next = playStart + playing * Math.floor(elapsed * fpsNum());
   }
+  const [from, to] = workRange();
+  if (loop && playing === 1 && playStart < to && next >= to) {
+    stop();
+    seek(from);
+    play(1);
+    return;
+  }
   if (next >= S.duration_frames || next < 0) {
     stop();
     seek(next);
@@ -168,6 +177,7 @@ function tick() {
   $('timecode').textContent = tc(playhead);
   if (!inflight) requestFrame(next);
   drawTimeline();
+  playheadMoved();
   requestAnimationFrame(tick);
 }
 
@@ -177,6 +187,8 @@ function seek(k) {
   $('timecode').textContent = tc(playhead);
   drawTimeline();
   requestFrame(playhead);
+  playheadMoved();
+  saveLayout();
 }
 
 $('play').addEventListener('click', () => (playing ? stop() : play(1)));

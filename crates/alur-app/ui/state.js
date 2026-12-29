@@ -56,6 +56,9 @@ function toast(msg, info = false) {
 // Resolves to the new state, or null when the backend refused; the reason
 // is then already on screen.
 async function call(cmd, args) {
+  // a preview still on its way must not arrive after the change it previews
+  draftNext = null;
+  if (draftBusy) await draftBusy;
   try {
     const r = await invoke(cmd, args || {});
     if (r && r.open !== undefined) apply(r);

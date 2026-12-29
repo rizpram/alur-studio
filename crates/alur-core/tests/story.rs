@@ -32,6 +32,9 @@ fn setup() -> (Editor, Id, Id, Id) {
         }],
         proxies: vec![],
         offline: false,
+        bin: String::new(),
+        favorite: false,
+        transcript: vec![],
     };
     let aid = a.id;
     p.assets.insert(aid, a);

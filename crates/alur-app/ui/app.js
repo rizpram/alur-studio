@@ -35,6 +35,7 @@ function apply(snap) {
   $('start').hidden = !!snap.open;
   $('app').hidden = !snap.open;
   if (!snap.open) { $('new-name').focus(); return; }
+  let fresh = false;
   if (targetsFor !== snap.path) {
     targetsFor = snap.path;
     for (const kind of ['video', 'audio']) {
@@ -42,6 +43,7 @@ function apply(snap) {
       target[kind] = t ? t.id : null;
     }
     forgetMedia();
+    fresh = true;
   }
   for (const kind of ['video', 'audio']) if (!snap.tracks.some((t) => t.id === target[kind])) target[kind] = null;
   $('project-name').textContent = snap.project;
@@ -61,8 +63,9 @@ function apply(snap) {
   renderVersions();
   renderStatus();
   updateInOut();
-  relayout();
-  if (!playing) requestFrame(playhead);
+  if (fresh) newProject();
+  else { relayout(); renderScreen(); }
+  if (!playing) { requestFrame(playhead); playheadMoved(); }
 }
 
 // ---------- edit commands ----------
@@ -71,6 +74,7 @@ function updateInOut() {
   $('ripple-btn').disabled = !ok;
   $('ripple-btn').title = ok ? 'Hapus rentang In sampai Out dan rapatkan' : 'Tandai In dan Out dulu (I lalu O)';
   $('inout').textContent = [markIn !== null && 'In ' + tc(markIn), markOut !== null && 'Out ' + tc(markOut)].filter(Boolean).join('  ');
+  saveLayout();
 }
 function setIn() { markIn = playhead; if (markOut !== null && markOut <= markIn) markOut = null; updateInOut(); drawTimeline(); }
 function setOut() { markOut = playhead; if (markIn !== null && markIn >= markOut) markIn = null; updateInOut(); drawTimeline(); }
@@ -130,13 +134,32 @@ function openStoryForm(beat) {
   // the pointer handler that opened the form still has to give up focus
   setTimeout(() => $('story-title').select());
 }
-function closeStoryForm() { $('story-form').hidden = true; tl.focus(); }
+function closeStoryForm(back) { $('story-form').hidden = true; if (back !== false) tl.focus(); }
 $('story-btn').addEventListener('click', () => openStoryForm(null));
-$('story-cancel').addEventListener('click', closeStoryForm);
+$('story-cancel').addEventListener('click', () => closeStoryForm());
 $('story-remove').addEventListener('click', async () => { if (await call('remove_story_beat', { beatId: storyEdit.id })) closeStoryForm(); });
 $('story-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (await call('story_beat', { beatId: storyEdit && storyEdit.id, atFrame: playhead, title: $('story-title').value })) closeStoryForm();
+});
+
+// ---------- markers and subtitles ----------
+function toggleMarker() {
+  const m = S.markers.find((x) => x.at === playhead);
+  return m ? call('remove_marker', { markerId: m.id }) : call('add_marker', { atFrame: playhead, label: '' });
+}
+function jumpMarker(dir) {
+  const at = S.markers.map((m) => m.at).sort((a, b) => a - b);
+  const to = dir > 0 ? at.find((f) => f > playhead) : at.reverse().find((f) => f < playhead);
+  if (to === undefined) { toast(at.length ? `Tidak ada marker ${dir > 0 ? 'setelah' : 'sebelum'} posisi ini.` : 'Belum ada marker. Tekan Shift+M untuk memasangnya.', true); return; }
+  stop(); seek(to);
+}
+$('marker-btn').addEventListener('click', toggleMarker);
+$('subs-btn').addEventListener('click', async () => {
+  const path = await pick({ multiple: false, title: 'Impor subtitle', filters: [{ name: 'Subtitle', extensions: ['srt', 'vtt'] }] });
+  if (!path) return;
+  const r = await call('import_subtitles', { path });
+  if (r) toast(`${r.subtitles.length} baris subtitle masuk ke track T1.`, true);
 });
 
 // ---------- keyboard ----------
@@ -145,7 +168,9 @@ document.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
   const mod = e.ctrlKey || e.metaKey;
   const k = e.key;
-  if (tag === 'input' && e.target.type !== 'range') {
+  if (mod && k >= '1' && k <= '6') { e.preventDefault(); setWorkspace(SCREENS[+k - 1]); return; }
+  if (tag === 'select') return;
+  if (tag === 'textarea' || (tag === 'input' && !['range', 'checkbox'].includes(e.target.type))) {
     if (k !== 'Escape') return;
     e.preventDefault();
     if (e.target.closest('#story-form')) closeStoryForm();
@@ -154,15 +179,17 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   // Space/Enter on a focused button keep their native meaning
-  if (tag === 'button' && (k === ' ' || k === 'Enter')) return;
+  if ((tag === 'button' || e.target.type === 'checkbox') && (k === ' ' || k === 'Enter')) return;
   if (tag === 'input' && k.startsWith('Arrow')) return;
   let handled = true;
-  const low = k.toLowerCase();
+  const low = k.toLowerCase(), editing = ws === 'edit';
   if (mod && low === 'z' && e.shiftKey) call('redo');
   else if (mod && low === 'z') call('undo');
   else if (mod && low === 's') call('save');
   else if (mod) handled = false;
+  else if (ws === 'multicam' && k >= '1' && k <= '4' && !e.shiftKey) switchTo(+k - 1);
   else if (k === ' ') (playing ? stop() : play(1));
+  else if (low === 'l' && e.shiftKey) $('loop-btn').click();
   else if (low === 'l') play(1);
   else if (low === 'k') stop();
   else if (low === 'j') play(-1);
@@ -170,14 +197,25 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'ArrowLeft') { stop(); seek(playhead - (e.shiftKey ? Math.round(fpsNum()) : 1)); }
   else if (k === 'Home') { stop(); seek(0); }
   else if (k === 'End') { stop(); seek(S.duration_frames - 1); }
+  else if (k === 'PageUp') jumpMarker(-1);
+  else if (k === 'PageDown') jumpMarker(1);
+  else if (low === 'i') setIn();
+  else if (low === 'o') setOut();
+  else if (low === 'm' && !e.shiftKey && !document.querySelector('.timeline').hidden) openStoryForm(null);
+  else if (k === '+' || k === '=') zoom(1.6);
+  else if (k === '-') zoom(1 / 1.6);
+  else if (k === '0') zoomFit();
+  else if (k === 'ArrowUp') selectAtPlayhead(-1);
+  else if (k === 'ArrowDown') selectAtPlayhead(1);
+  else if (k === 'Escape') { drag = null; markIn = markOut = null; updateInOut(); select(null); }
+  // cutting and trimming belong to the Edit screen
+  else if (!editing) handled = false;
+  else if (low === 'm') toggleMarker();
   else if (low === 'v') setTool('select');
   else if (low === 'y') setTool('slip');
   else if (low === 'n') setTool('roll');
   else if (low === 'u') setTool('slide');
-  else if (low === 'i') setIn();
-  else if (low === 'o') setOut();
   else if (low === 'b') call('blade', { atFrame: playhead });
-  else if (low === 'm') openStoryForm(null);
   else if (low === 'q') trimToPlayhead('in', e.shiftKey);
   else if (low === 'w') trimToPlayhead('out', e.shiftKey);
   else if (k === 'Delete' || k === 'Backspace') {
@@ -185,17 +223,11 @@ document.addEventListener('keydown', (e) => {
     else if (selectedClip) deleteSelected(e.shiftKey);
     else handled = false;
   }
-  else if (k === 'ArrowUp') selectAtPlayhead(-1);
-  else if (k === 'ArrowDown') selectAtPlayhead(1);
   else if (e.code === 'Comma' || e.code === 'Period') {
     const n = (e.code === 'Comma' ? -1 : 1) * (e.shiftKey ? 10 : 1);
     trimSelected(e.altKey ? 'slip' : 'slide', n);
   }
   else if (e.code === 'BracketLeft' || e.code === 'BracketRight') trimSelected('roll', (e.code === 'BracketLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1));
-  else if (k === '+' || k === '=') zoom(1.6);
-  else if (k === '-') zoom(1 / 1.6);
-  else if (k === '0') zoomFit();
-  else if (k === 'Escape') { drag = null; markIn = markOut = null; updateInOut(); select(null); }
   else handled = false;
   if (handled) e.preventDefault();
 });

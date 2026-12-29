@@ -16,19 +16,26 @@ const FONT = '12px "IBM Plex Sans Condensed"', FONT_BOLD = '600 ' + FONT;
 // stretch to the panel; when even 80 % does not fit, the panel scrolls.
 let rows = [], tlHeight = 0;
 function layout() {
-  const list = [];
-  if (S.subtitles.length) list.push({ subs: true, w: 26 });
+  let list = [];
+  if (S.subtitles.length && ws !== 'multicam' && ws !== 'mix') list.push({ subs: true, w: 26 });
   const video = S.tracks.filter((t) => t.kind === 'video');
   const audio = S.tracks.filter((t) => t.kind === 'audio');
   [...video].reverse().forEach((t) => list.push({ track: t, w: t === video[0] ? 72 : 46 }));
   audio.forEach((t, i) => list.push({ track: t, w: i === 0 ? 66 : 40 }));
-  const free = tlBody.clientHeight - RULER - STORY - ADD_ROW;
-  const total = list.reduce((a, r) => a + r.w, 0);
-  const k = Math.max(0.8, Math.min(1.7, free / total));
+  // the other screens show only the rows their work needs
+  const main = video.find((t) => t.clips.length) || video[0], rowOf = (t) => list.find((r) => r.track === t);
+  if (ws === 'mix') list = list.filter((r) => r.track.kind === 'audio');
+  if (ws === 'deliver') list = list.filter((r) => r.subs || r.track === main);
+  if (ws === 'story') list = list.filter((r) => r.subs || r.track === main || r.track === audio[0]);
+  if (ws === 'multicam') list = [...(angleRows() || [rowOf(main)]), rowOf(audio[0])].filter(Boolean);
+  const addRow = ws === 'edit' ? ADD_ROW : 0;
+  const free = tlBody.clientHeight - RULER - STORY - addRow;
+  const total = list.reduce((a, r) => a + r.w, 0) || 1;
+  const k = Math.max(0.8, Math.min(ws === 'mix' ? 3 : 1.7, free / total));
   let y = RULER + STORY;
   for (const r of list) { r.y = y; r.h = Math.floor(r.w * k); y += r.h; }
   rows = list;
-  tlHeight = Math.max(y + ADD_ROW, tlBody.clientHeight);
+  tlHeight = Math.max(y + addRow, tlBody.clientHeight);
   tl.style.height = tlHeight + 'px';
   $('tl-heads').style.height = tlHeight + 'px';
 }
@@ -57,12 +64,13 @@ function zoom(f, anchor = playhead) {
   scrollFrame = anchor - px / pxPerFrame;
   updateScroll();
   drawTimeline();
+  saveLayout();
 }
-function zoomFit() { fitMode = true; fit(); drawTimeline(); }
+function zoomFit() { fitMode = true; fit(); drawTimeline(); saveLayout(); }
 $('zoom-in').addEventListener('click', () => zoom(1.6));
 $('zoom-out').addEventListener('click', () => zoom(1 / 1.6));
 $('zoom-fit').addEventListener('click', zoomFit);
-$('tl-scroll').addEventListener('input', (e) => { fitMode = false; scrollFrame = +e.target.value; drawTimeline(); });
+$('tl-scroll').addEventListener('input', (e) => { fitMode = false; scrollFrame = +e.target.value; drawTimeline(); saveLayout(); });
 tl.addEventListener('wheel', (e) => {
   if (!S) return;
   if (e.ctrlKey || e.metaKey) {
@@ -104,6 +112,7 @@ async function pumpMedia() {
     }
     drawTimeline();
     renderBinThumbs();
+    renderWaitingThumbs();
   }
   mediaBusy = false;
 }
@@ -147,7 +156,9 @@ function drawWave(c, cl, x0, x1, y, h, w) {
     const f1 = f0 + perFrame / pxPerFrame;
     let m = 0;
     for (let i = Math.max(0, Math.floor(f0)), n = Math.max(i + 1, Math.ceil(f1)); i < n && i < p.length; i += 1) if (p[i] > m) m = p[i];
-    const a = Math.max(0.5, Math.min(1, m / 255 * gain) * amp);
+    const at = px / pxPerFrame + scrollFrame - cl.start;
+    const fade = Math.min(1, cl.fade_in ? at / cl.fade_in : 1, cl.fade_out ? (cl.frames - at) / cl.fade_out : 1);
+    const a = Math.max(0.5, Math.min(1, m / 255 * gain * Math.max(0, fade)) * amp);
     c.rect(px, mid - a, 1, 2 * a);
   }
   c.fill();
@@ -187,6 +198,13 @@ function drawClip(c, t, cl, r, w) {
     c.fillStyle = COL['clip-audio'];
     c.fillRect(x0, y, Math.min(room, c.measureText(cl.name).width) + 10, 17);
   }
+  if (cl.fade_in || cl.fade_out) {
+    c.strokeStyle = COL.text; c.lineWidth = 1;
+    c.beginPath();
+    if (cl.fade_in) { c.moveTo(x0, y + h); c.lineTo(x0 + cl.fade_in * pxPerFrame, y); }
+    if (cl.fade_out) { c.moveTo(x1 - cl.fade_out * pxPerFrame, y); c.lineTo(x1, y + h); }
+    c.stroke();
+  }
   label(c, cl.name, tx, y + 13, room);
   if (cl.compound && h > 30) label(c, `Compound, ${cl.compound} klip`, tx, y + 27, room);
   if (isVideo && h > 44 && room > 60 && lockOver(cl.start, cl.start + cl.frames)) {
@@ -221,7 +239,7 @@ function drawGhost(c, w) {
   c.strokeStyle = COL.accent; c.lineWidth = 2; c.setLineDash([5, 3]);
   for (const r of rows) {
     if (!r.track) continue;
-    for (const x of r.track.clips) {
+    for (const x of rowClips(r)) {
       if (x.id !== cl.id && !(cl.link && x.link === cl.link)) continue;
       let s = x.start, n = x.frames;
       if (op === 'in') { s += d; n -= d; } else if (op === 'in_ripple') n -= d;
@@ -239,6 +257,9 @@ function drawGhost(c, w) {
   c.fillStyle = COL['on-accent']; c.fillText(text, x + 5, y + 13);
   c.font = FONT;
 }
+
+// On the Multicam screen each camera has its own row over the same track.
+function rowClips(r) { return r.track ? (r.angle ? r.track.clips.filter((c) => c.asset_id === r.angle) : r.track.clips) : []; }
 
 let drawQueued = false;
 function drawTimeline() {
@@ -264,6 +285,12 @@ function paintTimeline() {
     c.fillRect(xOf(f), 4, 1, RULER - 4);
     c.fillText(step < 25 ? tc(f) : tc(f).slice(0, 8), xOf(f) + 5, 15);
   }
+  for (const m of S.markers) {
+    const x = xOf(m.at);
+    if (x < -5 || x > w + 5) continue;
+    c.fillStyle = COL.text;
+    c.beginPath(); c.moveTo(x - 4, RULER - 9); c.lineTo(x + 4, RULER - 9); c.lineTo(x + 4, RULER - 4); c.lineTo(x, RULER); c.lineTo(x - 4, RULER - 4); c.fill();
+  }
   drawStory(c, w);
   for (const r of rows) {
     c.fillStyle = COL.gap; c.fillRect(0, r.y + r.h - 1, w, 1);
@@ -276,14 +303,18 @@ function paintTimeline() {
       }
       continue;
     }
-    for (const cl of r.track.clips) drawClip(c, r.track, cl, r, w);
+    if (r.angle) {
+      c.fillStyle = '#2c3339';
+      for (const cl of r.track.clips) if (cl.multicam && cl.asset_id !== r.angle) c.fillRect(xOf(cl.start), r.y, cl.frames * pxPerFrame - 1, r.h - 1);
+    }
+    for (const cl of rowClips(r)) drawClip(c, r.track, cl, r, w);
     if (r.track.locked) { c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(0, r.y, w, r.h - 1); }
   }
   // selection last, so a neighbour never covers the outline
   const sel = selectedClip && findClip(selectedClip);
   if (sel) {
     c.strokeStyle = COL.accent; c.lineWidth = 2;
-    for (const r of rows) for (const cl of r.track ? r.track.clips : []) {
+    for (const r of rows) for (const cl of rowClips(r)) {
       if (cl.id === sel.id || (sel.link && cl.link === sel.link)) c.strokeRect(xOf(cl.start) + 1, r.y + 1, Math.max(1, cl.frames * pxPerFrame - 3), r.h - 3);
     }
   }
@@ -323,6 +354,10 @@ function renderHeads() {
   place(el('div', { className: 'tl-head label-row' }, 'Alur cerita'), RULER, STORY);
   for (const r of rows) {
     if (r.subs) { place(el('div', { className: 'tl-head label-row' }, 'T1 Teks'), r.y, r.h); continue; }
+    if (r.angle) {
+      place(el('div', { className: 'tl-head label-row' }, el('b', {}, r.name), el('span', { className: 'role', title: r.role }, r.role)), r.y, r.h);
+      continue;
+    }
     const t = r.track, sp = t.name.indexOf(' ');
     const name = sp < 0 ? t.name : t.name.slice(0, sp), role = sp < 0 ? '' : t.name.slice(sp + 1);
     const btn = (key, text, pressed, title, fn, cls) => {
@@ -348,7 +383,9 @@ function renderHeads() {
     head.append(btn('lock', lockIcon(t.locked), t.locked, 'Kunci', () => call('set_track', { trackId: t.id, locked: !t.locked })));
     place(head, r.y, r.h);
   }
-  const last = rows[rows.length - 1];
+  if (focus) for (const b of box.querySelectorAll('button')) if (b.dataset.key === focus) b.focus();
+  if (ws !== 'edit') return;
+  const last = rows[rows.length - 1] || { y: RULER + STORY, h: 0 };
   const add = el('div', { className: 'tl-head add' });
   for (const [video, text] of [[true, '+ Video'], [false, '+ Audio']]) {
     const b = el('button', { type: 'button', title: `Tambah track ${video ? 'video' : 'audio'}` }, text);
@@ -360,7 +397,7 @@ function renderHeads() {
   if (focus) for (const b of box.querySelectorAll('button')) if (b.dataset.key === focus) b.focus();
 }
 function relayout() {
-  if (!S || !S.open) return;
+  if (!S || !S.open || !tlBody.clientWidth) return;
   layout();
   renderHeads();
   if (fitMode) fit(); else updateScroll();
@@ -379,7 +416,7 @@ function hit(e) {
   const h = { x, y, f: frameAtX(x), track: row && row.track, clip: null, edge: null };
   if (!h.track) return h;
   let best = EDGE + 1;
-  for (const cl of h.track.clips) {
+  for (const cl of rowClips(row)) {
     const a = xOf(cl.start), b = xOf(cl.start + cl.frames);
     if (x >= a && x < b) h.clip = cl;
     const reach = Math.min(EDGE, (b - a) / 4);

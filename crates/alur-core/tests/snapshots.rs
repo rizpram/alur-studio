@@ -32,6 +32,9 @@ fn asset(name: &str, secs: i64) -> Asset {
         }],
         proxies: vec![],
         offline: false,
+        bin: String::new(),
+        favorite: false,
+        transcript: vec![],
     }
 }
 

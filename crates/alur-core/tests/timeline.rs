@@ -57,6 +57,9 @@ fn asset(name: &str, secs: i64) -> Asset {
         ],
         proxies: vec![],
         offline: false,
+        bin: String::new(),
+        favorite: false,
+        transcript: vec![],
     }
 }
 
@@ -101,6 +104,7 @@ fn fixture() -> Fx {
             master_audio: rec_id,
             offsets,
             confidence: BTreeMap::new(),
+            checks: BTreeMap::new(),
         },
     );
     let seq = Sequence::new("main", s(25), 1920, 1080, 48000);
@@ -1458,4 +1462,69 @@ fn expand_trims_to_visible_window_and_refuses_overlap() {
 
 fn s0() -> Rational {
     Rational::ZERO
+}
+
+#[test]
+fn multicam_switches_keep_sound_linked_and_heal_when_switched_back() {
+    let mut fx = fixture();
+    let (vc, ac) = (new_id(), new_id());
+    let spec = |clip_id, track_id, asset_id, kind, source_in| ClipSpec {
+        clip_id,
+        track_id,
+        asset_id,
+        kind,
+        source_in,
+    };
+    let place = Command::PlaceClips {
+        clips: vec![
+            spec(vc, fx.v1, fx.cam_a, StreamKind::Video, s(1) + r(3, 2)),
+            spec(ac, fx.a1, fx.rec, StreamKind::Audio, s(1)),
+        ],
+        at: s(0),
+        duration: s(20),
+        mode: PlaceMode::Insert,
+    };
+    let mark = Command::SetMulticam {
+        clip_id: vc,
+        sync_group: Some(fx.group),
+    };
+    let angle = |fx: &Fx, cam, a, b| Command::SelectAngle {
+        track_id: fx.v1,
+        range: TimeRange::from_bounds(s(a), s(b)),
+        sync_group: fx.group,
+        angle_asset: cam,
+    };
+    let run = |fx: &mut Fx, c| {
+        fx.ed
+            .commit(tx(fx.seq, Origin::User, c))
+            .map(|_| ())
+    };
+    run(&mut fx, vec![place, mark]).unwrap();
+    let first = seq(&fx).clone();
+    let c = angle(&fx, fx.cam_b, 5, 20);
+    run(&mut fx, vec![c]).unwrap();
+    let c = angle(&fx, fx.cam_a, 12, 20);
+    run(&mut fx, vec![c]).unwrap();
+    {
+        let sq = seq(&fx);
+        let (v, a) = (&sq.track(fx.v1).unwrap().clips, &sq.track(fx.a1).unwrap().clips);
+        assert_eq!((v.len(), a.len()), (3, 3));
+        for (x, y) in v.iter().zip(a) {
+            assert!(x.link.is_some() && x.link == y.link && x.range() == y.range());
+            assert_eq!(y.source_in, y.start + s(1), "master sound never moves");
+        }
+        assert_eq!(v[1].source_in, s(5) + s(1) - r(1, 4));
+        let plan = render::plan(sq);
+        assert!(plan.audio[1].joined_in && plan.audio[1].joined_out);
+    }
+    // back to one camera: the cuts disappear again
+    let c = angle(&fx, fx.cam_a, 5, 12);
+    run(&mut fx, vec![c]).unwrap();
+    assert_eq!(seq(&fx).tracks, first.tracks);
+    // a picture without a sync group cannot become multicam
+    let bad = Command::SetMulticam {
+        clip_id: ac,
+        sync_group: Some(fx.group),
+    };
+    assert!(run(&mut fx, vec![bad]).is_err());
 }

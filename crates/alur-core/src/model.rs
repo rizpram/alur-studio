@@ -62,6 +62,13 @@ pub struct Asset {
     pub proxies: Vec<ProxyVariant>,
     #[serde(default)]
     pub offline: bool,
+    /// Folder in the media panel; empty = none.
+    #[serde(default)]
+    pub bin: String,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub transcript: Vec<TranscriptLine>,
 }
 
 impl Asset {
@@ -213,6 +220,26 @@ pub struct StoryBeat {
     pub title: String,
 }
 
+/// One planned part of the story, from the script or rundown. A story
+/// section with the same id is the recorded version of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RundownItem {
+    pub id: Id,
+    pub title: String,
+    #[serde(default)]
+    pub note: String,
+    /// planned length in seconds
+    #[serde(default)]
+    pub target_s: Option<u32>,
+}
+
+/// What is said in a recording, with source times.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptLine {
+    pub range: TimeRange,
+    pub text: String,
+}
+
 /// Crop position for one output ratio, 0..1 along each axis (0.5 = centre).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reframe {
@@ -233,6 +260,10 @@ pub struct SyncGroup {
     /// Confidence 0..1 per asset reported by the sync analysis.
     #[serde(default)]
     pub confidence: BTreeMap<Id, f32>,
+    /// How far the offset is off at the start, middle and end of the
+    /// overlap, in seconds, as measured.
+    #[serde(default)]
+    pub checks: BTreeMap<Id, Vec<f32>>,
 }
 
 /// Content of a compound clip: its own tracks, timed from zero.
@@ -271,6 +302,8 @@ pub struct Sequence {
     #[serde(default)]
     pub story: Vec<StoryBeat>,
     #[serde(default)]
+    pub rundown: Vec<RundownItem>,
+    #[serde(default)]
     pub master: Master,
     /// How the picture is framed in ratios other than the sequence's own.
     #[serde(default)]
@@ -301,6 +334,7 @@ impl Sequence {
             subtitles: vec![],
             markers: vec![],
             story: vec![],
+            rundown: vec![],
             master: Master::default(),
             reframes: vec![],
             nested: BTreeMap::new(),

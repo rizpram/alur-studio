@@ -1,0 +1,246 @@
+// Story screen: rundown on the left, what is said on the timeline in the
+// middle, pauses that can be tightened on the right.
+'use strict';
+
+let transcripts = {}, transcriptsFor = null, rdEdit = null, finding = false;
+async function loadTranscripts() {
+  const key = S.path + S.assets.map((a) => a.id + a.transcript).join();
+  if (key === transcriptsFor) return;
+  transcriptsFor = key;
+  transcripts = await invoke('get_transcript').catch(() => ({}));
+  renderStory();
+}
+// Sections in story order, then planned parts without footage in place.
+function sections() {
+  const out = S.story.map((b, i) => ({ id: b.id, title: b.title, n: i + 1, start: b.start, end: i + 1 < S.story.length ? S.story[i + 1].start : Math.max(S.duration_frames, b.start), plan: S.rundown.find((r) => r.id === b.id) }));
+  S.rundown.forEach((r, i) => {
+    if (S.story.some((b) => b.id === r.id)) return;
+    const before = S.rundown.slice(0, i).reverse().find((x) => out.some((o) => o.id === x.id));
+    out.splice(before ? out.findIndex((o) => o.id === before.id) + 1 : 0, 0, { id: r.id, title: r.title, plan: r, missing: true });
+  });
+  return out;
+}
+
+// ---------- rundown ----------
+function renderRundown() {
+  const list = sections(), ol = $('rd-list');
+  const focus = ol.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  ol.textContent = '';
+  $('rd-empty').hidden = S.rundown.length > 0;
+  $('rd-gaps').hidden = !list.some((s) => s.missing);
+  let want = 0, have = 0;
+  list.forEach((s, i) => {
+    const secs = s.missing ? 0 : Math.round((s.end - s.start) / fpsNum());
+    if (s.plan && s.plan.target_s) want += s.plan.target_s;
+    have += secs;
+    const here = !s.missing && playhead >= s.start && playhead < s.end;
+    const lock = !s.missing && lockOver(s.start, s.end);
+    const b = el('button', { type: 'button', className: `rd-row${here ? ' here' : ''}${rdEdit === s.id ? ' current' : ''}` },
+      s.missing ? el('span', { className: 'muted' }, String(i + 1)) : el('b', {}, String(i + 1)), el('span', {}, s.title), el('span', { className: 'muted' }, s.plan && s.plan.target_s ? String(s.plan.target_s) : ''), el('span', {}, String(secs)),
+      el('span', { className: s.missing ? 'error' : 'muted' }, s.missing ? 'Belum ada rekaman' : lock ? 'Ada, terkunci' : 'Ada'));
+    b.dataset.id = s.id;
+    b.addEventListener('click', () => { if (!s.missing) { stop(); seek(s.start); } openRundown(s.plan ? s.id : null); });
+    ol.append(el('li', {}, b));
+    if (focus === s.id) b.focus({ preventScroll: true });
+  });
+  const n = S.rundown.length, gone = list.filter((s) => s.missing).length;
+  $('rd-note').textContent = n ? `Target dan isi dalam detik. ${n} bagian, ${gone ? `${gone} belum punya rekaman` : 'semua sudah punya rekaman'}.` : '';
+  $('quotes-total').textContent = want ? `${have} dari target ${want} detik` : have ? `${have} detik` : '';
+}
+function openRundown(id) {
+  rdEdit = id;
+  const r = S.rundown.find((x) => x.id === id);
+  $('rd-form').hidden = !r;
+  if (r) { $('rd-title').value = r.title; $('rd-target').value = r.target_s ?? ''; $('rd-text').value = r.note; }
+  renderRundown();
+}
+async function putRundown(items) { return call('set_rundown', { items }); }
+$('rd-add').addEventListener('click', async () => {
+  const r = await putRundown([...S.rundown, { id: null, title: 'Bagian baru', note: '', target_s: null }]);
+  if (r) { openRundown(r.rundown[r.rundown.length - 1].id); $('rd-title').select(); }
+});
+$('rd-import').addEventListener('click', async () => {
+  const path = await pick({ multiple: false, title: 'Impor naskah', filters: [{ name: 'Naskah', extensions: ['txt', 'md', 'csv'] }] });
+  if (!path) return;
+  openRundown(null);
+  const r = await call('import_rundown', { path });
+  if (r) toast(`${r.rundown.length} bagian diimpor. Urungkan untuk kembali ke rundown sebelumnya.`, true);
+});
+$('rd-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const t = parseInt($('rd-target').value, 10);
+  const title = $('rd-title').value.trim(), id = rdEdit;
+  const ok = await putRundown(S.rundown.map((r) => (r.id === id ? { ...r, title, note: $('rd-text').value.trim(), target_s: t > 0 ? t : null } : r)));
+  // the section on the timeline carries the same name
+  const beat = ok && S.story.find((b) => b.id === id);
+  if (beat && beat.title !== title) await call('story_beat', { beatId: id, atFrame: beat.start, title });
+});
+function moveRundown(d) {
+  const i = S.rundown.findIndex((r) => r.id === rdEdit), j = i + d;
+  if (i < 0 || j < 0 || j >= S.rundown.length) return;
+  const list = [...S.rundown];
+  [list[i], list[j]] = [list[j], list[i]];
+  putRundown(list);
+}
+$('rd-up').addEventListener('click', () => moveRundown(-1));
+$('rd-down').addEventListener('click', () => moveRundown(1));
+$('rd-close').addEventListener('click', () => openRundown(null));
+$('rd-remove').addEventListener('click', async () => { const id = rdEdit; openRundown(null); if (await putRundown(S.rundown.filter((r) => r.id !== id))) toast('Bagian dihapus dari rundown. Klipnya tetap di timeline.', true); });
+$('rd-gaps').addEventListener('click', async () => {
+  const folder = await pick({ directory: true, multiple: false, title: 'Folder untuk daftar rekaman kurang' });
+  if (!folder) return;
+  const p = await call('save_gaps', { folder });
+  if (p) toast(`Daftar disimpan di ${p}`, true);
+});
+
+// ---------- quotes ----------
+// Lines spoken in the clips of a section, once per recording, in timeline
+// order; the first audio track wins, then the picture.
+function linesIn(s) {
+  const out = [];
+  const tracks = [S.tracks.find((t) => t.kind === 'audio'), ...S.tracks.filter((t) => t.kind === 'video')].filter(Boolean);
+  const taken = [];
+  for (const t of tracks) for (const c of t.clips) {
+    const lines = transcripts[c.asset_id];
+    if (!lines || c.compound || c.start >= s.end || c.start + c.frames <= s.start) continue;
+    const fps = fpsNum(), a = c.source_in / fps, b = (c.source_in + c.frames) / fps;
+    for (const [from, to, text] of lines) {
+      if (to <= a || from >= b) continue;
+      const at = c.start + Math.round((Math.max(from, a) - a) * fps);
+      if (at < s.start || at >= s.end || taken.some((x) => Math.abs(x - at) < 2)) continue;
+      taken.push(at);
+      out.push({ at, text, clip: c, src: from });
+    }
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+function renderQuotes() {
+  const ul = $('quote-list');
+  if (finding) { renderFind(); return; }
+  ul.textContent = '';
+  const list = sections();
+  const any = S.assets.some((a) => a.transcript);
+  $('quotes-empty').textContent = list.length ? '' : 'Susunan kutipan muncul setelah ada rundown atau bagian cerita. Tekan Tambah bagian di kiri, atau M di layar Edit.';
+  list.forEach((s, i) => {
+    const li = el('li', { className: `quote${s.missing ? ' gap' : ''}${!s.missing && playhead >= s.start && playhead < s.end ? ' here' : ''}` });
+    const lines = s.missing ? [] : linesIn(s);
+    const top = !s.missing && (lines[0] ? lines[0].clip : null);
+    const v = !s.missing && S.tracks.filter((t) => t.kind === 'video').map((t) => clipAt(t, s.start)).filter(Boolean).pop();
+    const h = el('h3', {}, el('b', {}, String(i + 1)), s.title);
+    if (top) h.append(el('span', { className: 'tnum' }, `${top.name} ${tc(Math.round(lines[0].src * fpsNum()))}`));
+    const body = el('div', {}, h);
+    if (lines.length) {
+      const p = el('p');
+      for (const l of lines) {
+        const b = el('button', { type: 'button', className: 'say', title: `Putar dari ${tc(l.at)}` }, l.text);
+        b.addEventListener('click', () => { stop(); seek(l.at); });
+        p.append(b, ' ');
+      }
+      body.append(p);
+    } else body.append(el('p', { className: s.missing ? 'error' : 'muted' }, s.missing ? 'Belum ada rekaman untuk bagian ini.' : any ? 'Tidak ada ucapan yang tertulis di transkrip untuk bagian ini.' : 'Impor transkrip rekaman untuk melihat ucapannya di sini.'));
+    li.append(thumbCanvas(v && !v.offline ? v.thumb : null), body);
+    if (s.missing && any) {
+      const b = el('button', { type: 'button' }, 'Cari di transkrip');
+      b.addEventListener('click', () => { setFinding(true); $('find-section').value = s.id; $('find-text').value = ''; renderFind(); $('find-text').focus(); });
+      li.append(b);
+    } else li.append(el('span', { className: 'muted tnum' }, s.missing ? '' : `${Math.round((s.end - s.start) / fpsNum())} dtk`));
+    ul.append(li);
+  });
+  renderWaitingThumbs();
+}
+function setFinding(on) {
+  finding = on;
+  $('find-toggle').setAttribute('aria-pressed', String(on));
+  $('find-box').hidden = !on;
+  if (on) {
+    const keep = $('find-section').value;
+    $('find-section').textContent = '';
+    sections().forEach((s, i) => $('find-section').append(el('option', { value: s.id, selected: s.id === keep }, `${i + 1} ${s.title}`)));
+    const tr = $('tr-asset'), was = tr.value;
+    tr.textContent = '';
+    for (const a of S.assets.filter((x) => x.has_audio)) tr.append(el('option', { value: a.id, selected: a.id === was }, a.transcript ? `${a.name}, ${a.transcript} baris` : `${a.name}, belum ada transkrip`));
+    $('tr-import').disabled = !tr.options.length;
+  }
+  renderQuotes();
+}
+function renderFind() {
+  const q = $('find-text').value.trim().toLowerCase(), ul = $('quote-list');
+  ul.textContent = '';
+  const hits = [];
+  for (const a of S.assets) for (const l of transcripts[a.id] || []) if (!q || l[2].toLowerCase().includes(q)) hits.push([a, l]);
+  const any = Object.keys(transcripts).length;
+  $('quotes-empty').textContent = !any ? 'Belum ada transkrip. Pilih rekamannya, lalu impor file .srt atau .vtt dari rekaman itu.' : !hits.length ? `Tidak ada ucapan yang memuat "${$('find-text').value.trim()}".` : hits.length > 200 ? `Menampilkan 200 dari ${hits.length} kalimat. Ketik kata untuk mempersempit.` : '';
+  for (const [a, [from, to, text]] of hits.slice(0, 200)) {
+    const p = el('p');
+    const i = q ? text.toLowerCase().indexOf(q) : -1;
+    if (i < 0) p.textContent = text; else p.append(text.slice(0, i), el('mark', {}, text.slice(i, i + q.length)), text.slice(i + q.length));
+    const add = el('button', { type: 'button', disabled: !$('find-section').options.length || a.offline }, 'Tambahkan');
+    add.addEventListener('click', async () => {
+      const id = $('find-section').value;
+      const r = await call('add_quote', { assetId: a.id, fromS: from, toS: to, section: id, videoTrack: target.video, audioTrack: target.audio });
+      if (r) toast(`Ditambahkan ke ${$('find-section').selectedOptions[0].textContent}.`, true);
+    });
+    ul.append(el('li', { className: 'quote' }, thumbCanvas(a.has_video && !a.offline ? { asset: a.id, frame: Math.round(from * fpsNum()) } : null),
+      el('div', {}, el('h3', {}, a.name, el('span', { className: 'tnum' }, `${tc(Math.round(from * fpsNum()))}, ${comma(to - from)} dtk`)), p), add));
+  }
+  renderWaitingThumbs();
+}
+$('find-toggle').addEventListener('click', () => setFinding(!finding));
+$('find-text').addEventListener('input', renderFind);
+$('tr-import').addEventListener('click', async () => {
+  const id = $('tr-asset').value;
+  const path = await pick({ multiple: false, title: 'Impor transkrip', filters: [{ name: 'Teks berwaktu', extensions: ['srt', 'vtt'] }] });
+  if (path && await call('import_transcript', { assetId: id, path })) { await loadTranscripts(); setFinding(true); }
+});
+
+// ---------- pauses ----------
+let pauses = null, pausesFor = null;
+function renderPauses() {
+  const ul = $('pause-list');
+  if (pauses && pausesFor !== S.revision) pauses = null;
+  ul.textContent = '';
+  $('pause-cut').hidden = !pauses || !pauses.length;
+  $('pause-sum').textContent = '';
+  if (!pauses) return;
+  if (!pauses.length) { $('pause-sum').textContent = 'Tidak ada jeda sepanjang itu.'; return; }
+  for (const p of pauses) {
+    const c = el('input', { type: 'checkbox', checked: p.on });
+    c.addEventListener('change', () => { p.on = c.checked; sumPauses(); });
+    const n = beatAt(p.start);
+    const go = el('button', { type: 'button', className: 'link', title: 'Lihat di timeline' }, `${n >= 0 ? `Bagian ${n + 1}, ` : ''}${tc(p.start)}`);
+    go.addEventListener('click', (e) => { e.preventDefault(); stop(); seek(Math.max(0, p.start - Math.round(fpsNum()))); });
+    ul.append(el('li', {}, el('label', {}, c, go, el('span', { className: 'tnum muted' }, `${comma((p.end - p.start) / fpsNum())} dtk`))));
+  }
+  sumPauses();
+}
+function sumPauses() {
+  const on = pauses.filter((p) => p.on), d = on.reduce((a, p) => a + p.end - p.start, 0);
+  $('pause-sum').textContent = on.length ? `${tc(S.duration_frames)} jadi ${tc(S.duration_frames - d)}.` : 'Pilih minimal satu jeda.';
+  $('pause-cut').disabled = !on.length;
+}
+$('pause-find').addEventListener('click', async () => {
+  const min = parseFloat($('pause-min').value);
+  if (!(min >= 0.6)) { toast('Isi minimal 0,6 detik.'); return; }
+  $('pause-find').disabled = true;
+  const rev = S.revision;
+  const r = await call('find_pauses', { minS: min });
+  $('pause-find').disabled = false;
+  if (!r) return;
+  pauses = r.map((p) => ({ ...p, on: true })); pausesFor = rev;
+  renderPauses();
+});
+$('pause-cut').addEventListener('click', async () => {
+  const n = pauses.filter((p) => p.on);
+  if (await call('cut_pauses', { ranges: n.map((p) => [p.start, p.end]) })) { toast(`${n.length} jeda dipotong. Urungkan mengembalikan semuanya.`, true); seek(playhead); }
+});
+
+let storyHere = -2;
+function renderStory() {
+  if (ws !== 'story') return;
+  loadTranscripts();
+  if (rdEdit && !S.rundown.some((r) => r.id === rdEdit)) { rdEdit = null; $('rd-form').hidden = true; }
+  storyHere = beatAt(playhead);
+  renderRundown(); renderQuotes(); renderPauses();
+}
+screens.story.render = renderStory;
+screens.story.moved = () => { const n = beatAt(playhead); if (n !== storyHere) { storyHere = n; renderRundown(); if (!finding) renderQuotes(); } };

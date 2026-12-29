@@ -20,20 +20,26 @@
   </main>
 
   <!-- Edit workspace -->
-  <div id="app" class="app" hidden>
+  <div id="app" class="app" data-ws="edit" hidden>
     <header class="topbar">
       <span class="brand">Alur Studio</span>
       <span class="project" id="project-name"></span>
       <nav class="screens" aria-label="Layar kerja">
-        <span class="screen-tab" aria-current="page">Edit</span>
+        <button type="button" class="screen-tab" data-ws="story" title="Susun cerita (Ctrl+1)">Story</button>
+        <button type="button" class="screen-tab" data-ws="edit" title="Potong dan susun klip (Ctrl+2)">Edit</button>
+        <button type="button" class="screen-tab" data-ws="multicam" title="Pilih kamera (Ctrl+3)">Multicam</button>
+        <button type="button" class="screen-tab" data-ws="color" title="Samakan warna (Ctrl+4)">Color</button>
+        <button type="button" class="screen-tab" data-ws="mix" title="Seimbangkan suara (Ctrl+5)">Mix</button>
+        <button type="button" class="screen-tab" data-ws="deliver" title="Buat file jadi (Ctrl+6)">Deliver</button>
       </nav>
       <span class="save-state" id="save-state" aria-live="polite"></span>
     </header>
 
-    <section class="bin" aria-labelledby="bin-title">
+    <section class="bin" data-only="edit" aria-labelledby="bin-title">
       <div class="panel-head"><h2 id="bin-title">Media</h2></div>
       <div class="bin-tools">
         <input type="search" id="bin-search" placeholder="Cari nama" aria-label="Cari media menurut nama">
+        <select id="bin-filter" aria-label="Tampilkan media dari"></select>
         <button type="button" id="import-btn">Impor</button>
       </div>
       <div class="bin-cols" id="bin-cols" aria-hidden="true"><span>Nama</span><span>Durasi</span><span>Status</span></div>
@@ -50,15 +56,157 @@
           <button type="button" id="relink-file-btn" hidden>Pilih file</button>
         </div>
         <p id="target-note" class="muted"></p>
+        <div class="row">
+          <button type="button" id="fav-btn" aria-pressed="false">Favorit</button>
+          <label class="bin-folder">Folder <input id="bin-name" list="bin-names" autocomplete="off" maxlength="60" placeholder="Tanpa folder"></label>
+          <datalist id="bin-names"></datalist>
+        </div>
       </div>
     </section>
 
-    <section class="viewer" aria-label="Program">
-      <div class="panel-head"><h2>Program</h2></div>
-      <div class="screen">
-        <canvas id="screen" width="640" height="360"></canvas>
-        <p id="screen-note" class="screen-note" hidden></p>
+    <section class="rundown" data-only="story" aria-labelledby="rundown-title">
+      <div class="panel-head"><h2 id="rundown-title">Rundown</h2></div>
+      <div class="scroll">
+        <div class="rd-row rd-cols muted" aria-hidden="true"><span></span><span>Bagian</span><span>Target</span><span>Isi</span><span>Rekaman</span></div>
+        <ol id="rd-list" class="plain"></ol>
+        <p id="rd-empty" class="empty">Belum ada rundown. Impor naskah .txt, .md, atau .csv, atau tambahkan bagian satu per satu.</p>
+        <p id="rd-note" class="muted pad"></p>
+        <div class="row pad">
+          <button type="button" id="rd-import">Impor naskah</button>
+          <button type="button" id="rd-add">Tambah bagian</button>
+          <button type="button" id="rd-gaps">Simpan daftar rekaman kurang</button>
+        </div>
       </div>
+      <form id="rd-form" class="inline-form pad edge" hidden>
+        <label for="rd-title">Nama bagian</label><input id="rd-title" autocomplete="off" maxlength="120" required>
+        <label for="rd-target">Target (detik)</label><input id="rd-target" type="number" min="0" max="86400" step="1">
+        <label for="rd-text">Naskah atau catatan</label><textarea id="rd-text" rows="4"></textarea>
+        <div class="row">
+          <button type="submit">Simpan bagian</button>
+          <button type="button" id="rd-up" title="Pindah ke atas di rundown">Naikkan</button>
+          <button type="button" id="rd-down" title="Pindah ke bawah di rundown">Turunkan</button>
+          <button type="button" id="rd-remove">Hapus</button>
+          <button type="button" id="rd-close">Tutup</button>
+        </div>
+      </form>
+    </section>
+    <section class="quotes" data-only="story" aria-labelledby="quotes-title">
+      <div class="panel-head"><h2 id="quotes-title">Susunan kutipan</h2>
+        <span class="head-end"><span id="quotes-total" class="muted tnum"></span><button type="button" id="find-toggle" aria-pressed="false">Cari di transkrip</button></span></div>
+      <div id="find-box" class="find-box pad edge-b" hidden>
+        <div class="row">
+          <input type="search" id="find-text" placeholder="Kata yang diucapkan" aria-label="Cari kata di transkrip">
+          <label>Tambah ke <select id="find-section"></select></label>
+        </div>
+        <div class="row">
+          <select id="tr-asset" aria-label="Rekaman untuk transkrip"></select>
+          <button type="button" id="tr-import">Impor transkrip .srt atau .vtt</button>
+        </div>
+      </div>
+      <div class="scroll" id="quotes-scroll"><ul id="quote-list" class="plain"></ul><p id="quotes-empty" class="empty"></p></div>
+    </section>
+    <section class="pauses" data-only="story" aria-labelledby="pauses-title">
+      <div class="panel-head"><h2 id="pauses-title">Jeda panjang</h2></div>
+      <div class="scroll pad stack">
+        <p class="muted">Bagian sunyi di track dialog, diukur di komputer ini. Bagian yang terkunci dilewati.</p>
+        <div class="field"><label for="pause-min">Minimal (dtk)</label><input id="pause-min" type="number" min="0.6" max="10" step="0.1" value="1"></div>
+        <button type="button" id="pause-find">Cari jeda</button>
+        <ul id="pause-list" class="plain"></ul>
+        <p id="pause-sum" class="muted" aria-live="polite"></p>
+        <button type="button" id="pause-cut" hidden>Potong jeda terpilih</button>
+      </div>
+    </section>
+
+    <section class="cams" data-only="multicam" aria-labelledby="cams-title">
+      <div class="panel-head"><h2 id="cams-title">Kamera</h2><span class="head-note muted">Klik atau tekan 1 sampai 4, juga saat diputar</span></div>
+      <div id="cam-grid" class="cam-grid"></div>
+    </section>
+    <section class="sync" data-only="multicam" aria-labelledby="sync-title">
+      <div class="panel-head"><h2 id="sync-title">Sinkronisasi</h2></div>
+      <div class="scroll pad stack">
+        <div id="group-box" class="stack">
+          <label id="group-pick" class="field">Grup <select id="group-select"></select></label>
+          <p><span class="muted">Acuan suara</span><br><strong id="sync-master"></strong></p>
+          <ul id="sync-list" class="plain"></ul>
+          <button type="button" id="mc-place">Taruh di timeline</button>
+          <div class="row"><button type="button" id="group-new">Grup baru</button><button type="button" id="group-remove">Hapus grup</button></div>
+        </div>
+        <form id="group-form" class="stack" hidden>
+          <p class="muted">Pilih rekaman suara utama dan kamera yang merekam acara yang sama. Posisinya dicocokkan dari suara.</p>
+          <label class="inline-form">Acuan suara <select id="group-master"></select></label>
+          <fieldset id="group-cams"><legend>Kamera, paling banyak 4</legend></fieldset>
+          <div class="row"><button type="submit" id="group-go">Sinkronkan lewat suara</button><button type="button" id="group-cancel">Batal</button></div>
+        </form>
+        <p id="group-empty" class="muted"></p>
+      </div>
+    </section>
+
+    <section class="strip" data-only="color" aria-labelledby="strip-title">
+      <div class="panel-head"><h2 id="strip-title">Alur cerita</h2>
+        <span class="head-end"><button type="button" id="copy-same"></button><button type="button" id="copy-all">Salin ke semua klip</button></span></div>
+      <ol id="strip-list" class="plain strip-list"></ol>
+    </section>
+    <section class="scopes" data-only="color" aria-labelledby="scope-title">
+      <div class="panel-head"><h2 id="scope-title">Scope</h2><span class="head-note muted">RGB parade</span></div>
+      <div class="scope-body">
+        <canvas id="parade" width="600" height="256" role="img" aria-label="RGB parade frame ini"></canvas>
+        <div class="vector-row"><canvas id="vector" width="256" height="256" role="img" aria-label="Vectorscope frame ini"></canvas>
+          <p><strong>Vectorscope</strong><br><span class="muted">Garis terang menandai arah warna kulit.</span></p></div>
+      </div>
+    </section>
+    <section class="grade" data-only="color" aria-label="Alat warna">
+      <div class="g-wheels"><div class="panel-head"><h2>Koreksi utama</h2>
+        <span class="head-end"><button type="button" id="compare-btn" aria-pressed="false">Bandingkan</button><button type="button" id="grade-on" aria-pressed="true">Aktif</button><button type="button" id="grade-reset">Atur ulang</button></span></div>
+        <div id="wheels" class="wheels"></div></div>
+      <div class="g-basic"><div class="panel-head"><h2>Dasar</h2></div><div id="basic" class="basic"></div></div>
+      <div class="g-curve"><div class="panel-head"><h2>Kurva</h2><button type="button" id="curve-reset" class="head-end">Luruskan</button></div>
+        <canvas id="curve" tabindex="0" width="300" height="180" aria-label="Kurva terang. Panah kiri dan kanan memilih titik, panah atas dan bawah menggesernya."></canvas></div>
+      <div class="g-lut"><div class="panel-head"><h2>LUT</h2></div><div class="scroll pad"><ul id="lut-list" class="plain"></ul><button type="button" id="lut-import">Impor LUT</button></div></div>
+      <p id="grade-none" class="grade-none muted"></p>
+    </section>
+
+    <section class="mixer" data-only="mix" aria-label="Mixer"><div id="strips" class="strips"></div></section>
+    <section class="loud" data-only="mix" aria-labelledby="loud-title">
+      <div class="panel-head"><h2 id="loud-title">Loudness</h2><button type="button" id="loud-btn" class="head-end">Ukur</button></div>
+      <div class="scroll pad">
+        <dl class="facts wide" id="loud-facts"></dl>
+        <label class="field">Target <select id="loud-target"><option value="-14">Web, -14 LUFS</option><option value="-16">Podcast, -16 LUFS</option><option value="-23">Siaran, -23 LUFS</option></select></label>
+        <p id="loud-note" class="muted"></p>
+      </div>
+    </section>
+    <section class="fx" data-only="mix" aria-labelledby="fx-title">
+      <div class="panel-head"><h2 id="fx-title">Efek</h2><button type="button" id="fx-bypass" class="head-end" aria-pressed="false">Dengar tanpa efek</button></div>
+      <div class="scroll pad" id="fx-body"></div>
+    </section>
+
+    <section class="versions" data-only="deliver" aria-labelledby="ver-title">
+      <div class="panel-head"><h2 id="ver-title">Versi yang dibuat</h2></div>
+      <ul id="ver-list" class="plain scroll"></ul>
+    </section>
+    <section class="settings" data-only="deliver" aria-labelledby="set-title">
+      <div class="panel-head"><h2 id="set-title"></h2></div>
+      <div class="scroll pad">
+        <div id="set-fields" class="set-fields"></div>
+        <button type="button" id="queue-btn"></button>
+        <p id="queue-why" class="error" aria-live="polite"></p>
+      </div>
+    </section>
+    <section class="checks" data-only="deliver" aria-labelledby="chk-title">
+      <div class="panel-head"><h2 id="chk-title">Cek sebelum ekspor</h2><button type="button" id="chk-again" class="head-end">Cek ulang</button></div>
+      <ul id="chk-list" class="plain scroll pad"></ul>
+    </section>
+    <section class="queue" data-only="deliver" aria-labelledby="q-title">
+      <div class="panel-head"><h2 id="q-title">Antrean ekspor</h2><button type="button" id="q-clear" class="head-end">Bersihkan yang selesai</button></div>
+      <div class="scroll"><ul id="q-list" class="plain"></ul><p id="q-empty" class="empty">Antrean kosong. Centang versi di kiri, lalu masukkan ke antrean.</p></div>
+    </section>
+
+    <section class="viewer" aria-label="Program">
+      <div class="panel-head"><h2 id="viewer-title">Program</h2><span class="head-end muted" id="viewer-info"></span></div>
+      <div class="stage"><div class="screen">
+        <canvas id="screen" width="640" height="360"></canvas>
+        <div id="compare" class="compare" role="slider" tabindex="0" aria-label="Batas sebelum dan sesudah koreksi" aria-valuemin="0" aria-valuemax="100" hidden><span class="cmp-a">Sebelum</span><span class="cmp-b">Sesudah</span></div>
+        <p id="screen-note" class="screen-note" hidden></p>
+      </div><div id="frames" class="frames" data-only="deliver"></div></div>
       <div class="transport">
         <span class="timecode" id="timecode" aria-live="off">00:00:00:00</span>
         <div class="transport-keys">
@@ -66,11 +214,11 @@
           <button type="button" id="play" title="Putar atau jeda (Spasi)" aria-label="Putar"><svg viewBox="0 0 16 16" aria-hidden="true"><path id="play-shape" class="solid" d="M4 2.5v11L13 8z"/></svg></button>
           <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 6 5-6 5zM4 3v10"/></svg></button>
         </div>
-        <span class="muted tnum"><button type="button" id="quality-btn"></button> <span id="duration"></span></span>
+        <span class="muted tnum"><button type="button" id="loop-btn" aria-pressed="false" title="Ulangi rentang In sampai Out, atau seluruh timeline (Shift+L)">Ulang</button> <button type="button" id="quality-btn"></button> <span id="duration"></span></span>
       </div>
     </section>
 
-    <aside class="inspector" aria-label="Setelan">
+    <aside class="inspector" data-only="edit" aria-label="Setelan">
       <div class="panel-head tabs" role="tablist" aria-label="Setelan">
         <button type="button" role="tab" id="tab-clip" aria-controls="pane-clip" aria-selected="true">Klip</button>
         <button type="button" role="tab" id="tab-versions" aria-controls="pane-versions" aria-selected="false" tabindex="-1">Versi</button>
@@ -96,6 +244,8 @@
           <div id="gain-block">
             <h4>Suara</h4>
             <div class="field"><label for="gain">Volume (dB)</label><input id="gain" type="number" min="-60" max="24" step="0.5"></div>
+            <div class="field"><label for="fade-in">Fade masuk (dtk)</label><input id="fade-in" type="number" min="0" step="0.1"></div>
+            <div class="field"><label for="fade-out">Fade keluar (dtk)</label><input id="fade-out" type="number" min="0" step="0.1"></div>
           </div>
           <h4>Tindakan</h4>
           <div class="stack">
@@ -108,6 +258,8 @@
             </form>
             <button type="button" id="compound-btn">Jadikan compound</button>
             <button type="button" id="expand-btn" hidden>Buka compound</button>
+            <button type="button" id="copy-attr" title="Volume dan fade untuk klip suara, koreksi warna untuk klip gambar">Salin setelan</button>
+            <button type="button" id="paste-attr">Tempel setelan</button>
             <button type="button" id="lock-btn">Kunci dari Alur AI</button>
             <button type="button" id="del-clip-btn" title="Hapus tanpa merapatkan (Delete)">Hapus klip</button>
           </div>
@@ -152,6 +304,8 @@
         </div>
         <span class="inout tnum" id="inout"></span>
         <div class="tools end" role="group" aria-label="Tampilan timeline">
+          <button type="button" id="marker-btn" title="Pasang atau cabut marker di playhead. Page Up dan Page Down melompat antar marker.">Marker <kbd>Shift+M</kbd></button>
+          <button type="button" id="subs-btn" title="Impor subtitle .srt atau .vtt, menggantikan yang ada">Impor subtitle</button>
           <button type="button" id="story-btn" title="Mulai bagian cerita baru di playhead">Bagian baru <kbd>M</kbd></button>
           <button type="button" id="zoom-out" title="Perkecil (minus)" aria-label="Perkecil timeline">&minus;</button>
           <button type="button" id="zoom-in" title="Perbesar (plus)" aria-label="Perbesar timeline">+</button>
@@ -175,8 +329,8 @@
         <input type="range" id="tl-scroll" class="tl-scroll" min="0" max="0" value="0" aria-label="Geser timeline">
       </div>
       <div class="meter" id="meter" role="img" aria-label="Meter master">
-        <div class="meter-bar"><div id="meter-fill"></div><div id="meter-peak"></div></div>
-        <span id="meter-text" class="tnum">Mono</span>
+        <canvas id="meter-bars" width="28" height="100"></canvas>
+        <span id="meter-text" class="tnum">Stereo</span>
       </div>
     </section>
 
@@ -196,6 +350,12 @@
   <script src="viewer.js"></script>
   <script src="timeline.js"></script>
   <script src="panels.js"></script>
+  <script src="screens.js"></script>
+  <script src="color.js"></script>
+  <script src="mix.js"></script>
+  <script src="deliver.js"></script>
+  <script src="multicam.js"></script>
+  <script src="story.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

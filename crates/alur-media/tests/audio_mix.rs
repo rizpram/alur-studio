@@ -95,6 +95,7 @@ fn a_missing_file_plays_as_silence_until_it_is_relinked() {
     mix.set_source(id, gone.clone());
     let back = mix.render(&p, at, 1920).unwrap();
     assert!(back.iter().all(|v| (v - 0.5).abs() < 0.01), "{:?}", &back[..4]);
+    drop(mix); // Windows refuses to delete a file that is still open
     std::fs::remove_file(gone).unwrap();
 }
 
@@ -131,6 +132,7 @@ fn stereo_pan_faders_and_fades_reach_the_output() {
     near(at(3.5), (0.2 + 0.1, 0.05));
     let stem = mix.render_stem(&p, 1, 2 * RATE as i64 + 100, 64).unwrap();
     near((stem[0], stem[1]), (0.2, 0.0));
+    drop(mix);
     for f in [pa, pb] {
         std::fs::remove_file(f).unwrap();
     }
@@ -151,5 +153,6 @@ fn cuts_do_not_click_and_unbroken_sound_stays_unbroken() {
     p.audio[1].joined_in = true;
     let v = mix.render(&p, RATE as i64, 2 * RATE as usize).unwrap();
     assert!(v.iter().all(|x| (x - 0.5).abs() < 1e-3), "a blade cut must not be heard");
+    drop(mix);
     std::fs::remove_file(path).unwrap();
 }
