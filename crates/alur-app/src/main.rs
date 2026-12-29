@@ -154,6 +154,17 @@ fn snapshot(st: &AppState) -> Value {
             })
         })
         .collect();
+    let snaps: Vec<Value> = s
+        .editor
+        .snapshots(s.seq)
+        .into_iter()
+        .map(|n| {
+            json!({
+                "id": n.id, "name": n.name, "note": n.note,
+                "created_unix": n.created_unix, "revision": n.revision,
+            })
+        })
+        .collect();
     json!({
         "open": true,
         "project": s.editor.project.name,
@@ -167,6 +178,7 @@ fn snapshot(st: &AppState) -> Value {
         "save_error": s.last_save_error,
         "assets": assets,
         "tracks": tracks,
+        "snapshots": snaps,
     })
 }
 
@@ -651,6 +663,52 @@ fn save(app: tauri::AppHandle, st: S) -> Value {
     save_now(&app);
     notify(&app);
     snapshot(&st)
+}
+
+#[tauri::command]
+fn create_snapshot(
+    app: tauri::AppHandle,
+    st: S,
+    name: String,
+    note: Option<String>,
+) -> Result<Value, String> {
+    {
+        let mut g = st.session.lock().unwrap();
+        let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
+        let seq = s.seq;
+        s.editor.create_snapshot(seq, &name, note).map_err(err)?;
+        s.dirty = true;
+    }
+    save_now(&app);
+    notify(&app);
+    Ok(snapshot(&st))
+}
+
+#[tauri::command]
+fn restore_snapshot(app: tauri::AppHandle, st: S, snapshot_id: Id) -> Result<Value, String> {
+    {
+        let mut g = st.session.lock().unwrap();
+        let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
+        s.editor.restore_snapshot(snapshot_id).map_err(err)?;
+        s.dirty = true;
+    }
+    // a restore is not a journal entry; persist the whole manifest now
+    save_now(&app);
+    notify(&app);
+    Ok(snapshot(&st))
+}
+
+#[tauri::command]
+fn delete_snapshot(app: tauri::AppHandle, st: S, snapshot_id: Id) -> Result<Value, String> {
+    {
+        let mut g = st.session.lock().unwrap();
+        let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
+        s.editor.delete_snapshot(snapshot_id).map_err(err)?;
+        s.dirty = true;
+    }
+    save_now(&app);
+    notify(&app);
+    Ok(snapshot(&st))
 }
 
 #[tauri::command]
@@ -1251,6 +1309,9 @@ fn main() {
             undo,
             redo,
             save,
+            create_snapshot,
+            restore_snapshot,
+            delete_snapshot,
             report_metrics,
             take_metrics,
             viewer_info,
