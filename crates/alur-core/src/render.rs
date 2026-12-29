@@ -2,6 +2,7 @@
 //! Compound clips are expanded recursively so preview/export see the media
 //! inside them at the right place and source offset.
 
+use crate::look::{Grade, Master, TrackFx};
 use crate::model::{Id, Sequence, StreamKind, Track};
 use crate::time::{time_to_frame, Rational, Time};
 use serde::Serialize;
@@ -14,6 +15,17 @@ pub struct VideoSegment {
     /// None = black/gap
     pub asset_id: Option<Id>,
     pub source_in: Time,
+    /// corrections from the inside out (a clip, then the compound around it)
+    pub grades: Vec<Grade>,
+}
+
+/// Volume ramp over a stretch of the timeline.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Fade {
+    pub start: Time,
+    pub end: Time,
+    pub fade_in: Time,
+    pub fade_out: Time,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -23,7 +35,21 @@ pub struct AudioSegment {
     pub duration: Time,
     pub asset_id: Id,
     pub source_in: Time,
+    /// clip volume; the track fader is in `RenderPlan::tracks`
     pub gain_db: f32,
+    pub fades: Vec<Fade>,
+    /// the sound carries on unbroken from the previous / into the next
+    /// segment, so its edge needs no click guard
+    pub joined_in: bool,
+    pub joined_out: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct TrackMix {
+    pub index: usize,
+    pub gain_db: f32,
+    pub pan: f32,
+    pub fx: TrackFx,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -32,6 +58,9 @@ pub struct RenderPlan {
     pub total_frames: i64,
     pub video: Vec<VideoSegment>,
     pub audio: Vec<AudioSegment>,
+    /// audio tracks, first one keys the ducking
+    pub tracks: Vec<TrackMix>,
+    pub master: Master,
 }
 
 #[derive(Clone, Copy)]
@@ -55,8 +84,11 @@ struct Flat {
     enabled: bool,
     muted: bool,
     solo: bool,
+    fades: Vec<Fade>,
+    grades: Vec<Grade>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect(
     seq: &Sequence,
     tracks: &[Track],
@@ -64,6 +96,8 @@ fn collect(
     offset: Time,
     window: Option<(Time, Time)>,
     acc: Acc,
+    fades: &[Fade],
+    grades: &[Grade],
     out: &mut Vec<Flat>,
 ) {
     for t in tracks {
@@ -71,7 +105,8 @@ fn collect(
         let base = Acc {
             muted: acc.muted || t.muted,
             solo: acc.solo || t.solo,
-            gain_db: acc.gain_db + t.gain_db,
+            // the outermost faders are applied by the mixer, after effects
+            gain_db: acc.gain_db + if window.is_some() { t.gain_db } else { 0.0 },
             track_index: idx,
             ..acc
         };
@@ -91,6 +126,22 @@ fn collect(
                 gain_db: base.gain_db + c.gain_db,
                 ..base
             };
+            let mut fades = fades.to_vec();
+            if c.fade_in > Rational::ZERO || c.fade_out > Rational::ZERO {
+                fades.push(Fade {
+                    start: offset + c.start,
+                    end: offset + c.end(),
+                    fade_in: c.fade_in,
+                    fade_out: c.fade_out,
+                });
+            }
+            let mut looks: Vec<Grade> = c
+                .grade
+                .iter()
+                .filter(|g| !g.is_neutral())
+                .cloned()
+                .collect();
+            looks.extend_from_slice(grades);
             match c.nested {
                 None => out.push(Flat {
                     kind: c.kind,
@@ -103,6 +154,8 @@ fn collect(
                     enabled: here.enabled,
                     muted: here.muted,
                     solo: here.solo,
+                    fades,
+                    grades: looks,
                 }),
                 Some(nid) => {
                     let Some(ns) = seq.nested.get(&nid) else {
@@ -116,6 +169,8 @@ fn collect(
                         inner_offset,
                         Some((source_in, source_in + duration)),
                         here,
+                        &fades,
+                        &looks,
                         out,
                     );
                 }
@@ -146,6 +201,8 @@ fn flatten(seq: &Sequence) -> Vec<Flat> {
         Rational::ZERO,
         None,
         acc,
+        &[],
+        &[],
         &mut out,
     );
     out
@@ -184,6 +241,7 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
             source_in: clip
                 .map(|c| c.source_in + (a - c.start))
                 .unwrap_or(Rational::ZERO),
+            grades: clip.map(|c| c.grades.clone()).unwrap_or_default(),
         };
         if seg.frames > 0 {
             video.push(seg);
@@ -202,12 +260,44 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
             asset_id: c.asset_id,
             source_in: c.source_in,
             gain_db: c.gain_db,
+            fades: c.fades.clone(),
+            joined_in: false,
+            joined_out: false,
         });
     }
+    for i in 0..audio.len() {
+        let a: &AudioSegment = &audio[i];
+        let (end, source_end) = (a.start + a.duration, a.source_in + a.duration);
+        let next = audio.iter().position(|b| {
+            b.track_index == a.track_index
+                && b.asset_id == a.asset_id
+                && b.start == end
+                && b.source_in == source_end
+                && b.gain_db == a.gain_db
+        });
+        if let Some(j) = next {
+            audio[i].joined_out = true;
+            audio[j].joined_in = true;
+        }
+    }
+    let tracks = seq
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind == StreamKind::Audio)
+        .map(|(index, t)| TrackMix {
+            index,
+            gain_db: t.gain_db,
+            pan: t.pan,
+            fx: t.fx.clone(),
+        })
+        .collect();
     RenderPlan {
         frame_rate: fps,
         total_frames: total,
         video,
         audio,
+        tracks,
+        master: seq.master,
     }
 }

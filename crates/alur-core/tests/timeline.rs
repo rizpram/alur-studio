@@ -1300,6 +1300,10 @@ fn nesting_rejects_duplicates_and_cycles() {
         gain_db: 0.0,
         enabled: true,
         nested: Some(outer),
+        fade_in: Rational::ZERO,
+        fade_out: Rational::ZERO,
+        grade: None,
+        multicam: None,
     };
     cyclic.nested.get_mut(&outer).unwrap().tracks[0]
         .clips

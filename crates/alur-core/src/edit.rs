@@ -1,6 +1,7 @@
 //! Timeline commands. Every change to a sequence goes through `Command`,
 //! which is also the allowlist that AI proposals are restricted to.
 
+use crate::look::{Grade, Master, TrackFx};
 use crate::model::*;
 use crate::time::{is_on_frame_boundary, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -103,6 +104,35 @@ pub enum Command {
         clip_id: Id,
         gain_db: f32,
     },
+    /// Sound fades from the clip's edges; linked clips are left alone.
+    SetClipFades {
+        clip_id: Id,
+        fade_in: Time,
+        fade_out: Time,
+    },
+    /// `None` removes the correction.
+    SetClipGrade {
+        clip_id: Id,
+        grade: Option<Grade>,
+    },
+    /// Copy look and sound settings (not the cut) from one clip to others.
+    /// Colour goes to picture clips, volume and fades to sound clips.
+    CopyAttributes {
+        from: Id,
+        to: Vec<Id>,
+    },
+    SetTrackMix {
+        track_id: Id,
+        gain_db: Option<f32>,
+        pan: Option<f32>,
+        fx: Option<TrackFx>,
+    },
+    SetMaster {
+        master: Master,
+    },
+    SetReframe {
+        reframe: Reframe,
+    },
     SetTrackState {
         track_id: Id,
         locked: Option<bool>,
@@ -180,6 +210,12 @@ impl Command {
             Command::RippleDelete { .. } => "ripple_delete",
             Command::DeleteClip { .. } => "delete_clip",
             Command::SetClipGain { .. } => "set_clip_gain",
+            Command::SetClipFades { .. } => "set_clip_fades",
+            Command::SetClipGrade { .. } => "set_clip_grade",
+            Command::CopyAttributes { .. } => "copy_attributes",
+            Command::SetTrackMix { .. } => "set_track_mix",
+            Command::SetMaster { .. } => "set_master",
+            Command::SetReframe { .. } => "set_reframe",
             Command::SetTrackState { .. } => "set_track_state",
             Command::SelectAngle { .. } => "select_angle",
             Command::CompoundClip { .. } => "compound_clip",
@@ -259,6 +295,8 @@ pub enum EditError {
     StoryBeatNotFound(Id),
     #[error("a story section already starts at this frame")]
     StoryBeatTaken,
+    #[error("a setting is out of range")]
+    BadSetting,
     #[error("story section title is empty")]
     EmptyTitle,
     #[error("invariant broken: {0}")]
@@ -407,6 +445,8 @@ fn split_track_at(track: &mut Track, t: Time, link_map: &mut HashMap<Id, Id>) {
                 .or_insert_with(|| derive_id(l, &format!("split@{t:?}")))
         });
         track.clips[i].duration = left_d;
+        track.clips[i].fade_out = Rational::ZERO;
+        right.fade_in = Rational::ZERO;
         track.clips.insert(i + 1, right);
     }
 }
@@ -693,6 +733,10 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     gain_db: 0.0,
                     enabled: true,
                     nested: None,
+                    fade_in: Rational::ZERO,
+                    fade_out: Rational::ZERO,
+                    grade: None,
+                    multicam: None,
                 };
                 let t = seq.track_mut(s.track_id).unwrap();
                 insert_sorted(t, clip)?;
@@ -966,6 +1010,98 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             seq.tracks[ti].clips[ci].gain_db = *gain_db;
         }
+        Command::SetClipFades {
+            clip_id,
+            fade_in,
+            fade_out,
+        } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            let c = &mut seq.tracks[ti].clips[ci];
+            if fade_in.is_negative() || fade_out.is_negative() || *fade_in + *fade_out > c.duration
+            {
+                return Err(EditError::BadSetting);
+            }
+            c.fade_in = *fade_in;
+            c.fade_out = *fade_out;
+        }
+        Command::SetClipGrade { clip_id, grade } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            if seq.tracks[ti].kind != StreamKind::Video {
+                return Err(EditError::KindMismatch);
+            }
+            if grade.as_ref().is_some_and(|g| !g.valid()) {
+                return Err(EditError::BadSetting);
+            }
+            seq.tracks[ti].clips[ci].grade = grade.clone();
+        }
+        Command::CopyAttributes { from, to } => {
+            let src = seq
+                .clip(*from)
+                .ok_or(EditError::ClipNotFound(*from))?
+                .clone();
+            check_group_unlocked(seq, to)?;
+            for id in to {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let c = &mut seq.tracks[ti].clips[ci];
+                if c.kind != src.kind {
+                    return Err(EditError::KindMismatch);
+                }
+                if c.kind == StreamKind::Video {
+                    c.grade = src.grade.clone();
+                } else {
+                    c.gain_db = src.gain_db;
+                    // a shorter clip keeps its fades from overlapping
+                    let half = c.duration.div(Rational::int(2));
+                    c.fade_in = src.fade_in.min(half);
+                    c.fade_out = src.fade_out.min(half);
+                }
+            }
+        }
+        Command::SetTrackMix {
+            track_id,
+            gain_db,
+            pan,
+            fx,
+        } => {
+            let t = seq
+                .track_mut(*track_id)
+                .ok_or(EditError::TrackNotFound(*track_id))?;
+            if t.kind != StreamKind::Audio {
+                return Err(EditError::KindMismatch);
+            }
+            if gain_db.is_some_and(|g| !(-96.0..=12.0).contains(&g))
+                || pan.is_some_and(|p| !(-1.0..=1.0).contains(&p))
+                || fx.as_ref().is_some_and(|f| !f.valid())
+            {
+                return Err(EditError::BadSetting);
+            }
+            if let Some(g) = gain_db {
+                t.gain_db = *g;
+            }
+            if let Some(p) = pan {
+                t.pan = *p;
+            }
+            if let Some(f) = fx {
+                t.fx = f.clone();
+            }
+        }
+        Command::SetMaster { master } => {
+            if !master.valid() {
+                return Err(EditError::BadSetting);
+            }
+            seq.master = *master;
+        }
+        Command::SetReframe { reframe } => {
+            let ok = |v: f32| (0.0..=1.0).contains(&v);
+            if reframe.width == 0 || reframe.height == 0 || !ok(reframe.x) || !ok(reframe.y) {
+                return Err(EditError::BadSetting);
+            }
+            let same = |r: &Reframe| r.width == reframe.width && r.height == reframe.height;
+            seq.reframes.retain(|r| !same(r));
+            seq.reframes.push(reframe.clone());
+        }
         Command::SetTrackState {
             track_id,
             locked,
@@ -1083,6 +1219,8 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                             muted: false,
                             solo: false,
                             gain_db: 0.0,
+                            pan: 0.0,
+                            fx: TrackFx::default(),
                             clips: vec![],
                         });
                         inner_tracks.len() - 1
@@ -1131,6 +1269,10 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 gain_db: 0.0,
                 enabled: first.enabled,
                 nested: Some(*compound_id),
+                fade_in: Rational::ZERO,
+                fade_out: Rational::ZERO,
+                grade: None,
+                multicam: None,
             };
             insert_sorted(&mut seq.tracks[owner_ti], compound)?;
         }

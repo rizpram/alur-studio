@@ -4,6 +4,7 @@
 
 pub mod edit;
 pub mod history;
+pub mod look;
 pub mod model;
 pub mod persist;
 pub mod proposal;

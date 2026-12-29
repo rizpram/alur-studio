@@ -2,7 +2,7 @@
 //! sample, across seeks and block-by-block reads, for WAV and AAC sources.
 
 use alur_core::model::new_id;
-use alur_core::render::{AudioSegment, RenderPlan};
+use alur_core::render::{AudioSegment, Fade, RenderPlan, TrackMix};
 use alur_core::time::Rational;
 use alur_media::audio::AudioMix;
 use alur_media::{fixture, verify};
@@ -36,7 +36,9 @@ fn plan(asset: alur_core::model::Id) -> RenderPlan {
         frame_rate: Rational::int(25),
         total_frames: 500,
         video: vec![],
-        audio: vec![AudioSegment { track_index: 1, start: Rational::int(2), duration: Rational::int(15), asset_id: asset, source_in: Rational::int(1), gain_db: 0.0 }],
+        audio: vec![AudioSegment { track_index: 1, start: Rational::int(2), duration: Rational::int(15), asset_id: asset, source_in: Rational::int(1), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
+        tracks: vec![],
+        master: Default::default(),
     }
 }
 
@@ -50,9 +52,10 @@ fn check(path: PathBuf, markers: &[i64], tol: i64) {
     assert!(!expect.is_empty());
 
     // 1. block-by-block, one video frame (1920 samples) at a time, from 0
+    let left = |v: Vec<f32>| -> Vec<f32> { v.chunks(2).map(|f| f[0]).collect() };
     let mut all = vec![];
     for b in 0..(18 * RATE as i64 / 1920) {
-        all.extend(mix.render(&p, b * 1920, 1920).unwrap());
+        all.extend(left(mix.render(&p, b * 1920, 1920).unwrap()));
     }
     // silence before the clip starts
     assert!(all[..2 * RATE as usize - 10].iter().all(|v| *v == 0.0), "{path:?}: audio before clip start");
@@ -65,7 +68,7 @@ fn check(path: PathBuf, markers: &[i64], tol: i64) {
     // 2. jump backwards and forwards: each marker read in isolation
     for e in expect.iter().rev() {
         let start = e - RATE as i64 / 4;
-        let block = mix.render(&p, start, RATE as usize / 2).unwrap();
+        let block = left(mix.render(&p, start, RATE as usize / 2).unwrap());
         let f = verify::find_markers(&block, RATE);
         assert_eq!(f.len(), 1, "{path:?}: one marker near {e}");
         assert!((start + f[0] - e).abs() <= tol, "{path:?}: after seek marker at {}, expected {e}", start + f[0]);
@@ -93,4 +96,60 @@ fn a_missing_file_plays_as_silence_until_it_is_relinked() {
     let back = mix.render(&p, at, 1920).unwrap();
     assert!(back.iter().all(|v| (v - 0.5).abs() < 0.01), "{:?}", &back[..4]);
     std::fs::remove_file(gone).unwrap();
+}
+
+fn wav(name: &str, ch: u16, x: &[f32]) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("alur-{name}-{}.wav", std::process::id()));
+    fixture::write_wav(&p, RATE, ch, x).unwrap();
+    p
+}
+
+fn seg(asset: alur_core::model::Id, track: usize, start: i64, len: i64, src: i64) -> AudioSegment {
+    let int = Rational::int;
+    AudioSegment { track_index: track, start: int(start), duration: int(len), asset_id: asset, source_in: int(src), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }
+}
+
+#[test]
+fn stereo_pan_faders_and_fades_reach_the_output() {
+    let n = 6 * RATE as usize;
+    let stereo: Vec<f32> = (0..n).flat_map(|_| [0.4, 0.1]).collect();
+    let (a, b) = (new_id(), new_id());
+    let (pa, pb) = (wav("stereo", 2, &stereo), wav("mono", 1, &vec![0.2; n]));
+    let mut mix = AudioMix::new(RATE);
+    mix.set_source(a, pa.clone());
+    mix.set_source(b, pb.clone());
+    let mut p = plan(a);
+    p.master.limiter_db = None;
+    p.audio = vec![seg(a, 0, 0, 4, 0), seg(b, 1, 0, 4, 0)];
+    p.audio[1].fades = vec![Fade { start: Rational::ZERO, end: Rational::int(4), fade_in: Rational::int(2), fade_out: Rational::int(1) }];
+    p.tracks = vec![TrackMix { index: 0, gain_db: -6.0206, ..Default::default() }, TrackMix { index: 1, pan: -1.0, ..Default::default() }];
+    let v = mix.render(&p, 0, 4 * RATE as usize).unwrap();
+    let at = |s: f64| { let i = (s * RATE as f64) as usize * 2; (v[i], v[i + 1]) };
+    let near = |x: (f32, f32), y: (f32, f32)| assert!((x.0 - y.0).abs() < 2e-3 && (x.1 - y.1).abs() < 2e-3, "{x:?} {y:?}");
+    near(at(1.0), (0.2 + 0.1, 0.05)); // mono half faded in, all on the left
+    near(at(2.5), (0.2 + 0.2, 0.05));
+    near(at(3.5), (0.2 + 0.1, 0.05));
+    let stem = mix.render_stem(&p, 1, 2 * RATE as i64 + 100, 64).unwrap();
+    near((stem[0], stem[1]), (0.2, 0.0));
+    for f in [pa, pb] {
+        std::fs::remove_file(f).unwrap();
+    }
+}
+
+#[test]
+fn cuts_do_not_click_and_unbroken_sound_stays_unbroken() {
+    let id = new_id();
+    let path = wav("dc", 1, &vec![0.5; 6 * RATE as usize]);
+    let mut mix = AudioMix::new(RATE);
+    mix.set_source(id, path.clone());
+    let mut p = plan(id);
+    p.audio = vec![seg(id, 0, 0, 2, 0), seg(id, 0, 2, 2, 2)];
+    let jump = |v: &[f32]| v.chunks(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
+    let v = mix.render(&p, RATE as i64, 4 * RATE as usize).unwrap();
+    assert!(jump(&v) < 0.01, "{}", jump(&v));
+    p.audio[0].joined_out = true;
+    p.audio[1].joined_in = true;
+    let v = mix.render(&p, RATE as i64, 2 * RATE as usize).unwrap();
+    assert!(v.iter().all(|x| (x - 0.5).abs() < 1e-3), "a blade cut must not be heard");
+    std::fs::remove_file(path).unwrap();
 }

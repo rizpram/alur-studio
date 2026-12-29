@@ -86,7 +86,9 @@ pub fn make_proxy_with_progress(src: &Path, out_dir: &Path, codec: ProxyCodec, h
     let mut child = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i"])
         .arg(src)
-        .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &format!("scale=-2:{height}:flags=bilinear")])
+        // JPEG frames are always read back as BT.601 full range, so convert to
+        // it here; other codecs keep the source's matrix
+        .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &format!("scale=-2:{height}:flags=bilinear{}", if codec == ProxyCodec::Mjpeg { ":out_color_matrix=bt601:out_range=pc" } else { "" })])
         // keep every source frame and its timestamp: no fps conversion
         .args(["-fps_mode", "passthrough"])
         .args(codec.args())

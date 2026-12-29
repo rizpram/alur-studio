@@ -1,5 +1,6 @@
 //! Project data model. Identity is always a stable UUID, never a file name.
 
+use crate::look::{Grade, Master, TrackFx};
 use crate::time::{FrameRate, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -93,6 +94,20 @@ pub struct Clip {
     /// instead of an asset. `asset_id` repeats the same id.
     #[serde(default)]
     pub nested: Option<Id>,
+    /// Sound fades, measured from the clip's edges.
+    #[serde(default = "zero")]
+    pub fade_in: Time,
+    #[serde(default = "zero")]
+    pub fade_out: Time,
+    #[serde(default)]
+    pub grade: Option<Grade>,
+    /// Set on a multicam clip: the sync group its angles come from.
+    #[serde(default)]
+    pub multicam: Option<Id>,
+}
+
+fn zero() -> Time {
+    Rational::ZERO
 }
 
 fn yes() -> bool {
@@ -125,6 +140,11 @@ pub struct Track {
     pub solo: bool,
     #[serde(default)]
     pub gain_db: f32,
+    /// -1 left .. 1 right
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub fx: TrackFx,
     /// Sorted by start, non-overlapping.
     pub clips: Vec<Clip>,
 }
@@ -139,6 +159,8 @@ impl Track {
             muted: false,
             solo: false,
             gain_db: 0.0,
+            pan: 0.0,
+            fx: TrackFx::default(),
             clips: vec![],
         }
     }
@@ -191,6 +213,15 @@ pub struct StoryBeat {
     pub title: String,
 }
 
+/// Crop position for one output ratio, 0..1 along each axis (0.5 = centre).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reframe {
+    pub width: u32,
+    pub height: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// Cameras/recorders synchronised to a master clock.
 /// For member asset `a`: asset_time = master_time + offset[a].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -239,6 +270,11 @@ pub struct Sequence {
     /// Sorted by time, at most one beat per position.
     #[serde(default)]
     pub story: Vec<StoryBeat>,
+    #[serde(default)]
+    pub master: Master,
+    /// How the picture is framed in ratios other than the sequence's own.
+    #[serde(default)]
+    pub reframes: Vec<Reframe>,
     /// Nested sequences addressed by compound clips on this sequence.
     #[serde(default)]
     pub nested: BTreeMap<Id, NestedSequence>,
@@ -265,6 +301,8 @@ impl Sequence {
             subtitles: vec![],
             markers: vec![],
             story: vec![],
+            master: Master::default(),
+            reframes: vec![],
             nested: BTreeMap::new(),
         }
     }

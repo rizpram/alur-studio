@@ -38,6 +38,7 @@ pub fn edit(e: &EditError) -> String {
         NotCompound(_) => "Klip ini bukan compound clip.".into(),
         StoryBeatNotFound(_) => "Bagian cerita itu sudah tidak ada.".into(),
         StoryBeatTaken => "Sudah ada bagian cerita yang mulai di frame ini. Geser playhead dulu.".into(),
+        BadSetting => "Nilainya di luar batas yang bisa dipakai.".into(),
         EmptyTitle => "Isi nama bagian cerita dulu.".into(),
         Invariant(d) => format!("Edit dibatalkan karena timeline akan rusak ({d})."),
     }
