@@ -1,5 +1,6 @@
 //! Project data model. Identity is always a stable UUID, never a file name.
 
+use crate::look::{Grade, Master, TrackFx, Place};
 use crate::time::{FrameRate, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -61,6 +62,13 @@ pub struct Asset {
     pub proxies: Vec<ProxyVariant>,
     #[serde(default)]
     pub offline: bool,
+    /// Folder in the media panel; empty = none.
+    #[serde(default)]
+    pub bin: String,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub transcript: Vec<TranscriptLine>,
 }
 
 impl Asset {
@@ -79,7 +87,8 @@ pub struct Clip {
     pub kind: StreamKind,
     /// Position on the sequence.
     pub start: Time,
-    /// Position inside the source media.
+    /// Position inside the source media (or inside the nested sequence for a
+    /// compound clip).
     pub source_in: Time,
     pub duration: Time,
     /// Clips sharing a link id move/trim/delete together (linked A/V).
@@ -88,6 +97,30 @@ pub struct Clip {
     pub gain_db: f32,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Set on a compound clip: the clip's source is `Sequence.nested[id]`
+    /// instead of an asset. `asset_id` repeats the same id.
+    #[serde(default)]
+    pub nested: Option<Id>,
+    /// Fades of sound and of the picture's opacity, from the clip's edges.
+    #[serde(default = "zero")]
+    pub fade_in: Time,
+    #[serde(default = "zero")]
+    pub fade_out: Time,
+    #[serde(default)]
+    pub grade: Option<Grade>,
+    /// Where the picture sits on the frame; `None` fills it.
+    #[serde(default)]
+    pub place: Option<Place>,
+    /// Blend from the clip that ends where this one starts, over this long.
+    #[serde(default = "zero")]
+    pub dissolve: Time,
+    /// Set on a multicam clip: the sync group its angles come from.
+    #[serde(default)]
+    pub multicam: Option<Id>,
+}
+
+fn zero() -> Time {
+    Rational::ZERO
 }
 
 fn yes() -> bool {
@@ -120,13 +153,29 @@ pub struct Track {
     pub solo: bool,
     #[serde(default)]
     pub gain_db: f32,
+    /// -1 left .. 1 right
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub fx: TrackFx,
     /// Sorted by start, non-overlapping.
     pub clips: Vec<Clip>,
 }
 
 impl Track {
     pub fn new(name: &str, kind: StreamKind) -> Self {
-        Track { id: new_id(), name: name.into(), kind, locked: false, muted: false, solo: false, gain_db: 0.0, clips: vec![] }
+        Track {
+            id: new_id(),
+            name: name.into(),
+            kind,
+            locked: false,
+            muted: false,
+            solo: false,
+            gain_db: 0.0,
+            pan: 0.0,
+            fx: TrackFx::default(),
+            clips: vec![],
+        }
     }
     pub fn clip_at(&self, t: Time) -> Option<&Clip> {
         self.clips.iter().find(|c| c.range().contains(t))
@@ -144,11 +193,26 @@ pub struct StoryLock {
     pub range: TimeRange,
 }
 
+/// How a text sits on the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextStyle {
+    /// what is said; can also be delivered as a file next to the video
+    #[default]
+    Caption,
+    Title,
+    /// a name, with what is on the next lines smaller
+    LowerThird,
+}
+
+/// Text on the timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Subtitle {
     pub id: Id,
     pub range: TimeRange,
     pub text: String,
+    #[serde(default)]
+    pub style: TextStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +232,44 @@ pub struct Marker {
     pub anchor: MarkerAnchor,
 }
 
+/// Start of a story section. A section runs to the next beat or to the end
+/// of the sequence, so sections never overlap or leave holes between them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoryBeat {
+    pub id: Id,
+    pub time: Time,
+    pub title: String,
+}
+
+/// One planned part of the story, from the script or rundown. A story
+/// section with the same id is the recorded version of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RundownItem {
+    pub id: Id,
+    pub title: String,
+    #[serde(default)]
+    pub note: String,
+    /// planned length in seconds
+    #[serde(default)]
+    pub target_s: Option<u32>,
+}
+
+/// What is said in a recording, with source times.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptLine {
+    pub range: TimeRange,
+    pub text: String,
+}
+
+/// Crop position for one output ratio, 0..1 along each axis (0.5 = centre).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reframe {
+    pub width: u32,
+    pub height: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// Cameras/recorders synchronised to a master clock.
 /// For member asset `a`: asset_time = master_time + offset[a].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,6 +281,29 @@ pub struct SyncGroup {
     /// Confidence 0..1 per asset reported by the sync analysis.
     #[serde(default)]
     pub confidence: BTreeMap<Id, f32>,
+    /// How far the offset is off at the start, middle and end of the
+    /// overlap, in seconds, as measured.
+    #[serde(default)]
+    pub checks: BTreeMap<Id, Vec<f32>>,
+}
+
+/// Content of a compound clip: its own tracks, timed from zero.
+/// A nested sequence never references its owner (cycles are refused).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NestedSequence {
+    pub id: Id,
+    pub name: String,
+    pub tracks: Vec<Track>,
+}
+
+impl NestedSequence {
+    pub fn duration(&self) -> Time {
+        self.tracks
+            .iter()
+            .map(|t| t.end())
+            .max()
+            .unwrap_or(Rational::ZERO)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,10 +319,29 @@ pub struct Sequence {
     pub locks: Vec<StoryLock>,
     pub subtitles: Vec<Subtitle>,
     pub markers: Vec<Marker>,
+    /// Sorted by time, at most one beat per position.
+    #[serde(default)]
+    pub story: Vec<StoryBeat>,
+    #[serde(default)]
+    pub rundown: Vec<RundownItem>,
+    #[serde(default)]
+    pub master: Master,
+    /// How the picture is framed in ratios other than the sequence's own.
+    #[serde(default)]
+    pub reframes: Vec<Reframe>,
+    /// Nested sequences addressed by compound clips on this sequence.
+    #[serde(default)]
+    pub nested: BTreeMap<Id, NestedSequence>,
 }
 
 impl Sequence {
-    pub fn new(name: &str, frame_rate: FrameRate, width: u32, height: u32, sample_rate: u32) -> Self {
+    pub fn new(
+        name: &str,
+        frame_rate: FrameRate,
+        width: u32,
+        height: u32,
+        sample_rate: u32,
+    ) -> Self {
         Sequence {
             id: new_id(),
             name: name.into(),
@@ -210,6 +354,11 @@ impl Sequence {
             locks: vec![],
             subtitles: vec![],
             markers: vec![],
+            story: vec![],
+            rundown: vec![],
+            master: Master::default(),
+            reframes: vec![],
+            nested: BTreeMap::new(),
         }
     }
     pub fn track(&self, id: Id) -> Option<&Track> {
@@ -230,7 +379,11 @@ impl Sequence {
         self.find_clip(id).map(|(t, c)| &self.tracks[t].clips[c])
     }
     pub fn duration(&self) -> Time {
-        self.tracks.iter().map(|t| t.end()).max().unwrap_or(Rational::ZERO)
+        self.tracks
+            .iter()
+            .map(|t| t.end())
+            .max()
+            .unwrap_or(Rational::ZERO)
     }
     /// Topmost enabled video clip at `t` (later tracks are on top).
     pub fn video_at(&self, t: Time) -> Option<&Clip> {
@@ -252,6 +405,26 @@ pub struct Project {
     pub assets: BTreeMap<Id, Asset>,
     pub sequences: BTreeMap<Id, Sequence>,
     pub sync_groups: BTreeMap<Id, SyncGroup>,
+    /// Named snapshots of whole sequences (a sequence's content at a point in
+    /// time, kept for the user to return to later).
+    #[serde(default)]
+    pub snapshots: BTreeMap<Id, Snapshot>,
+}
+
+/// A named copy of a sequence taken at a particular revision. Restoring one
+/// never moves the revision counter backwards; it becomes a new revision.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Snapshot {
+    pub id: Id,
+    pub sequence_id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Unix seconds when the snapshot was taken.
+    pub created_unix: u64,
+    /// Content revision the sequence was at when the snapshot was taken.
+    pub revision: u64,
+    pub sequence: Sequence,
 }
 
 impl Project {
@@ -263,6 +436,7 @@ impl Project {
             assets: BTreeMap::new(),
             sequences: BTreeMap::new(),
             sync_groups: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
         }
     }
 }

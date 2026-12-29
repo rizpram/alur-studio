@@ -167,7 +167,7 @@ fn run(args: &[String]) -> Result<()> {
     for a in std::iter::once(master.clone()).chain(cams.iter().map(|c| c.1.clone())) {
         project.assets.insert(a.id, a);
     }
-    project.sync_groups.insert(group_id, SyncGroup { id: group_id, name: "interview".into(), master_audio: master.id, offsets: offsets.clone(), confidence: conf });
+    project.sync_groups.insert(group_id, SyncGroup { id: group_id, name: "interview".into(), master_audio: master.id, offsets: offsets.clone(), confidence: conf, checks: Default::default() });
 
     // ---------- edit via commands ----------
     let seq = Sequence::new("two-cam edit", Rational::int(25), 1920, 1080, 48_000);
@@ -320,8 +320,9 @@ fn verify_export(
     for seg in &plan.video {
         for i in 0..seg.frames {
             let k = (seg.start_frame + i) as usize;
-            if let Some(a) = seg.asset_id {
-                let st = seg.source_in + frames_to_time(i, Rational::int(25));
+            if let Some(l) = seg.layers.last() {
+                let a = l.asset_id;
+                let st = l.source_in + frames_to_time(i, Rational::int(25));
                 expected[k] = Some(((st.to_f64() * fps + 1e-9).floor() as u32, cam_id[&a]));
             }
         }
@@ -421,8 +422,9 @@ fn mlt_compare(
     let mut x = String::from("<?xml version=\"1.0\"?>\n<mlt>\n<profile width=\"1920\" height=\"1080\" frame_rate_num=\"25\" frame_rate_den=\"1\" progressive=\"1\" sample_aspect_num=\"1\" sample_aspect_den=\"1\" display_aspect_num=\"16\" display_aspect_den=\"9\" colorspace=\"709\"/>\n");
     let mut pl_v = String::from("<playlist id=\"v\">\n");
     for (i, s) in plan.video.iter().enumerate() {
-        let a = s.asset_id.ok_or_else(|| anyhow!("gap not supported in comparison"))?;
-        let inf = (s.source_in.to_f64() * 25.0 + 1e-9).floor() as i64;
+        let l = s.layers.last().ok_or_else(|| anyhow!("gap not supported in comparison"))?;
+        let a = l.asset_id;
+        let inf = (l.source_in.to_f64() * 25.0 + 1e-9).floor() as i64;
         x += &format!("<producer id=\"p{i}\"><property name=\"resource\">{}</property><property name=\"audio_index\">-1</property></producer>\n", media[&a].path.canonicalize()?.display());
         pl_v += &format!("<entry producer=\"p{i}\" in=\"{inf}\" out=\"{}\"/>\n", inf + s.frames - 1);
     }

@@ -108,5 +108,8 @@ pub fn probe(path: &Path) -> Result<Asset> {
         streams,
         proxies: vec![],
         offline: false,
+        bin: String::new(),
+        favorite: false,
+        transcript: vec![],
     })
 }

@@ -1,0 +1,339 @@
+// Automated click-through of Story, Multicam, Color, Mix and Deliver.
+// Same needs as clickthrough.mjs, plus ffprobe to check the exported files.
+import { remote } from 'webdriverio';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const APP = path.resolve(process.env.APP || '../../target/debug/alur-app');
+const FIX = path.resolve(process.env.FIXTURE);
+const OUT = path.resolve(process.env.OUT) + '-screens';
+const PORT = +(process.env.PORT || 4444);
+fs.rmSync(OUT, { recursive: true, force: true });
+const media = path.join(OUT, 'media'), done = path.join(OUT, 'hasil');
+fs.mkdirSync(media, { recursive: true }); fs.mkdirSync(done);
+for (const f of ['camA.mp4', 'camB.mp4', 'recorder_master.wav']) fs.symlinkSync(path.join(FIX, f), path.join(media, f));
+const put = (name, text) => { const p = path.join(OUT, name); fs.writeFileSync(p, text); return p; };
+const script = put('naskah.md', '# Pembuka (5 detik)\nSalam dan topik\n# Cerita utama (6 detik)\n# Penutup\n');
+const srt = put('recorder.srt', '1\n00:00:02,000 --> 00:00:05,000\nSelamat pagi dari pelabuhan\n\n2\n00:00:10,000 --> 00:00:14,000\nNelayan berangkat sebelum subuh\n\n3\n00:00:20,000 --> 00:00:23,000\nHarga ikan turun lagi\n');
+const subs = put('subtitle.srt', '1\n00:00:01,000 --> 00:00:03,000\nPelabuhan pagi hari\n');
+let cube = 'LUT_3D_SIZE 2\n';
+for (let i = 0; i < 8; i += 1) cube += `${1 - (i & 1)} ${1 - ((i >> 1) & 1)} ${1 - ((i >> 2) & 1)}\n`;
+const lut = put('Balik.cube', cube);
+
+let failures = 0, count = 0;
+function record(step, ok, detail = '') {
+  count += 1;
+  if (!ok) failures += 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${step}${detail ? '  -> ' + detail : ''}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const session = () => remote({ hostname: '127.0.0.1', port: PORT, logLevel: 'error', capabilities: { 'wdio:enforceWebDriverClassic': true, 'tauri:options': { application: APP } } });
+async function until(fn, ms, label) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (await fn()) return true; await sleep(150); }
+  throw new Error('timeout: ' + label);
+}
+let b = await session();
+const state = () => b.execute(() => window.__TAURI__.core.invoke('get_state'));
+const text = async (s) => (await b.$(s)).getText();
+const click = async (s) => (await b.$(s)).click();
+// as a person does it: go to the field, select what is there, type over it
+const fill = async (s, v) => { await (await b.$(s)).scrollIntoView(); await click(s); await b.execute((x) => document.querySelector(x).select(), s); for (const c of String(v)) await b.keys(c); };
+const shown = (s) => b.execute((x) => { const e = document.querySelector(x); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; }, s);
+const next = (p) => b.execute((v) => { window.__ALUR_TEST_PICK = v; }, p);
+const go = async (ws) => { await click(`.screen-tab[data-ws="${ws}"]`); await sleep(400); };
+const seekTo = async (f) => { await b.execute((x) => { stop(); seek(x); document.getElementById('tl').focus(); }, f); await sleep(300); };
+const slide = async (sel, v) => { await b.execute((s, x) => { const e = document.querySelector(s); e.value = String(x); e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, sel, v); await sleep(400); };
+const mean = (sel) => b.execute((s) => { const c = document.querySelector(s), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, g = 0, l = 0; for (let i = 0; i < d.length; i += 40) { r += d[i]; g += d[i + 1]; l += d[i + 2]; } const n = d.length / 40; return [r / n, g / n, l / n].map(Math.round); }, sel);
+const tr = (st, n) => st.tracks.find((t) => t.name.startsWith(n + ' '));
+const overflow = () => b.execute(() => [...document.querySelectorAll('.topbar, .app > section, .app > aside, .status, .transport, .tl-toolbar, .panel-head, .grade > div, .ch, .wheels, .basic')].filter((e) => !e.closest('[hidden]') && e.getClientRects().length && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().bottom > innerHeight + 1 || (e.matches('.app > section') && e.clientHeight < 90)) && !e.matches('.mixer')).map((e) => e.className || e.tagName));
+const shots = async (name) => {
+  await sleep(500);
+  const a = await overflow();
+  await b.saveScreenshot(path.join(OUT, name + '.png'));
+  await b.setWindowSize(1024, 640); await sleep(600);
+  const s = await overflow();
+  await b.saveScreenshot(path.join(OUT, name + '-kecil.png'));
+  await b.setWindowSize(1440, 900); await sleep(400);
+  record(`${name}: nothing sticks out at 1440x900 and 1024x640`, !a.length && !s.length, JSON.stringify([a, s]));
+};
+const errors = () => b.execute(() => window.__errs || []);
+
+try {
+  await until(() => shown('#start'), 20000, 'start');
+  await b.setWindowSize(1440, 900);
+  await b.execute(() => { window.__errs = []; window.addEventListener('error', (e) => window.__errs.push(e.message)); window.addEventListener('unhandledrejection', (e) => window.__errs.push(String(e.reason))); });
+  await fill('#new-name', 'Pelabuhan'); await next(OUT); await click('#new-form button');
+  await until(() => shown('#app'), 10000, 'app');
+  // every screen has something to say before there is any media
+  for (const [ws, sel] of [['story', '#rd-empty'], ['multicam', '#group-empty'], ['color', '#grade-none'], ['mix', '#loud-note'], ['deliver', '#queue-why']]) {
+    await go(ws);
+    record(`${ws} without media explains the next step`, (await shown(sel)) && (await text(sel)).length > 10, await text(sel));
+  }
+  await go('edit');
+  await next(['camA.mp4', 'camB.mp4', 'recorder_master.wav'].map((f) => path.join(media, f)));
+  await click('#import-btn');
+  await until(async () => (await state()).assets.length === 3, 20000, 'import');
+  await b.execute((s) => { window.__TAURI__.core.invoke(s); }, 'get_state');
+
+  // bin: folder, favourite, filter
+  await click('.bin-item[title="camB"]');
+  await click('#fav-btn'); await sleep(300);
+  await fill('#bin-name', 'Hari 1'); await b.keys('Tab'); await sleep(400);
+  await b.execute(() => { const e = document.getElementById('bin-filter'); e.value = 'fav'; e.dispatchEvent(new Event('change')); });
+  let a = (await state()).assets.find((x) => x.name === 'camB');
+  record('Bin: favourite and folder saved, filter shows only favourites', a.favorite && a.bin === 'Hari 1' && (await b.$$('.bin-item')).length === 1, `${a.bin}`);
+  await b.execute(() => { const e = document.getElementById('bin-filter'); e.value = 'all'; e.dispatchEvent(new Event('change')); });
+
+  // ---------- Story ----------
+  await b.keys(['Control', '1']); await sleep(400);
+  record('Ctrl+1 opens Story', await shown('.rundown'));
+  await next(script); await click('#rd-import'); await sleep(500);
+  let st = await state();
+  record('Script import: three parts, targets in seconds', st.rundown.map((r) => `${r.title} ${r.target_s}`).join() === 'Pembuka 5,Cerita utama 6,Penutup null', (await text('#rd-note')));
+  await click('#find-toggle');
+  await b.execute(() => { const e = document.getElementById('tr-asset'); e.value = S.assets.find((x) => x.name === 'recorder_master').id; });
+  await next(srt); await click('#tr-import');
+  await until(async () => (await b.$$('#quote-list .quote')).length === 3, 5000, 'transcript');
+  await fill('#find-text', 'nelayan'); await sleep(300);
+  record('Transcript search finds the spoken word', (await b.$$('#quote-list .quote')).length === 1 && (await text('#quote-list')).includes('Nelayan berangkat'));
+  await fill('#find-text', 'selamat'); await sleep(200);
+  await click('#quote-list .quote > button'); await sleep(500);
+  await fill('#find-text', 'nelayan');
+  await b.execute(() => { const e = document.getElementById('find-section'); e.value = e.options[1].value; });
+  await click('#quote-list .quote > button'); await sleep(500);
+  st = await state();
+  record('Quotes land in their sections, back to back', st.story.length === 2 && st.story[0].start === 0 && st.story[1].start === 75 && st.duration_frames === 175, JSON.stringify([st.story.map((x) => x.start), st.duration_frames]));
+  await click('#find-toggle'); await sleep(300);
+  const q = await text('#quote-list');
+  record('Arrangement reads as text, the empty part is named', q.includes('Selamat pagi') && q.includes('Belum ada rekaman untuk bagian ini'));
+  await next(done); await click('#rd-gaps'); await sleep(400);
+  const gaps = fs.readdirSync(done);
+  record('Missing footage list saved', gaps.length === 1 && fs.readFileSync(path.join(done, gaps[0]), 'utf8').includes('Penutup'), gaps[0]);
+  await click('#rd-list li:nth-child(3) button'); await fill('#rd-target', '8'); await click('#rd-form button[type=submit]'); await sleep(400);
+  record('Part target edited', (await state()).rundown[2].target_s === 8);
+  await click('#rd-close');
+  await shots('1-story');
+
+  // ---------- Multicam ----------
+  await b.execute(() => invoke('ripple_delete', { inFrame: 0, outFrame: S.duration_frames })); await sleep(400);
+  await go('multicam');
+  record('Sync form lists both cameras', (await b.$$('#group-cams input')).length === 2, await text('#group-cams'));
+  await click('#group-go');
+  await until(async () => (await state()).sync_groups.length === 1, 60000, 'sync');
+  st = await state();
+  record('Both cameras matched by sound, none needs review', st.sync_groups[0].members.filter((m) => m.asset !== st.sync_groups[0].master).every((m) => !m.review && m.checks.every((c) => Math.abs(c) < 1)), JSON.stringify(st.sync_groups[0].members.map((m) => [m.offset, m.checks])));
+  await sleep(300);
+  await click('#mc-place'); await sleep(800);
+  st = await state();
+  record('Multicam clip and master sound placed', tr(st, 'V1').clips.some((c) => c.multicam) && tr(st, 'A1').clips.length === 1, `${st.duration_frames} frames`);
+  const camOf = (s, f) => { const c = tr(s, 'V1').clips.find((x) => f >= x.start && f < x.start + x.frames); return c && c.name; };
+  await seekTo(250);
+  const first = camOf(await state(), 250), other = first === 'camA' ? 'camB' : 'camA';
+  await b.keys(other === 'camA' ? '1' : '2'); await sleep(700);
+  st = await state();
+  record('Number key switches the camera from the playhead on', camOf(st, 249) === first && camOf(st, 250) === other && tr(st, 'A1').clips.every((c) => c.name === 'recorder_master'), `${camOf(st, 249)} -> ${camOf(st, 250)}`);
+  await seekTo(300); await b.keys(' '); await sleep(1500);
+  await b.keys(first === 'camA' ? '1' : '2'); await sleep(900); await b.keys(' '); await sleep(300);
+  st = await state();
+  const cut3 = tr(st, 'V1').clips.filter((c) => c.multicam).length;
+  record('Switching works while playing', cut3 === 3 && (await b.execute(() => playhead)) > 320, `${cut3} parts`);
+  const shades = await b.execute(() => [...document.querySelectorAll('.cam canvas')].map((c) => { const d = c.getContext('2d').getImageData(0, 0, 480, 270).data; return d.some((v, i) => i % 4 !== 3 && v > 60); }));
+  record('Both camera pictures are live', shades.length === 2 && shades.every(Boolean));
+  record('The current camera is marked', (await text('.cam.current')).includes('dipakai'), await text('.cam.current'));
+  await shots('2-multicam');
+
+  await go('story');
+  const len = st.duration_frames;
+  await click('#pause-find');
+  await until(async () => (await b.$$('#pause-list li')).length > 0, 20000, 'pauses');
+  const found = (await b.$$('#pause-list li')).length;
+  await click('#pause-list li input'); await sleep(200);
+  await click('#pause-cut'); await sleep(800);
+  st = await state();
+  record('Long pauses found, chosen ones cut on all tracks', found > 1 && st.duration_frames < len, `${found} found, ${len} -> ${st.duration_frames} frames`);
+  await b.execute(() => document.getElementById('tl').focus());
+  await b.keys(['Control', 'z']); await sleep(400);
+  record('One undo brings every pause back', (await state()).duration_frames === len);
+
+  // ---------- Color ----------
+  await go('color');
+  await seekTo(100);
+  const plain = await mean('#screen');
+  await slide('#g-exposure', 1); await sleep(400);
+  const bright = await mean('#screen');
+  record('Exposure +1 brightens the program picture', bright[1] > plain[1] + 15, `${plain} -> ${bright}`);
+  await b.execute(() => { const c = document.querySelector('#wheels canvas'); c.focus(); });
+  for (let i = 0; i < 4; i += 1) await b.keys(['Shift', 'ArrowRight']);
+  await sleep(500);
+  const g1 = await b.execute(() => findClip(gradeClip).grade);
+  record('Wheel moves by keyboard towards red', g1 && g1.shadows[0] > 0.15 && g1.shadows[2] < 0, JSON.stringify(g1.shadows));
+  await click('#compare-btn'); await sleep(500);
+  record('Compare shows before and after', (await shown('#compare')));
+  await b.saveScreenshot(path.join(OUT, '3-color-banding.png'));
+  await click('#compare-btn');
+  await next(lut); await click('#lut-import'); await sleep(500);
+  const before = await mean('#screen');
+  await click('#lut-list button'); await sleep(600);
+  const flipped = await mean('#screen');
+  record('LUT applied to the clip', before.some((v, i) => Math.abs(v - flipped[i]) > 15), `${before} -> ${flipped}`);
+  await click('#lut-list button'); await sleep(400);
+  await click('#copy-all'); await sleep(500);
+  st = await state();
+  record('Grade copied to every clip', st.tracks.filter((t) => t.kind === 'video').every((t) => t.clips.every((c) => c.grade && c.grade.exposure === 1)), await text('#toast'));
+  const scope = await b.execute(() => { const c = document.getElementById('parade'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 80 || d[i + 1] > 80 || d[i + 2] > 80) n += 1; return n; });
+  record('RGB parade is drawn from the picture', scope > 500, `${scope} points`);
+  await shots('3-color');
+  await b.keys(['Control', 'z']); await sleep(300);
+  await click('#grade-reset'); await sleep(400);
+  record('Reset clears the grade', (await b.execute(() => findClip(gradeClip).grade)) === null);
+
+  // ---------- Mix ----------
+  await go('mix');
+  await b.execute(() => document.querySelector('#strips .fader').focus());
+  for (let i = 0; i < 6; i += 1) await b.keys('ArrowDown');
+  await sleep(500);
+  record('Fader by keyboard: -3 dB on the first track', tr(await state(), 'A1').gain_db === -3, await text('#strips .ch-foot output'));
+  await click('#fx-body .fx-block:nth-child(3) input'); await sleep(900);
+  const fx = tr(await state(), 'A1').fx, named = await b.execute(() => document.querySelector('#strips .ch-fx').textContent);
+  record('Compressor added, named on the strip', !!fx.compressor && named.includes('Compressor'), named);
+  await click('#fx-bypass'); await sleep(300);
+  record('Effects can be bypassed', tr(await state(), 'A1').fx.bypass);
+  await click('#fx-bypass'); await sleep(300);
+  await seekTo(100); await b.keys(' '); await sleep(1500);
+  const lv = await b.execute(() => { const m = meterCh.get('master'); return m ? m.hold : null; });
+  await b.keys(' '); await sleep(200);
+  record('Stereo meters move with the sound', lv && lv.every((x) => x > -60 && x < 1), JSON.stringify(lv));
+  await seekTo(0); await b.keys('i'); await seekTo(500); await b.keys('o');
+  await click('#loud-btn');
+  await until(async () => !!(await state()).loudness, 30000, 'loudness');
+  await sleep(300);
+  record('Loudness measured on the mix', (await text('#loud-facts')).includes('LUFS'), `${(await text('#loud-facts')).replace(/\n/g, ' ')} | ${await text('#loud-note')}`);
+  await shots('4-mix');
+
+  // ---------- subtitles, markers, fades (Edit) ----------
+  await go('edit');
+  await next(subs); await click('#subs-btn'); await sleep(500);
+  record('Subtitle file imported', (await state()).subtitles.length === 1, await text('#toast'));
+  await seekTo(50); await b.keys(['Shift', 'm']); await sleep(300); await seekTo(0); await b.keys('PageDown'); await sleep(300);
+  record('Shift+M sets a marker, Page Down jumps to it', (await state()).markers.length === 1 && (await b.execute(() => playhead)) === 50);
+  await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('A1')).clips[0].id));
+  await fill('#fade-in', '1'); await b.keys('Tab'); await sleep(400);
+  record('Fade in of one second', tr(await state(), 'A1').clips[0].fade_in === 25);
+  await click('#copy-attr');
+  await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('A1')).clips[1].id));
+  await click('#paste-attr'); await sleep(400);
+  record('Copied settings pasted on another clip', tr(await state(), 'A1').clips[1].fade_in === 25);
+  // position, opacity and dissolve of a picture
+  const cut = tr(await state(), 'V1').clips[1];
+  await b.execute((id) => select(id), cut.id);
+  await seekTo(cut.start + 40);
+  const fullPic = await mean('#screen');
+  await fill('#pl-scale', '50'); await b.keys('Tab'); await sleep(600);
+  const halfPic = await mean('#screen');
+  record('Scale 50% shrinks the picture on the frame', tr(await state(), 'V1').clips[1].place.scale === 0.5 && halfPic[2] < fullPic[2] * 0.5, `${fullPic} -> ${halfPic}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-posisi.png'));
+  await click('#pl-reset'); await sleep(500);
+  record('Fills the frame again', tr(await state(), 'V1').clips[1].place === null && Math.abs((await mean('#screen'))[2] - fullPic[2]) < 12);
+  await seekTo(cut.start - 1); const left = await mean('#screen');
+  await fill('#blend', '2'); await b.keys('Tab'); await sleep(400);
+  await seekTo(cut.start + 25);
+  let mid = await mean('#screen');
+  for (let i = 0; i < 20 && String(mid) === String(left); i += 1) { await sleep(150); mid = await mean('#screen'); } // two decoders open here
+  record('Two-second dissolve: half way both cameras show', tr(await state(), 'V1').clips[1].dissolve === 50 && Math.abs(mid[2] - (left[2] + fullPic[2]) / 2) < 15, `${left} | ${mid} | ${fullPic}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-lebur.png'));
+  await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('V1')).clips[0].id));
+  record('First clip explains why it cannot dissolve', !(await (await b.$('#blend')).isEnabled()) && (await text('#blend-note')).includes('menempel'), await text('#blend-note'));
+  await go('edit');
+  // text on the picture
+  await seekTo(60); const bare = await mean('#screen');
+  await b.keys('t'); await sleep(500);
+  await fill('#text-body', 'Nelayan Pagi'); await b.keys('Tab'); await sleep(600);
+  let words = (await state()).subtitles.find((t) => t.style === 'title');
+  record('T adds a title, typed text shows on the picture', words.text === 'Nelayan Pagi' && words.start === 60 && words.end === 135 && JSON.stringify(await mean('#screen')) !== JSON.stringify(bare), JSON.stringify(words));
+  await b.saveScreenshot(path.join(OUT, '6-edit-judul.png'));
+  await (await b.$('#text-style')).selectByAttribute('value', 'lower_third'); await sleep(400);
+  await seekTo(90); await click('#text-out'); await sleep(400);
+  words = (await state()).subtitles.find((t) => t.style === 'lower_third');
+  record('Style and end follow the controls', words && words.end === 90, JSON.stringify(words));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys('Delete'); await sleep(400);
+  record('Delete removes the text, the subtitle stays', (await state()).subtitles.length === 1);
+  await b.keys(['Control', 'z']); await sleep(400);
+  record('Undo brings it back', (await state()).subtitles.length === 2);
+  // loop In..Out
+  await b.execute(() => { markIn = 40; markOut = 70; updateInOut(); setLoop(true); });
+  await seekTo(40); await b.keys(' '); await sleep(3500);
+  const at = await b.execute(() => playhead); await b.keys(' ');
+  record('Loop stays inside In and Out', at >= 40 && at <= 70, `frame ${at}`);
+  await b.execute(() => setLoop(false));
+
+  // ---------- Deliver ----------
+  await seekTo(100);
+  await b.execute(() => { markIn = 0; markOut = 100; updateInOut(); });
+  await go('deliver');
+  record('Queue waits for a folder and says so', (await text('#queue-why')).includes('folder'), await text('#queue-why'));
+  await next(done); await click('#set-folder'); await sleep(400);
+  await b.execute(() => { const e = document.getElementById('set-range'); e.value = 'marks'; e.dispatchEvent(new Event('change')); }); await sleep(300);
+  await click('[data-id="reels"] input'); await click('[data-id="stems"] input'); await click('[data-id="srt"] input'); await sleep(300);
+  await click('[data-id="reels"] .ver-open'); await sleep(500);
+  await b.execute(() => { document.querySelector('#frames canvas').focus(); });
+  for (let i = 0; i < 5; i += 1) { await b.keys('ArrowRight'); await sleep(120); }
+  await sleep(400);
+  st = await state();
+  record('9:16 frame moved by keyboard, kept in the project', st.reframes.length === 1 && st.reframes[0].x > 0.5, JSON.stringify(st.reframes));
+  await sleep(500);
+  const checks = await text('#chk-list');
+  record('Checks list what was looked at', (await b.$$('#chk-list .chk')).length > 2, checks.replace(/\n/g, ' | ').slice(0, 300));
+  await shots('5-deliver');
+  record('Queue button is ready', await (await b.$('#queue-btn')).isEnabled(), `${await text('#queue-btn')} ${await text('#queue-why')}`);
+  await click('#queue-btn');
+  await until(async () => { const e = (await state()).exports; return e.length === 4 && e.every((j) => !['queued', 'running'].includes(j.state)); }, 180000, 'exports');
+  st = await state();
+  record('All four versions finished', st.exports.every((j) => j.state === 'done'), JSON.stringify(st.exports.map((j) => [j.name, j.state, j.error])));
+  const probe = (p) => execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,width,height,nb_frames', '-of', 'csv=p=0', p]).toString().trim().replace(/\n/g, ' ');
+  const pathOf = (l) => st.exports.find((j) => j.label.startsWith(l)).path;
+  const yt = probe(pathOf('YouTube')), reels = probe(pathOf('Reels'));
+  record('Files are the right size and length', yt.startsWith('h264,1920,1080,100') && reels.startsWith('h264,1080,1920,100'), `${yt} | ${reels}`);
+  // brightness of a strip where the subtitle panel goes, while it shows (2 s) and after (3.6 s)
+  const strip = (p, t, crop) => [...execFileSync('ffmpeg', ['-v', 'error', '-ss', String(t), '-i', p, '-frames:v', '1', '-vf', `crop=${crop},scale=1:1:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])][0];
+  const [r0, r1] = [2, 3.6].map((t) => strip(pathOf('Reels'), t, '300:16:390:1396')), [y0, y1] = [2, 3.6].map((t) => strip(pathOf('YouTube'), t, '100:30:910:968'));
+  record('Subtitle is in the 9:16 picture and not in the 16:9 one', r1 - r0 > 15 && Math.abs(y1 - y0) < 6, `9:16 ${r0} -> ${r1}, 16:9 ${y0} -> ${y1}`);
+  record('Subtitle file holds the text', fs.readFileSync(pathOf('Subtitle'), 'utf8').includes('Pelabuhan pagi hari'));
+  await sleep(300);
+  await b.saveScreenshot(path.join(OUT, '5-deliver-selesai.png'));
+  await click('#q-clear'); await sleep(300);
+  record('Finished exports cleared from the queue, files stay', (await state()).exports.length === 0 && fs.existsSync(pathOf('YouTube')));
+
+  await b.execute(() => { for (const v of versions) v.on = v.id === 'master'; deliverRange = 'all'; changedVersions(); }); await sleep(600);
+  await click('#queue-btn');
+  await until(async () => (await state()).exports.some((j) => j.state === 'running' && j.progress > 0), 15000, 'running');
+  await click('#q-list button');
+  await until(async () => (await state()).exports[0].state === 'cancelled', 10000, 'cancel');
+  record('Cancel stops an export and leaves no file', !fs.readdirSync(done).some((f) => f.includes('master')), fs.readdirSync(done).join(', '));
+
+  // keyboard focus is visible on the custom controls
+  await go('mix');
+  const ring = await b.execute(() => { const f = document.querySelector('.fader'); f.focus({ focusVisible: true }); const s = getComputedStyle(f); return s.outlineStyle + s.outlineWidth; });
+  record('Custom fader shows its focus ring', ring === 'solid2px', ring);
+  const errs = await errors();
+  record('No script errors', errs.length === 0, JSON.stringify(errs));
+
+  // layout comes back
+  await sleep(900);
+  await b.keys(['Control', 's']); await sleep(500);
+  await b.deleteSession(); b = null; await sleep(500);
+  b = await session();
+  await until(() => shown('#start'), 20000, 'start 2');
+  await next(path.join(OUT, 'Pelabuhan', 'Pelabuhan.alur')); await click('#open-btn');
+  await until(() => shown('#app'), 10000, 'reopen'); await sleep(1000);
+  st = await state();
+  record('Reopen: same screen, rundown, sync group and mix are back', (await b.execute(() => ws)) === 'mix' && st.rundown.length === 3 && st.sync_groups.length === 1 && tr(st, 'A1').gain_db === -3 && st.reframes.length === 1);
+} catch (e) {
+  record('Script ran to the end', false, e.message);
+  if (b) { await b.saveScreenshot(path.join(OUT, 'gagal.png')).catch(() => {}); console.log(JSON.stringify(await errors().catch(() => [])), await text('#toast').catch(() => '')); }
+} finally {
+  if (b) await b.deleteSession().catch(() => {});
+}
+console.log(`${count - failures}/${count} passed`);
+process.exit(failures ? 1 : 0);

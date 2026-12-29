@@ -1,0 +1,188 @@
+//! Export through the preview compositor and the playback mixer: colours,
+//! frame counts, framing, loudness and what a cancelled export leaves.
+
+use alur_core::look::{Grade, Master};
+use alur_core::model::{new_id, Id};
+use alur_core::render::{AudioSegment, Layer, RenderPlan, VideoSegment};
+use alur_core::time::Rational;
+use alur_media::decode::VideoReader;
+use alur_media::export::{export_stem, export_with, ExportSettings, MediaRef, Options, CANCELLED};
+use alur_media::proxy::{count_video_packets, make_proxy, ProxyCodec};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Fx {
+    dir: PathBuf,
+    id: Id,
+    media: HashMap<Id, MediaRef>,
+}
+impl Drop for Fx {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// 4 s: left half red, right half blue, with a quiet tone.
+fn setup(name: &str) -> Fx {
+    let dir = std::env::temp_dir().join(format!("alur-export-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("src.mp4");
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=0xc83c28:s=640x720:r=25:d=4,format=gbrp[a];color=0x2850b4:s=640x720:r=25:d=4,format=gbrp[b];[a][b]hstack,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"])
+        .args(["-f", "lavfi", "-i", "sine=440:r=48000:d=4,volume=0.3"])
+        .args(["-c:v", "libx264", "-crf", "10", "-colorspace", "bt709", "-c:a", "pcm_s16le", "-f", "mov"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "fixture");
+    let id = new_id();
+    Fx { dir, id, media: HashMap::from([(id, MediaRef { path: src, fps: Rational::int(25) })]) }
+}
+
+fn plan(id: Id) -> RenderPlan {
+    let int = Rational::int;
+    RenderPlan {
+        frame_rate: int(25),
+        total_frames: 100,
+        video: vec![
+            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), grades: vec![], places: vec![], fades: vec![] }] },
+            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![] }] },
+        ],
+        audio: vec![AudioSegment { track_index: 1, start: int(0), duration: int(4), asset_id: id, source_in: int(0), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
+        texts: vec![],
+        tracks: vec![],
+        master: Master::default(),
+    }
+}
+
+fn settings(w: u32, h: u32) -> ExportSettings {
+    ExportSettings { width: w, height: h, ..ExportSettings::h264_1080p() }
+}
+
+fn opt(progress: &mut dyn FnMut(f64) -> bool) -> Options<'_> {
+    Options { range: None, aspect: 16.0 / 9.0, pos: (0.5, 0.5), lut_dir: PathBuf::new(), target_lufs: None, progress }
+}
+
+/// Colour at a relative position of frame `k`.
+fn colour(path: &Path, k: i64, x: f64) -> [i32; 3] {
+    let mut r = VideoReader::open(path, 64, 64, ffmpeg_next::format::Pixel::RGBA, 1).unwrap();
+    let f = r.seek_near(k).unwrap().unwrap();
+    let at = 32 * f.stride + (64.0 * x) as usize * 4;
+    [f.data[at] as i32, f.data[at + 1] as i32, f.data[at + 2] as i32]
+}
+
+fn close(a: [i32; 3], b: [i32; 3], tol: i32) {
+    assert!((0..3).all(|i| (a[i] - b[i]).abs() <= tol), "{a:?} is not {b:?}");
+}
+
+const RED: [i32; 3] = [200, 60, 40];
+const BLUE: [i32; 3] = [40, 80, 180];
+
+#[test]
+fn colours_cuts_and_correction_survive_export() {
+    let fx = setup("colour");
+    let src = &fx.media[&fx.id].path;
+    close(colour(src, 0, 0.25), RED, 5);
+    let proxy = make_proxy(src, &fx.dir, ProxyCodec::Mjpeg, 720, 4.0).unwrap();
+    close(colour(&proxy.path, 0, 0.25), RED, 6);
+    close(colour(&proxy.path, 0, 0.75), BLUE, 6);
+
+    let out = fx.dir.join("a.mp4");
+    let mut seen = vec![];
+    let mut p = |v| {
+        seen.push(v);
+        true
+    };
+    let r = export_with(&plan(fx.id), &fx.media, &settings(640, 360), &out, opt(&mut p)).unwrap();
+    assert_eq!(count_video_packets(&out).unwrap(), 100);
+    assert!(seen.windows(2).all(|w| w[1] >= w[0]) && *seen.last().unwrap() == 1.0, "progress only grows");
+    close(colour(&out, 30, 0.25), RED, 6);
+    close(colour(&out, 30, 0.75), BLUE, 6);
+    let grey = colour(&out, 70, 0.25);
+    assert!((grey[0] - grey[2]).abs() <= 4, "second clip is desaturated: {grey:?}");
+    assert!(r.loudness.unwrap().integrated.is_some());
+    let left: Vec<_> = std::fs::read_dir(&fx.dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.contains("partial")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn vertical_framing_range_loudness_and_stem() {
+    let fx = setup("frame");
+    let (a, b) = (fx.dir.join("l.mp4"), fx.dir.join("r.mp4"));
+    let mut yes = |_| true;
+    let o = Options { pos: (0.0, 0.5), range: Some((10, 45)), ..opt(&mut yes) };
+    export_with(&plan(fx.id), &fx.media, &settings(180, 320), &a, o).unwrap();
+    assert_eq!(count_video_packets(&a).unwrap(), 35);
+    close(colour(&a, 0, 0.5), RED, 6);
+    let mut yes = |_| true;
+    let o = Options { pos: (1.0, 0.5), target_lufs: Some(-14.0), ..opt(&mut yes) };
+    let r = export_with(&plan(fx.id), &fx.media, &settings(180, 320), &b, o).unwrap();
+    close(colour(&b, 0, 0.5), BLUE, 6);
+    let l = r.loudness.unwrap();
+    assert!((l.integrated.unwrap() + 14.0).abs() < 0.3, "{l:?}");
+    assert_eq!(l.clipped, 0);
+
+    let w = fx.dir.join("stem.wav");
+    export_stem(&plan(fx.id), &fx.media, 1, (0, 50), &w, |_| true).unwrap();
+    let s = alur_media::decode::decode_audio_mono(&w, 48_000).unwrap();
+    assert_eq!(s.len(), 96_000);
+    assert!(s.iter().any(|v| v.abs() > 0.02));
+}
+
+#[test]
+fn a_stopped_or_failed_export_leaves_nothing_behind() {
+    let fx = setup("stop");
+    let out = fx.dir.join("a.mp4");
+    let mut n = 0;
+    let mut stop = |_| {
+        n += 1;
+        n < 30
+    };
+    let e = export_with(&plan(fx.id), &fx.media, &settings(640, 360), &out, opt(&mut stop)).unwrap_err();
+    assert_eq!(e.to_string(), CANCELLED);
+    let mut yes = |_| true;
+    let bad = ExportSettings { video_args: vec!["-c:v".into(), "no_such_encoder".into()], ..settings(640, 360) };
+    let e = export_with(&plan(fx.id), &fx.media, &bad, &out, opt(&mut yes)).unwrap_err();
+    assert!(e.to_string().starts_with("encoder:"), "{e}");
+    let names: Vec<_> = std::fs::read_dir(&fx.dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["src.mp4"]);
+}
+
+#[test]
+fn placed_pictures_and_dissolves_blend() {
+    use alur_core::look::Place;
+    use alur_core::render::Fade;
+    use alur_media::preview::{Preview, PreviewSource};
+    let fx = setup("place");
+    let int = Rational::int;
+    let mut p = plan(fx.id);
+    let full = p.video[0].layers[0].clone();
+    // grey underneath, the red and blue picture at half size, a quarter to the right
+    let under = Layer { grades: p.video[1].layers[0].grades.clone(), ..full.clone() };
+    let mut top = Layer { places: vec![Place { x: 0.25, scale: 0.5, ..Place::default() }], ..full.clone() };
+    p.video[0].layers = vec![under.clone(), top.clone()];
+    let mut pv = Preview::new(640, 360);
+    pv.set_source(fx.id, PreviewSource { path: fx.media[&fx.id].path.clone(), fps: int(25) });
+    let mut at = |p: &RenderPlan, k: i64, x: usize, y: usize| {
+        let f = pv.frame(p, k).unwrap();
+        let i = (y * 640 + x) * 4;
+        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
+    };
+    let grey = |c: [u8; 3]| c.iter().max().unwrap() - c.iter().min().unwrap() < 8;
+    let red = |c: [u8; 3]| c[0] > 170 && c[2] < 70;
+    let blue = |c: [u8; 3]| c[2] > 150 && c[0] < 70;
+    assert!(grey(at(&p, 5, 100, 180)) && grey(at(&p, 5, 480, 40)));
+    assert!(red(at(&p, 5, 400, 180)) && blue(at(&p, 5, 560, 180)));
+    // half a turn swaps the sides
+    top.places[0].rotation = 180.0;
+    p.video[0].layers[1] = top.clone();
+    assert!(blue(at(&p, 5, 400, 180)) && red(at(&p, 5, 560, 180)));
+    // half way through a dissolve from grey: between both pictures
+    let ramp = Fade { start: int(0), end: int(2), fade_in: int(2), fade_out: int(0) };
+    p.video[0].layers = vec![under, Layer { fades: vec![ramp], ..full }];
+    let (a, m, b) = (at(&p, 0, 100, 180), at(&p, 25, 100, 180), at(&p, 49, 100, 180));
+    assert!(grey(a) && red(b), "{a:?} {b:?}");
+    assert!((m[0] as i32 - (a[0] as i32 + 200) / 2).abs() < 8, "{a:?} {m:?} {b:?}");
+}

@@ -1,0 +1,447 @@
+// Media bin, inspector, versions and status bar.
+'use strict';
+
+// ---------- media bin ----------
+function assetStatus(a) {
+  if (a.offline) return { short: 'File pindah', bad: true, long: `${a.file} tidak ada di lokasi semula. Cari foldernya lewat bar bawah, atau pilih filenya di sini.`, gone: true };
+  if (!a.has_video) return { short: 'Siap' };
+  const p = a.proxy;
+  if (p.state === 'queued') return { short: 'Antre proxy' };
+  if (p.state === 'running') return { short: `Proxy ${Math.round(p.progress * 100)}%` };
+  if (p.state === 'failed') return { short: 'Proxy gagal', bad: true, long: p.error || 'Proxy gagal dibuat.', retry: true };
+  return { short: 'Siap' };
+}
+function renderBin() {
+  const q = $('bin-search').value.trim().toLowerCase();
+  const pickBox = $('bin-filter'), was = pickBox.value || 'all';
+  const folders = [...new Set(S.assets.map((a) => a.bin).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (!pickBox.matches(':focus') || !pickBox.options.length) {
+    pickBox.textContent = '';
+    for (const [v, t] of [['all', 'Semua'], ['fav', 'Favorit'], ['video', 'Video'], ['audio', 'Audio'], ...folders.map((f) => ['bin:' + f, f])]) pickBox.append(el('option', { value: v, selected: v === was }, t));
+  }
+  $('bin-names').textContent = '';
+  for (const f of folders) $('bin-names').append(el('option', { value: f }));
+  const want = pickBox.value;
+  const keep = (a) => (want === 'fav' ? a.favorite : want === 'video' ? a.has_video : want === 'audio' ? !a.has_video : want.startsWith('bin:') ? a.bin === want.slice(4) : true);
+  const list = S.assets.filter((a) => a.name.toLowerCase().includes(q) && keep(a));
+  const ul = $('bin-list');
+  const focus = ul.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  ul.textContent = '';
+  $('bin-empty').hidden = S.assets.length > 0;
+  $('bin-cols').hidden = list.length === 0;
+  $('bin-nomatch').hidden = !(S.assets.length && !list.length);
+  $('bin-nomatch').textContent = q ? `Tidak ada media bernama "${$('bin-search').value.trim()}"${want === 'all' ? '' : ' di pilihan ini'}.` : want === 'fav' ? 'Belum ada favorit. Pilih media, lalu tekan Favorit.' : 'Tidak ada media di pilihan ini.';
+  if (selectedAsset && !assetById(selectedAsset)) selectedAsset = null;
+  for (const a of list) {
+    const st = assetStatus(a);
+    const pic = el('canvas', { className: 'bin-thumb' + (a.offline ? ' missing' : ''), width: 88, height: 50 });
+    pic.dataset.asset = a.id;
+    pic.setAttribute('aria-hidden', 'true');
+    const b = el('button', { type: 'button', className: 'bin-item', title: a.name },
+      el('span', { className: 'bin-name' }, pic, el('span', {}, a.name)),
+      el('span', { className: 'tnum' }, shortTime(a.duration_frames)),
+      el('span', { className: 'bin-status ' + (st.bad ? 'error' : 'muted') }, st.short));
+    b.dataset.id = a.id;
+    b.setAttribute('aria-pressed', String(a.id === selectedAsset));
+    b.addEventListener('click', () => { selectedAsset = a.id; renderBin(); renderInspector(); });
+    b.addEventListener('dblclick', () => place(false));
+    ul.append(el('li', {}, b));
+    if (focus === a.id) b.focus();
+  }
+  renderBinThumbs();
+  renderBinDetail();
+}
+function renderBinThumbs() {
+  if (!S || !S.open) return;
+  for (const pic of document.querySelectorAll('.bin-thumb')) {
+    const a = assetById(pic.dataset.asset);
+    if (!a || a.offline || pic.dataset.done) continue;
+    const c = pic.getContext('2d');
+    if (a.has_video) {
+      const im = thumb(a.id, Math.min(25, Math.floor(a.duration_frames / 2)));
+      if (!im) continue;
+      c.drawImage(im, 0, 0, 88, 50);
+    } else {
+      const p = wave(a.id);
+      if (!p) continue;
+      c.fillStyle = COL['clip-audio']; c.fillRect(0, 0, 88, 50);
+      c.fillStyle = COL.wave;
+      const n = p.length / 88;
+      for (let x = 0; x < 88; x += 1) {
+        let m = 0;
+        for (let i = Math.floor(x * n); i < (x + 1) * n; i += 1) if (p[i] > m) m = p[i];
+        const v = Math.max(1, m / 255 * 46);
+        c.fillRect(x, 25 - v / 2, 1, v);
+      }
+    }
+    pic.dataset.done = '1';
+  }
+}
+function trackShort(id) { const t = S.tracks.find((x) => x.id === id); return t ? t.name.split(' ')[0] : null; }
+function renderBinDetail() {
+  const a = selectedAsset && assetById(selectedAsset);
+  $('bin-detail').hidden = !a;
+  if (!a) return;
+  const st = assetStatus(a);
+  $('bin-meta').textContent = [a.video, a.has_audio ? 'dengan audio' : a.has_video ? 'tanpa audio' : '', tc(a.duration_frames)].filter(Boolean).join(' · ');
+  $('bin-problem').hidden = !st.long;
+  $('bin-problem').textContent = st.long || '';
+  $('retry-btn').hidden = !st.retry;
+  $('relink-file-btn').hidden = !st.gone;
+  $('insert-btn').hidden = $('overwrite-btn').hidden = !!st.gone;
+  $('target-note').hidden = !!st.gone;
+  const to = [a.has_video && trackShort(target.video), a.has_audio && trackShort(target.audio)].filter(Boolean);
+  $('target-note').textContent = to.length ? `Tujuan: ${to.join(' dan ')}. Klik nama track untuk menggantinya.` : 'Belum ada track tujuan. Klik nama track, misalnya V1.';
+  $('fav-btn').setAttribute('aria-pressed', String(a.favorite));
+  if (document.activeElement !== $('bin-name') || $('bin-name').dataset.for !== a.id) $('bin-name').value = a.bin || '';
+  $('bin-name').dataset.for = a.id;
+  for (const id of ['insert-btn', 'overwrite-btn']) $(id).disabled = a.offline || !to.length;
+}
+function place(overwrite) {
+  if (!selectedAsset) return;
+  const a = assetById(selectedAsset);
+  if (a.offline) return;
+  call('insert_asset', { assetId: a.id, atFrame: playhead, videoTrack: target.video, audioTrack: target.audio, overwrite });
+}
+$('insert-btn').addEventListener('click', () => place(false));
+$('overwrite-btn').addEventListener('click', () => place(true));
+$('retry-btn').addEventListener('click', () => call('retry_proxy', { assetId: selectedAsset }));
+$('bin-search').addEventListener('input', renderBin);
+$('bin-filter').addEventListener('change', renderBin);
+$('fav-btn').addEventListener('click', () => call('set_asset_meta', { assetId: selectedAsset, favorite: !assetById(selectedAsset).favorite }));
+$('bin-name').addEventListener('change', (e) => call('set_asset_meta', { assetId: e.target.dataset.for, bin: e.target.value.trim() }));
+$('import-btn').addEventListener('click', async () => {
+  let paths = await pick({ multiple: true, title: 'Impor media' });
+  if (!paths) return;
+  if (!Array.isArray(paths)) paths = [paths];
+  const r = await call('import_media', { paths });
+  if (r && r.import_errors && r.import_errors.length) {
+    toast(r.import_errors.map((e) => `${e.path}: ${e.error}`).join(' | '));
+  }
+});
+
+// ---------- inspector ----------
+function facts(dl, pairs) {
+  dl.textContent = '';
+  for (const [k, v] of pairs) dl.append(el('dt', {}, k), el('dd', {}, v));
+}
+function select(id) {
+  if (id !== selectedClip) closeCompoundForm();
+  selectedClip = id;
+  selectedText = null;
+  renderInspector();
+  drawTimeline();
+}
+function replaceProblem(cl, track) {
+  const a = selectedAsset && assetById(selectedAsset);
+  if (cl.compound) return 'Buka compound dulu untuk mengganti isinya.';
+  if (!a) return 'Pilih media pengganti di panel Media.';
+  if (a.offline) return 'File media itu pindah, jadi belum bisa dipakai.';
+  if (!(track.kind === 'video' ? a.has_video : a.has_audio)) return `${a.name} tidak punya ${track.kind === 'video' ? 'gambar' : 'audio'}.`;
+  if (a.duration_frames < cl.frames) return `${a.name} lebih pendek dari klip ini.`;
+  return null;
+}
+const TEXT_NOTE = {
+  title: 'Besar di tengah gambar.',
+  lower_third: 'Kiri bawah. Baris pertama nama, baris berikutnya lebih kecil untuk jabatan.',
+  caption: 'Bawah tengah. Di Deliver dipilih per versi: masuk ke gambar atau jadi file SRT.',
+};
+function selectText(id) { select(null); selectedText = id; renderInspector(); drawTimeline(); }
+const currentText = () => S.subtitles.find((t) => t.id === selectedText);
+function renderText(t) {
+  const e = $('text-body');
+  if (document.activeElement !== e) e.value = t.text;
+  $('text-style').value = t.style;
+  $('text-note').textContent = TEXT_NOTE[t.style];
+  facts($('text-facts'), [['Mulai', tc(t.start)], ['Selesai', tc(t.end)]]);
+  if (document.activeElement !== $('text-len')) $('text-len').value = String(+((t.end - t.start) / fpsNum()).toFixed(2));
+}
+function saveText(change) {
+  const t = { ...currentText(), ...change };
+  return call('set_text', { id: t.id, text: t.text, style: t.style, start: t.start, end: t.end });
+}
+async function addTitle() {
+  const old = new Set(S.subtitles.map((t) => t.id));
+  const r = await call('set_text', { id: null, text: 'Judul baru', style: 'title', start: playhead, end: playhead + Math.round(3 * fpsNum()) });
+  if (!r) return;
+  showTab('clip');
+  selectText(r.subtitles.find((t) => !old.has(t.id)).id);
+  $('text-body').focus(); $('text-body').select();
+}
+$('title-btn').addEventListener('click', addTitle);
+$('text-body').addEventListener('change', (e) => { if (e.target.value.trim()) saveText({ text: e.target.value }); else { e.target.value = currentText().text; toast('Teks tidak boleh kosong. Pakai Hapus teks untuk membuangnya.'); } });
+$('text-style').addEventListener('change', (e) => saveText({ style: e.target.value }));
+$('text-len').addEventListener('change', (e) => { const n = Math.round(parseFloat(e.target.value) * fpsNum()); if (n > 0) saveText({ end: currentText().start + n }); });
+$('text-in').addEventListener('click', () => saveText({ start: playhead }));
+$('text-out').addEventListener('click', () => saveText({ end: playhead }));
+$('text-del').addEventListener('click', () => saveText({ text: '' }));
+// a field left empty shows its real value again; nothing else is redrawn here,
+// because a button changed between press and release loses its click
+$('pane-clip').addEventListener('focusout', (e) => { if (e.target.type === 'number' && e.target.value === '') setTimeout(() => S && S.open && renderInspector()); });
+function renderInspector() {
+  const text = currentText();
+  if (!text) selectedText = null;
+  $('text-pane').hidden = !text;
+  if (text) { $('clip-none').hidden = $('clip-pane').hidden = true; renderText(text); return; }
+  const cl = selectedClip && findClip(selectedClip);
+  if (selectedClip && !cl) { selectedClip = null; closeCompoundForm(); }
+  $('clip-none').hidden = !!cl;
+  $('clip-pane').hidden = !cl;
+  if (!cl) {
+    facts($('seq-facts'), [['Sequence', S.sequence], ['Ukuran', S.size.join(' x ')], ['Frame rate', `${+fpsNum().toFixed(3)} fps`], ['Durasi', tc(S.duration_frames)]]);
+    renderArchiveSize();
+    return;
+  }
+  const t = trackOf(cl.id);
+  $('clip-name').textContent = cl.name;
+  $('clip-kind').textContent = cl.compound ? `Compound clip berisi ${cl.compound} klip` : cl.offline ? 'File asli pindah' : `${t.kind === 'video' ? 'Video' : 'Audio'} di ${t.name}${cl.linked ? ', terhubung dengan pasangannya' : ''}`;
+  const lock = lockOver(cl.start, cl.start + cl.frames);
+  $('clip-lock').hidden = !lock;
+  if (lock) $('clip-lock-text').textContent = `Terkunci dari Alur AI, ${((lock.end - lock.start) / fpsNum()).toFixed(1).replace('.', ',')} detik`;
+  facts($('clip-facts'), [['Mulai', tc(cl.start)], ['Durasi', tc(cl.frames)], [cl.compound ? 'Masuk isi' : 'Masuk sumber', tc(cl.source_in)]]);
+  $('gain-block').hidden = t.kind !== 'audio';
+  if (document.activeElement !== $('gain')) $('gain').value = String(+cl.gain_db.toFixed(2));
+  for (const [id, v] of [['fade-in', cl.fade_in], ['fade-out', cl.fade_out]]) {
+    if (document.activeElement !== $(id)) $(id).value = String(+(v / fpsNum()).toFixed(2));
+    $(id).disabled = t.locked;
+    $(id).max = String(cl.frames / fpsNum());
+  }
+  const video = t.kind === 'video';
+  $('place-block').hidden = $('blend-row').hidden = !video;
+  $('blend-note').hidden = !video;
+  if (video) {
+    const p = cl.place || FULL;
+    for (const [k, f] of PLACE) {
+      const e = $('pl-' + k);
+      if (document.activeElement !== e) e.value = String(+(p[k] * f).toFixed(1));
+      e.disabled = t.locked;
+    }
+    $('pl-reset').disabled = !cl.place || t.locked;
+    const prev = t.clips.find((x) => x.start + x.frames === cl.start);
+    const why = !prev ? 'Lebur butuh klip lain yang menempel di depannya pada track yang sama.' : prev.compound ? 'Klip di depannya compound. Buka dulu untuk memakai lebur.' : '';
+    if (document.activeElement !== $('blend')) $('blend').value = String(+(cl.dissolve / fpsNum()).toFixed(2));
+    $('blend').disabled = t.locked || (!!why && !cl.dissolve);
+    $('blend').max = String(cl.frames / fpsNum());
+    $('blend-note').textContent = why || `Lebur dari ${prev.name} memakai sisa rekamannya setelah titik potong.`;
+  }
+  const from = attrFrom && findClip(attrFrom);
+  $('copy-attr').disabled = !!cl.compound;
+  $('paste-attr').disabled = !from || from.id === cl.id || t.locked || trackOf(from.id).kind !== t.kind;
+  $('paste-attr').textContent = from ? `Tempel setelan dari ${from.name}` : 'Tempel setelan';
+  $('paste-attr').title = from ? '' : 'Salin setelan klip lain dulu';
+  $('gain').disabled = t.locked;
+  const why = replaceProblem(cl, t);
+  const a = selectedAsset && assetById(selectedAsset);
+  $('replace-btn').textContent = a && !cl.compound ? `Ganti dengan ${a.name}` : 'Ganti media';
+  $('replace-btn').disabled = !!why || t.locked;
+  $('replace-note').textContent = why || 'Posisi dan durasi klip tetap, media baru dipakai dari awal.';
+  $('compound-btn').hidden = !!cl.compound || !$('compound-form').hidden;
+  $('expand-btn').hidden = !cl.compound;
+  $('lock-btn').textContent = lock ? 'Buka kunci Alur AI' : 'Kunci dari Alur AI';
+  for (const id of ['compound-btn', 'expand-btn', 'del-clip-btn']) $(id).disabled = t.locked;
+}
+$('replace-btn').addEventListener('click', async () => {
+  if (await call('replace_clip', { clipId: selectedClip, assetId: selectedAsset })) seek(playhead);
+});
+$('gain').addEventListener('change', (e) => {
+  const v = parseFloat(e.target.value);
+  if (Number.isFinite(v)) call('set_clip_gain', { clipId: selectedClip, gainDb: v });
+  else renderInspector();
+});
+for (const id of ['fade-in', 'fade-out']) {
+  $(id).addEventListener('change', () => {
+    const [a, b] = ['fade-in', 'fade-out'].map((x) => Math.round(parseFloat($(x).value) * fpsNum()));
+    if (a >= 0 && b >= 0) call('set_clip_fades', { clipId: selectedClip, fadeIn: a, fadeOut: b }).then((r) => r || renderInspector());
+    else renderInspector();
+  });
+}
+const FULL = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 };
+const PLACE = [['x', 100], ['y', 100], ['scale', 100], ['rotation', 1], ['opacity', 100]];
+function readPlace() {
+  const p = {};
+  for (const [k, f] of PLACE) { p[k] = parseFloat($('pl-' + k).value) / f; if (!Number.isFinite(p[k])) return null; }
+  return p;
+}
+for (const [k] of PLACE) {
+  $('pl-' + k).addEventListener('input', () => { const p = readPlace(); if (p && $('pl-' + k).validity.valid) setDraft({ op: 'set_clip_place', clip_id: selectedClip, place: p }, true); });
+  $('pl-' + k).addEventListener('change', async () => {
+    const p = readPlace();
+    if (!p || !await call('set_place', { clipId: selectedClip, place: p })) { setDraft(null, true); renderInspector(); }
+  });
+}
+$('pl-reset').addEventListener('click', () => call('set_place', { clipId: selectedClip, place: null }));
+$('blend').addEventListener('change', async () => {
+  const v = Math.round(parseFloat($('blend').value) * fpsNum());
+  if (!(v >= 0) || !await call('set_dissolve', { clipId: selectedClip, frames: v })) renderInspector();
+});
+let attrFrom = null; // clip whose settings are copied
+$('copy-attr').addEventListener('click', () => { attrFrom = selectedClip; renderInspector(); toast(`Setelan ${findClip(attrFrom).name} disalin. Pilih klip lain, lalu Tempel setelan.`, true); });
+$('paste-attr').addEventListener('click', () => call('copy_attributes', { from: attrFrom, to: [selectedClip], place: true }));
+$('del-clip-btn').addEventListener('click', () => deleteSelected(false));
+$('lock-btn').addEventListener('click', () => {
+  const cl = findClip(selectedClip), lock = lockOver(cl.start, cl.start + cl.frames);
+  call('story_lock', { lockId: lock ? lock.id : null, inFrame: cl.start, outFrame: cl.start + cl.frames, label: cl.name });
+});
+
+function openCompoundForm() {
+  const cl = selectedClip && findClip(selectedClip);
+  if (!cl) { toast('Pilih klip dulu untuk dijadikan compound.'); return; }
+  if (cl.compound) { toast('Klip ini sudah compound.'); return; }
+  showTab('clip');
+  $('compound-form').hidden = false;
+  $('compound-btn').hidden = true;
+  $('compound-name').value = cl.name;
+  $('compound-name').select();
+}
+function closeCompoundForm() { $('compound-form').hidden = true; }
+$('compound-btn').addEventListener('click', openCompoundForm);
+$('compound-cancel').addEventListener('click', () => { closeCompoundForm(); renderInspector(); $('compound-btn').focus(); });
+$('compound-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const at = findClip(selectedClip).start;
+  const r = await call('compound_clip', { clipId: selectedClip, name: $('compound-name').value });
+  if (!r) return;
+  closeCompoundForm();
+  const made = r.tracks.flatMap((t) => t.clips).find((c) => c.compound && c.start === at);
+  select(made ? made.id : null);
+  tl.focus();
+});
+$('expand-btn').addEventListener('click', async () => {
+  const cl = findClip(selectedClip), track = trackOf(cl.id).id;
+  const r = await call('expand_compound', { clipId: cl.id });
+  if (!r) return;
+  const back = r.tracks.find((t) => t.id === track).clips.find((c) => c.start === cl.start);
+  select(back ? back.id : null);
+});
+
+// ---------- tabs ----------
+const TABS = ['clip', 'versions'];
+function showTab(name) {
+  for (const t of TABS) {
+    const on = t === name;
+    $('tab-' + t).setAttribute('aria-selected', String(on));
+    $('tab-' + t).tabIndex = on ? 0 : -1;
+    $('pane-' + t).hidden = !on;
+  }
+}
+for (const t of TABS) {
+  $('tab-' + t).addEventListener('click', () => showTab(t));
+  $('tab-' + t).addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.stopPropagation();
+    const n = TABS[(TABS.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length];
+    showTab(n);
+    $('tab-' + n).focus();
+  });
+}
+
+// ---------- versions ----------
+let confirmDelete = null, versionsShown = null;
+function renderVersions(force) {
+  const key = JSON.stringify([S.snapshots, confirmDelete]);
+  if (key === versionsShown && !force) return;
+  versionsShown = key;
+  $('tab-versions').textContent = S.snapshots.length ? `Versi (${S.snapshots.length})` : 'Versi';
+  $('version-empty').hidden = S.snapshots.length > 0;
+  const ul = $('version-list');
+  ul.textContent = '';
+  for (const v of S.snapshots) {
+    const when = new Date(v.created_unix * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+    const row = el('div', { className: 'row' });
+    const button = (text, fn) => { const b = el('button', { type: 'button', ariaLabel: `${text}: ${v.name}` }, text); b.addEventListener('click', fn); row.append(b); return b; };
+    if (confirmDelete === v.id) {
+      const yes = button('Hapus selamanya', async () => { confirmDelete = null; await call('delete_snapshot', { snapshotId: v.id }); $('version-name').focus(); });
+      button('Batal', () => { confirmDelete = null; renderVersions(); });
+      setTimeout(() => yes.focus());
+    } else {
+      button('Pulihkan', async () => {
+        if (!await call('restore_snapshot', { snapshotId: v.id })) return;
+        seek(playhead);
+        toast(`Timeline kembali ke versi "${v.name}". Tekan Urungkan untuk membatalkan.`, true);
+      });
+      button('Hapus', () => { confirmDelete = v.id; renderVersions(); });
+    }
+    ul.append(el('li', {}, el('span', { className: 'version-name' }, v.name), el('span', { className: 'muted' }, when), row));
+  }
+}
+$('version-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('version-error');
+  err.hidden = true;
+  try {
+    apply(await invoke('create_snapshot', { name: $('version-name').value, note: null }));
+    $('version-name').value = '';
+  } catch (x) { err.textContent = String(x); err.hidden = false; $('version-name').focus(); }
+});
+
+// ---------- status bar ----------
+function renderStatus() {
+  const run = S.assets.find((a) => a.proxy.state === 'running' && !a.offline);
+  const queued = S.assets.filter((a) => a.proxy.state === 'queued').length;
+  const failed = S.assets.filter((a) => a.proxy.state === 'failed').length;
+  const job = S.exports.find((j) => j.state === 'running');
+  const video = S.assets.some((a) => a.has_video);
+  $('status-proxy').textContent = job ? `Mengekspor ${job.name}, ${Math.floor(job.progress * 100)}%` : run ? `Membuat proxy: ${run.name}, ${Math.round(run.proxy.progress * 100)}%${queued ? `, ${queued} antre` : ''}`
+    : queued ? `${queued} proxy antre` : failed ? `${failed} proxy gagal, preview memakai file asli` : video ? 'Semua proxy siap' : '';
+  const gone = S.assets.filter((a) => a.offline).length;
+  $('status-missing').hidden = !gone;
+  $('status-missing').textContent = `${gone} file pindah lokasi.`;
+  $('relink-btn').hidden = !gone || working;
+}
+
+// ---------- relink ----------
+let working = false;
+// Progress of a folder search or an archive; null when it has ended.
+function renderWork(w) {
+  working = !!w;
+  $('status-work').hidden = $('work-stop').hidden = !w;
+  $('archive-btn').disabled = working;
+  if (w && w.kind === 'relink') $('status-work').textContent = `Mencari: ${w.files.toLocaleString('id-ID')} file diperiksa`;
+  if (w && w.kind === 'archive') $('status-work').textContent = `Membuat arsip: ${w.name}, ${bytes(w.done)} dari ${bytes(w.total)}`;
+  if (w && w.kind === 'loudness') $('status-work').textContent = `Mengukur loudness, ${Math.floor(w.progress * 100)}%`;
+  if (w && w.kind === 'sync') $('status-work').textContent = `Mencocokkan suara ${w.name}`;
+  if (S && S.open) renderStatus();
+}
+$('work-stop').addEventListener('click', () => invoke('stop_work'));
+function relinked() { forgetMedia(); renderBin(); drawTimeline(); requestFrame(playhead); }
+$('relink-btn').addEventListener('click', async () => {
+  const folder = await pick({ directory: true, multiple: false, title: 'Folder tempat mencari file yang pindah' });
+  if (!folder) return;
+  const r = await call('relink_folder', { folder });
+  if (!r) return;
+  const { found, missing, other_content: other, unreadable, cancelled } = r.relink;
+  if (found) relinked();
+  const lines = [found ? `${found} file ditemukan dan terhubung lagi.` : 'Tidak ada file yang cocok di folder itu.'];
+  if (cancelled) lines.push('Pencarian dihentikan sebelum selesai.');
+  const absent = missing.filter((n) => !other.includes(n));
+  if (absent.length) lines.push(`Belum ditemukan: ${absent.join(', ')}.`);
+  if (other.length) lines.push(`Namanya ada tetapi isinya berbeda, jadi tidak dipakai: ${other.join(', ')}.`);
+  if (unreadable) lines.push(`${unreadable} folder tidak bisa dibaca.`);
+  toast(lines.join(' '), !missing.length);
+});
+$('relink-file-btn').addEventListener('click', async () => {
+  const path = await pick({ multiple: false, title: `Pilih ${assetById(selectedAsset).file}` });
+  if (path && await call('relink_file', { assetId: selectedAsset, path })) relinked();
+});
+
+// ---------- archive ----------
+function bytes(n) {
+  const u = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i += 1; }
+  return `${n.toLocaleString('id-ID', { maximumFractionDigits: n < 10 && i ? 1 : 0 })} ${u[i]}`;
+}
+async function renderArchiveSize() {
+  const r = await invoke('archive_size').catch(() => null);
+  if (!r) return;
+  const x = $('archive-used').checked ? r.used : r.all;
+  $('archive-size').textContent = `${x.files} file, ${bytes(x.bytes)}`;
+}
+$('archive-used').addEventListener('change', renderArchiveSize);
+$('archive-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const folder = await pick({ directory: true, multiple: false, title: 'Folder untuk arsip' });
+  if (!folder) return;
+  const r = await call('make_archive', { folder, usedOnly: $('archive-used').checked });
+  if (r) toast(`Arsip selesai: ${r.files} file, ${bytes(r.bytes)}, di ${r.path}`, true);
+});

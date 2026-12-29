@@ -91,7 +91,9 @@ impl VideoReader {
 
     fn convert(&mut self, f: &ff::frame::Video) -> Result<VideoFrame> {
         if self.scaler.is_none() {
-            self.scaler = Some(scaling::Context::get(f.format(), f.width(), f.height(), self.out_fmt, self.out_w, self.out_h, scaling::Flags::BILINEAR)?);
+            let mut sc = scaling::Context::get(f.format(), f.width(), f.height(), self.out_fmt, self.out_w, self.out_h, scaling::Flags::BILINEAR)?;
+            source_matrix(&mut sc, f);
+            self.scaler = Some(sc);
         }
         let mut out = ff::frame::Video::empty();
         self.scaler.as_mut().unwrap().run(f, &mut out)?;
@@ -103,6 +105,18 @@ impl VideoReader {
             stride: out.stride(0),
             data: out.data(0).to_vec(),
         })
+    }
+
+    /// Size of the pictures in the file, before scaling.
+    pub fn source_size(&self) -> (u32, u32) {
+        (self.decoder.width(), self.decoder.height())
+    }
+
+    /// Change the output size; takes effect with the next frame.
+    pub fn set_output(&mut self, w: u32, h: u32) {
+        self.scaler = None;
+        self.out_w = w;
+        self.out_h = h;
     }
 
     /// Decode the next frame in presentation order.
@@ -131,9 +145,30 @@ impl VideoReader {
         }
     }
 
-    /// Frame-accurate seek: jump to the keyframe before, then decode
-    /// forward until the exact frame. Returns that frame.
-    pub fn seek_frame(&mut self, idx: i64) -> Result<VideoFrame> {
+    /// Seek for playback: the wanted frame, else the first one after it,
+    /// else the last frame of the file. `None` only for an empty stream.
+    pub fn seek_near(&mut self, idx: i64) -> Result<Option<VideoFrame>> {
+        let mut last = None;
+        // near the end some files refuse the seek or hold no later frame
+        for from in [idx, (idx - 2 * self.fps.0 as i64 / self.fps.1.max(1) as i64).max(0), 0] {
+            if self.jump(from).is_err() {
+                continue;
+            }
+            while let Some(f) = self.next_frame()? {
+                let done = f.index >= idx;
+                last = Some(f);
+                if done {
+                    break;
+                }
+            }
+            if last.is_some() {
+                break;
+            }
+        }
+        Ok(last)
+    }
+
+    fn jump(&mut self, idx: i64) -> Result<()> {
         let pts = self.index_to_pts(idx);
         // seek in stream timebase on this stream
         unsafe {
@@ -144,6 +179,13 @@ impl VideoReader {
         }
         self.decoder.flush();
         self.eof_sent = false;
+        Ok(())
+    }
+
+    /// Frame-accurate seek: jump to the keyframe before, then decode
+    /// forward until the exact frame. Returns that frame.
+    pub fn seek_frame(&mut self, idx: i64) -> Result<VideoFrame> {
+        self.jump(idx)?;
         loop {
             match self.next_frame()? {
                 Some(f) if f.index >= idx => {
@@ -156,6 +198,27 @@ impl VideoReader {
                 None => bail!("frame {idx} beyond end of stream"),
             }
         }
+    }
+}
+
+/// swscale assumes BT.601 unless told; HD cameras write BT.709, so without
+/// this every HD picture comes out with shifted reds and greens.
+fn source_matrix(sc: &mut scaling::Context, f: &ff::frame::Video) {
+    use ff::color::{Range, Space};
+    let full = f.color_range() == Range::JPEG || matches!(f.format(), Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P);
+    let matrix = match f.color_space() {
+        Space::BT709 => ff::sys::SWS_CS_ITU709,
+        Space::BT470BG | Space::SMPTE170M => ff::sys::SWS_CS_ITU601,
+        Space::BT2020NCL | Space::BT2020CL => ff::sys::SWS_CS_BT2020,
+        _ if f.height() >= 720 => ff::sys::SWS_CS_ITU709,
+        _ => ff::sys::SWS_CS_ITU601,
+    };
+    // SAFETY: the context is live; the tables are static in libswscale.
+    // A refusal (RGB sources) leaves the defaults, which are right for them.
+    unsafe {
+        let from = ff::sys::sws_getCoefficients(matrix as i32);
+        let to = ff::sys::sws_getCoefficients(ff::sys::SWS_CS_ITU709 as i32);
+        ff::sys::sws_setColorspaceDetails(sc.as_mut_ptr(), from, full as i32, to, 1, 0, 1 << 16, 1 << 16);
     }
 }
 

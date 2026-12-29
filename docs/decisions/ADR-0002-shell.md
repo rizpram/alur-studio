@@ -1,7 +1,7 @@
 # ADR-0002: Desktop shell for G2
 
 Status: **Accepted for panels (Tauri 2). Viewer: native wgpu surface under a transparent webview works on macOS and Windows CI runners (layering, pixel exactness); real-time numbers still need the M2 and the Legion.**
-Date: 2026-12-08. Evidence: `docs/G2-edit-workspace-draft.md`, `tests/e2e/handoff.mjs`.
+Date: 2026-12-08. Evidence: `docs/G2-edit-workspace.md`, `tests/e2e/handoff.mjs`.
 
 ## Decision
 

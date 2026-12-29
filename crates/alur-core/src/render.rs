@@ -1,16 +1,75 @@
 //! Flatten a sequence into a render plan shared by preview and export.
+//! Compound clips are expanded recursively so preview/export see the media
+//! inside them at the right place and source offset.
 
-use crate::model::{Id, Sequence, StreamKind};
+use crate::look::{Grade, Master, Place, TrackFx};
+use crate::model::{Id, Sequence, StreamKind, TextStyle, Track};
 use crate::time::{time_to_frame, Rational, Time};
 use serde::Serialize;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct VideoSegment {
     pub start_frame: i64,
     pub frames: i64,
-    /// None = black/gap
-    pub asset_id: Option<Id>,
+    /// from the bottom up; empty = black. Pictures hidden behind a full one
+    /// are left out.
+    pub layers: Vec<Layer>,
+}
+
+impl VideoSegment {
+    /// The picture on top.
+    pub fn asset_id(&self) -> Option<Id> {
+        self.layers.last().map(|l| l.asset_id)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Layer {
+    pub asset_id: Id,
+    /// at the start of the segment
     pub source_in: Time,
+    /// corrections from the inside out (a clip, then the compound around it)
+    pub grades: Vec<Grade>,
+    /// positions, from the inside out
+    pub places: Vec<Place>,
+    /// opacity ramps that touch this segment
+    pub fades: Vec<Fade>,
+}
+
+impl Layer {
+    /// Fills the frame and hides what is under it.
+    pub fn covers(&self) -> bool {
+        self.places.is_empty() && self.fades.is_empty()
+    }
+
+    pub fn opacity(&self, t: Time) -> f32 {
+        self.places.iter().map(|p| p.opacity).product::<f32>()
+            * self.fades.iter().map(|f| f.level(t)).product::<f32>()
+    }
+}
+
+/// Ramp of volume or opacity over a stretch of the timeline.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Fade {
+    pub start: Time,
+    pub end: Time,
+    pub fade_in: Time,
+    pub fade_out: Time,
+}
+
+impl Fade {
+    /// 0..1 at `t`.
+    pub fn level(&self, t: Time) -> f32 {
+        let part = |gone: Time, len: Time| {
+            if len > Rational::ZERO {
+                (gone.to_f64() / len.to_f64()).clamp(0.0, 1.0) as f32
+            } else {
+                1.0
+            }
+        };
+        part(t - self.start, self.fade_in).min(part(self.end - t, self.fade_out))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -20,7 +79,30 @@ pub struct AudioSegment {
     pub duration: Time,
     pub asset_id: Id,
     pub source_in: Time,
+    /// clip volume; the track fader is in `RenderPlan::tracks`
     pub gain_db: f32,
+    pub fades: Vec<Fade>,
+    /// the sound carries on unbroken from the previous / into the next
+    /// segment, so its edge needs no click guard
+    pub joined_in: bool,
+    pub joined_out: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct TrackMix {
+    pub index: usize,
+    pub gain_db: f32,
+    pub pan: f32,
+    pub fx: TrackFx,
+}
+
+/// Text to draw over the picture on frames [start_frame, end_frame).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TextCue {
+    pub start_frame: i64,
+    pub end_frame: i64,
+    pub text: String,
+    pub style: TextStyle,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -29,16 +111,220 @@ pub struct RenderPlan {
     pub total_frames: i64,
     pub video: Vec<VideoSegment>,
     pub audio: Vec<AudioSegment>,
+    pub texts: Vec<TextCue>,
+    /// audio tracks, first one keys the ducking
+    pub tracks: Vec<TrackMix>,
+    pub master: Master,
+}
+
+#[derive(Clone, Copy)]
+struct Acc {
+    enabled: bool,
+    muted: bool,
+    solo: bool,
+    gain_db: f32,
+    track_index: usize,
+}
+
+#[derive(Clone)]
+struct Flat {
+    kind: StreamKind,
+    track_index: usize,
+    start: Time,
+    duration: Time,
+    asset_id: Id,
+    source_in: Time,
+    gain_db: f32,
+    enabled: bool,
+    muted: bool,
+    solo: bool,
+    fades: Vec<Fade>,
+    grades: Vec<Grade>,
+    places: Vec<Place>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect(
+    seq: &Sequence,
+    tracks: &[Track],
+    top_index: &HashMap<Id, usize>,
+    offset: Time,
+    window: Option<(Time, Time)>,
+    acc: Acc,
+    fades: &[Fade],
+    grades: &[Grade],
+    places: &[Place],
+    out: &mut Vec<Flat>,
+) {
+    for t in tracks {
+        let idx = *top_index.get(&t.id).unwrap_or(&acc.track_index);
+        let base = Acc {
+            muted: acc.muted || t.muted,
+            solo: acc.solo || t.solo,
+            // the outermost faders are applied by the mixer, after effects
+            gain_db: acc.gain_db + if window.is_some() { t.gain_db } else { 0.0 },
+            track_index: idx,
+            ..acc
+        };
+        for (ci, c) in t.clips.iter().enumerate() {
+            let (s, e) = match window {
+                None => (c.start, c.end()),
+                Some((ws, we)) => (c.start.max(ws), c.end().min(we)),
+            };
+            if e <= s {
+                continue;
+            }
+            let start = offset + s;
+            let duration = e - s;
+            let source_in = c.source_in + (s - c.start);
+            let here = Acc {
+                enabled: acc.enabled && c.enabled,
+                gain_db: base.gain_db + c.gain_db,
+                ..base
+            };
+            let mut fades = fades.to_vec();
+            if c.fade_in > Rational::ZERO || c.fade_out > Rational::ZERO {
+                fades.push(Fade {
+                    start: offset + c.start,
+                    end: offset + c.end(),
+                    fade_in: c.fade_in,
+                    fade_out: c.fade_out,
+                });
+            }
+            let mut looks: Vec<Grade> = c
+                .grade
+                .iter()
+                .filter(|g| !g.is_neutral())
+                .cloned()
+                .collect();
+            looks.extend_from_slice(grades);
+            let mut spots: Vec<Place> = c.place.into_iter().collect();
+            spots.extend_from_slice(places);
+            // the previous clip runs on under a dissolve
+            let blend = c.dissolve.min(c.duration);
+            let before = ci
+                .checked_sub(1)
+                .map(|i| &t.clips[i])
+                .filter(|p| p.end() == c.start && p.nested.is_none() && p.enabled);
+            if c.kind == StreamKind::Video && blend > Rational::ZERO {
+                let tail = window.map_or(c.start + blend, |(_, we)| (c.start + blend).min(we));
+                if let Some(p) = before.filter(|_| tail > s) {
+                    let mut under: Vec<Grade> =
+                        p.grade.iter().filter(|g| !g.is_neutral()).cloned().collect();
+                    under.extend_from_slice(grades);
+                    let mut spot: Vec<Place> = p.place.into_iter().collect();
+                    spot.extend_from_slice(places);
+                    out.push(Flat {
+                        kind: c.kind,
+                        track_index: idx,
+                        start,
+                        duration: tail - s,
+                        asset_id: p.asset_id,
+                        source_in: p.source_in + p.duration + (s - c.start),
+                        gain_db: 0.0,
+                        enabled: here.enabled,
+                        muted: here.muted,
+                        solo: here.solo,
+                        fades: fades.clone(),
+                        grades: under,
+                        places: spot,
+                    });
+                }
+                fades.push(Fade {
+                    start: offset + c.start,
+                    end: offset + c.end(),
+                    fade_in: blend,
+                    fade_out: Rational::ZERO,
+                });
+            }
+            match c.nested {
+                None => out.push(Flat {
+                    kind: c.kind,
+                    track_index: idx,
+                    start,
+                    duration,
+                    asset_id: c.asset_id,
+                    source_in,
+                    gain_db: here.gain_db,
+                    enabled: here.enabled,
+                    muted: here.muted,
+                    solo: here.solo,
+                    fades,
+                    grades: looks,
+                    places: spots,
+                }),
+                Some(nid) => {
+                    let Some(ns) = seq.nested.get(&nid) else {
+                        continue;
+                    };
+                    let inner_offset = start - source_in;
+                    collect(
+                        seq,
+                        &ns.tracks,
+                        top_index,
+                        inner_offset,
+                        Some((source_in, source_in + duration)),
+                        here,
+                        &fades,
+                        &looks,
+                        &spots,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn flatten(seq: &Sequence) -> Vec<Flat> {
+    let top_index: HashMap<Id, usize> = seq
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id, i))
+        .collect();
+    let mut out = vec![];
+    let acc = Acc {
+        enabled: true,
+        muted: false,
+        solo: false,
+        gain_db: 0.0,
+        track_index: 0,
+    };
+    collect(
+        seq,
+        &seq.tracks,
+        &top_index,
+        Rational::ZERO,
+        None,
+        acc,
+        &[],
+        &[],
+        &[],
+        &mut out,
+    );
+    out
 }
 
 pub fn plan(seq: &Sequence) -> RenderPlan {
     let fps = seq.frame_rate;
     let total = time_to_frame(seq.duration(), fps);
+    let flats = flatten(seq);
+    let video_clips: Vec<&Flat> = flats
+        .iter()
+        .filter(|f| f.kind == StreamKind::Video && f.enabled && !f.muted)
+        .collect();
+
     let mut cuts: Vec<Time> = vec![Rational::ZERO, seq.duration()];
-    for t in seq.tracks.iter().filter(|t| t.kind == StreamKind::Video) {
-        for c in &t.clips {
-            cuts.push(c.start);
-            cuts.push(c.end());
+    for c in &video_clips {
+        cuts.push(c.start);
+        cuts.push(c.start + c.duration);
+        for f in &c.fades {
+            for t in [f.start + f.fade_in, f.end - f.fade_out] {
+                if t > c.start && t < c.start + c.duration {
+                    cuts.push(t);
+                }
+            }
         }
     }
     cuts.sort();
@@ -49,33 +335,99 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
         if a >= b {
             continue;
         }
-        let clip = seq.video_at(a);
+        let mut here: Vec<&&Flat> = video_clips
+            .iter()
+            .filter(|c| c.start <= a && a < c.start + c.duration)
+            .collect();
+        here.sort_by_key(|c| c.track_index); // stable: a dissolve's tail stays below
+        let mut layers: Vec<Layer> = here
+            .iter()
+            .map(|c| Layer {
+                asset_id: c.asset_id,
+                source_in: c.source_in + (a - c.start),
+                grades: c.grades.clone(),
+                places: c.places.clone(),
+                fades: c
+                    .fades
+                    .iter()
+                    .filter(|f| a < f.start + f.fade_in || b > f.end - f.fade_out)
+                    .cloned()
+                    .collect(),
+            })
+            .collect();
+        if let Some(i) = layers.iter().rposition(|l| l.covers()) {
+            layers.drain(..i);
+        }
         let seg = VideoSegment {
             start_frame: time_to_frame(a, fps),
             frames: time_to_frame(b, fps) - time_to_frame(a, fps),
-            asset_id: clip.map(|c| c.asset_id),
-            source_in: clip.map(|c| c.to_source(a)).unwrap_or(Rational::ZERO),
+            layers,
         };
         if seg.frames > 0 {
             video.push(seg);
         }
     }
-    let any_solo = seq.tracks.iter().any(|t| t.solo && t.kind == StreamKind::Audio);
+    let any_solo = flats.iter().any(|f| f.kind == StreamKind::Audio && f.solo);
     let mut audio = vec![];
-    for (ti, t) in seq.tracks.iter().enumerate() {
-        if t.kind != StreamKind::Audio || t.muted || (any_solo && !t.solo) {
-            continue;
-        }
-        for c in t.clips.iter().filter(|c| c.enabled) {
-            audio.push(AudioSegment {
-                track_index: ti,
-                start: c.start,
-                duration: c.duration,
-                asset_id: c.asset_id,
-                source_in: c.source_in,
-                gain_db: c.gain_db + t.gain_db,
-            });
+    for c in flats
+        .iter()
+        .filter(|f| f.kind == StreamKind::Audio && f.enabled && !f.muted && (!any_solo || f.solo))
+    {
+        audio.push(AudioSegment {
+            track_index: c.track_index,
+            start: c.start,
+            duration: c.duration,
+            asset_id: c.asset_id,
+            source_in: c.source_in,
+            gain_db: c.gain_db,
+            fades: c.fades.clone(),
+            joined_in: false,
+            joined_out: false,
+        });
+    }
+    for i in 0..audio.len() {
+        let a: &AudioSegment = &audio[i];
+        let (end, source_end) = (a.start + a.duration, a.source_in + a.duration);
+        let next = audio.iter().position(|b| {
+            b.track_index == a.track_index
+                && b.asset_id == a.asset_id
+                && b.start == end
+                && b.source_in == source_end
+                && b.gain_db == a.gain_db
+        });
+        if let Some(j) = next {
+            audio[i].joined_out = true;
+            audio[j].joined_in = true;
         }
     }
-    RenderPlan { frame_rate: fps, total_frames: total, video, audio }
+    let tracks = seq
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind == StreamKind::Audio)
+        .map(|(index, t)| TrackMix {
+            index,
+            gain_db: t.gain_db,
+            pan: t.pan,
+            fx: t.fx.clone(),
+        })
+        .collect();
+    RenderPlan {
+        frame_rate: fps,
+        total_frames: total,
+        video,
+        audio,
+        texts: seq
+            .subtitles
+            .iter()
+            .map(|s| TextCue {
+                start_frame: time_to_frame(s.range.start, fps),
+                end_frame: time_to_frame(s.range.end(), fps),
+                text: s.text.clone(),
+                style: s.style,
+            })
+            .collect(),
+        tracks,
+        master: seq.master,
+    }
 }
