@@ -45,7 +45,7 @@ Alur Studio is free software under the GNU General Public License, version 3 or 
 cargo run --release -p alur-app      # Linux needs libwebkit2gtk-4.1-dev; macOS/Windows use the system webview
 ```
 
-Draft without visual direction; see `docs/G2-edit-workspace-draft.md` for what works and what is missing.
+Follows `DESIGN.md`; see `docs/G2-edit-workspace.md` for what works and what is missing.
 Automated click-through (Linux): `tests/e2e/clickthrough.mjs` (needs tauri-driver, WebKitWebDriver, Xvfb).
 
 ## Run the engine spike

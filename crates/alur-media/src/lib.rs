@@ -10,5 +10,6 @@ pub mod probe;
 pub mod proxy;
 pub mod sync;
 pub mod verify;
+pub mod visuals;
 pub mod preview;
 pub mod audio;

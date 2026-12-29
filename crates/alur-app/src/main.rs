@@ -1,26 +1,28 @@
-//! Alur Studio desktop shell (G2 draft). The UI is a thin view: every edit is
+//! Alur Studio desktop shell. The UI is a thin view: every edit is
 //! a core `Command` committed through `Editor`, frames come from the media
 //! engine. With a GPU surface (macOS, Windows) frames are drawn natively by
 //! `viewer`; otherwise they go to a canvas over the `alur://` protocol.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use alur_core::edit::{ClipSpec, Command, Origin, PlaceMode};
+use alur_core::edit::{ClipSpec, Command, Edge, Origin, PlaceMode};
 use alur_core::history::{Editor, Transaction};
 use alur_core::model::*;
 use alur_core::persist;
 use alur_core::render;
 use alur_core::time::{frames_to_time, time_to_frame, Rational, TimeRange};
 use alur_media::preview::{Preview, PreviewSource};
-use alur_media::{probe, proxy};
+use alur_media::{probe, proxy, visuals};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
 mod audio;
+mod messages;
 mod viewer;
 use audio::AudioOut;
 use viewer::NativeViewer;
@@ -37,8 +39,6 @@ struct Session {
     editor: Editor,
     path: PathBuf,
     seq: Id,
-    v1: Id,
-    a1: Id,
     dirty: bool,
     last_save: Instant,
     last_save_error: Option<String>,
@@ -63,6 +63,9 @@ struct AppState {
     viewer_error: Mutex<Option<String>>,
     audio: Mutex<Option<AudioOut>>,
     audio_error: Mutex<Option<String>>,
+    /// timeline pictures by (asset, source frame), RGBA THUMB_W x THUMB_H
+    thumbs: Mutex<HashMap<(Id, i64), Arc<Vec<u8>>>>,
+    peaks: Mutex<HashMap<Id, Arc<Vec<u8>>>>,
     /// last viewer_rect call as received from the page (diagnostics)
     last_rect_call: Mutex<Option<Value>>,
 }
@@ -108,6 +111,48 @@ fn preview_source(a: &Asset) -> Option<PreviewSource> {
     })
 }
 
+fn is_offline(a: &Asset) -> bool {
+    a.offline || !Path::new(&a.path).exists()
+}
+
+/// Everything the timeline draws for one clip. A compound clip takes its
+/// picture from the first video inside it.
+fn clip_json(p: &Project, seq: &Sequence, c: &Clip) -> Value {
+    let fps = seq.frame_rate;
+    let nested = c.nested.and_then(|n| seq.nested.get(&n));
+    let asset = p.assets.get(&c.asset_id);
+    let inner: Vec<&Clip> = nested
+        .map(|n| n.tracks.iter().flat_map(|t| t.clips.iter()).collect())
+        .unwrap_or_default();
+    let thumb = match nested {
+        None => (c.kind == StreamKind::Video).then_some((c.asset_id, c.source_in)),
+        Some(_) => inner
+            .iter()
+            .find(|x| x.kind == StreamKind::Video && x.nested.is_none())
+            .map(|x| (x.asset_id, x.source_in)),
+    };
+    let offline = match nested {
+        None => asset.is_some_and(is_offline),
+        Some(_) => inner
+            .iter()
+            .any(|x| p.assets.get(&x.asset_id).is_some_and(is_offline)),
+    };
+    json!({
+        "id": c.id,
+        "asset_id": c.asset_id,
+        "name": nested.map(|n| n.name.clone()).or_else(|| asset.map(|a| a.name.clone())).unwrap_or_default(),
+        "start": time_to_frame(c.start, fps),
+        "frames": time_to_frame(c.duration, fps),
+        "source_in": time_to_frame(c.source_in, fps),
+        "gain_db": c.gain_db,
+        "link": c.link,
+        "linked": c.link.is_some(),
+        "compound": nested.map(|_| inner.len()),
+        "offline": offline,
+        "thumb": thumb.map(|(a, t)| json!({ "asset": a, "frame": time_to_frame(t, fps) })),
+    })
+}
+
 fn snapshot(st: &AppState) -> Value {
     let g = st.session.lock().unwrap();
     let jobs = st.jobs.lock().unwrap().clone();
@@ -133,7 +178,8 @@ fn snapshot(st: &AppState) -> Value {
                 "has_video": a.stream(StreamKind::Video).is_some(),
                 "has_audio": a.stream(StreamKind::Audio).is_some(),
                 "video": a.stream(StreamKind::Video).map(|v| format!("{} {}x{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0))),
-                "offline": a.offline || !Path::new(&a.path).exists(),
+                "offline": is_offline(a),
+                "path": a.path,
                 "proxy": if !a.proxies.is_empty() { json!({"state": "completed", "progress": 1.0}) } else { job.map(|j| json!({"state": j.state, "progress": j.progress, "error": j.error})).unwrap_or(json!({"state": "none"})) },
             })
         })
@@ -144,15 +190,8 @@ fn snapshot(st: &AppState) -> Value {
         .map(|t| {
             json!({
                 "id": t.id, "name": t.name, "kind": t.kind, "locked": t.locked, "muted": t.muted,
-                "clips": t.clips.iter().map(|c| json!({
-                    "id": c.id,
-                    "name": seq.nested.get(&c.asset_id).map(|n| n.name.clone())
-                        .or_else(|| s.editor.project.assets.get(&c.asset_id).map(|a| a.name.clone()))
-                        .unwrap_or_default(),
-                    "start": time_to_frame(c.start, fps),
-                    "frames": time_to_frame(c.duration, fps),
-                    "linked": c.link.is_some(),
-                })).collect::<Vec<_>>(),
+                "solo": t.solo,
+                "clips": t.clips.iter().map(|c| clip_json(&s.editor.project, seq, c)).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -181,6 +220,11 @@ fn snapshot(st: &AppState) -> Value {
         "assets": assets,
         "tracks": tracks,
         "snapshots": snaps,
+        "sequence": seq.name,
+        "size": [seq.width, seq.height],
+        "story": seq.story.iter().map(|b| json!({ "id": b.id, "title": b.title, "start": time_to_frame(b.time, fps) })).collect::<Vec<_>>(),
+        "locks": seq.locks.iter().map(|l| json!({ "id": l.id, "label": l.label, "start": time_to_frame(l.range.start, fps), "end": time_to_frame(l.range.end(), fps) })).collect::<Vec<_>>(),
+        "subtitles": seq.subtitles.iter().map(|t| json!({ "id": t.id, "text": t.text, "start": time_to_frame(t.range.start, fps), "end": time_to_frame(t.range.end(), fps) })).collect::<Vec<_>>(),
     })
 }
 
@@ -201,7 +245,7 @@ fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result
             origin: Origin::User,
             commands,
         };
-        s.editor.commit(tx).map_err(err)?;
+        s.editor.commit(tx).map_err(messages::tx)?;
         s.dirty = true;
         if let Err(e) = persist::append_journal(&s.path, &mut s.editor) {
             s.last_save_error = Some(format!("Jurnal gagal ditulis: {e}"));
@@ -218,19 +262,6 @@ fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), S
         .keys()
         .next()
         .ok_or("Proyek tidak punya sequence")?;
-    let sq = editor.sequence(seq).unwrap();
-    let v1 = sq
-        .tracks
-        .iter()
-        .find(|t| t.kind == StreamKind::Video)
-        .map(|t| t.id)
-        .ok_or("Sequence tanpa track video")?;
-    let a1 = sq
-        .tracks
-        .iter()
-        .find(|t| t.kind == StreamKind::Audio)
-        .map(|t| t.id)
-        .ok_or("Sequence tanpa track audio")?;
     let mut pv = if st.native() {
         Preview::new(NATIVE_W, NATIVE_H)
     } else {
@@ -243,13 +274,13 @@ fn install_session(st: &AppState, editor: Editor, path: PathBuf) -> Result<(), S
         audio_source(st, a);
     }
     *st.preview.lock().unwrap() = Some(pv);
+    st.thumbs.lock().unwrap().clear();
+    st.peaks.lock().unwrap().clear();
     st.jobs.lock().unwrap().clear();
     *st.session.lock().unwrap() = Some(Session {
         editor,
         path,
         seq,
-        v1,
-        a1,
         dirty: false,
         last_save: Instant::now(),
         last_save_error: None,
@@ -289,8 +320,16 @@ fn create_project(
     }
     let mut p = Project::new(name);
     let mut seq = Sequence::new("Sequence 1", Rational::int(25), 1920, 1080, 48_000);
-    seq.tracks.push(Track::new("V1", StreamKind::Video));
-    seq.tracks.push(Track::new("A1", StreamKind::Audio));
+    // name, then the role the UI shows next to it
+    for (name, kind) in [
+        ("V1 Kamera", StreamKind::Video),
+        ("V2 B-roll", StreamKind::Video),
+        ("A1 Dialog", StreamKind::Audio),
+        ("A2 Suasana", StreamKind::Audio),
+        ("A3 Musik", StreamKind::Audio),
+    ] {
+        seq.tracks.push(Track::new(name, kind));
+    }
     p.sequences.insert(seq.id, seq);
     let mut ed = Editor::new(p);
     persist::save(&path, &mut ed).map_err(err)?;
@@ -484,13 +523,20 @@ fn retry_proxy(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<(), String>
     Ok(())
 }
 
+/// Place a whole asset at `at_frame` on the given tracks. `overwrite`
+/// replaces what is there on those tracks; otherwise everything after the
+/// position moves to make room.
 #[tauri::command]
 fn insert_asset(
     app: tauri::AppHandle,
     st: S,
     asset_id: Id,
     at_frame: i64,
+    video_track: Option<Id>,
+    audio_track: Option<Id>,
+    overwrite: Option<bool>,
 ) -> Result<Value, String> {
+    let overwrite = overwrite.unwrap_or(false);
     let cmd = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
@@ -503,11 +549,14 @@ fn insert_asset(
         let fps = s.editor.sequence(s.seq).unwrap().frame_rate;
         let mut clips = vec![];
         let mut dur = None;
-        for (kind, track) in [(StreamKind::Video, s.v1), (StreamKind::Audio, s.a1)] {
-            if let Some(d) = a.duration(kind) {
+        for (kind, track) in [
+            (StreamKind::Video, video_track),
+            (StreamKind::Audio, audio_track),
+        ] {
+            if let (Some(d), Some(track_id)) = (a.duration(kind), track) {
                 clips.push(ClipSpec {
                     clip_id: new_id(),
-                    track_id: track,
+                    track_id,
                     asset_id,
                     kind,
                     source_in: Rational::ZERO,
@@ -515,7 +564,10 @@ fn insert_asset(
                 dur = Some(dur.map_or(d, |x: Rational| x.min(d)));
             }
         }
-        let frames = time_to_frame(dur.ok_or("Media tanpa durasi")?, fps);
+        let dur = dur.ok_or(
+            "Tidak ada track tujuan untuk media ini. Klik nama track, misalnya V1, untuk memilihnya.",
+        )?;
+        let frames = time_to_frame(dur, fps);
         if frames <= 0 {
             return Err("Media lebih pendek dari satu frame".into());
         }
@@ -523,10 +575,165 @@ fn insert_asset(
             clips,
             at: frames_to_time(at_frame.max(0), fps),
             duration: frames_to_time(frames, fps),
-            mode: PlaceMode::Insert,
+            mode: if overwrite {
+                PlaceMode::Overwrite
+            } else {
+                PlaceMode::Insert
+            },
         }
     };
-    commit(&app, "Sisipkan klip", vec![cmd])
+    let label = if overwrite {
+        "Timpa klip"
+    } else {
+        "Sisipkan klip"
+    };
+    commit(&app, label, vec![cmd])
+}
+
+#[tauri::command]
+fn add_track(app: tauri::AppHandle, st: S, video: bool) -> Result<Value, String> {
+    let (kind, prefix) = if video {
+        (StreamKind::Video, "V")
+    } else {
+        (StreamKind::Audio, "A")
+    };
+    let n = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
+        let seq = s.editor.sequence(s.seq).unwrap();
+        seq.tracks.iter().filter(|t| t.kind == kind).count() + 1
+    };
+    commit(
+        &app,
+        "Tambah track",
+        vec![Command::AddTrack {
+            track_id: new_id(),
+            name: format!("{prefix}{n}"),
+            kind,
+        }],
+    )
+}
+
+#[tauri::command]
+fn compound_clip(app: tauri::AppHandle, clip_id: Id, name: String) -> Result<Value, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Isi nama compound clip dulu.".into());
+    }
+    commit(
+        &app,
+        "Jadikan compound",
+        vec![Command::CompoundClip {
+            clip_id,
+            compound_id: new_id(),
+            name: name.into(),
+        }],
+    )
+}
+
+#[tauri::command]
+fn expand_compound(app: tauri::AppHandle, clip_id: Id) -> Result<Value, String> {
+    commit(
+        &app,
+        "Buka compound",
+        vec![Command::ExpandCompound { clip_id }],
+    )
+}
+
+/// Swap the media under a clip, keeping its place and length. The new media
+/// is used from its start.
+#[tauri::command]
+fn replace_clip(app: tauri::AppHandle, clip_id: Id, asset_id: Id) -> Result<Value, String> {
+    commit(
+        &app,
+        "Ganti media",
+        vec![Command::Replace {
+            clip_id,
+            asset_id,
+            source_in: Rational::ZERO,
+        }],
+    )
+}
+
+#[tauri::command]
+fn set_clip_gain(app: tauri::AppHandle, clip_id: Id, gain_db: f32) -> Result<Value, String> {
+    if !gain_db.is_finite() || !(-60.0..=24.0).contains(&gain_db) {
+        return Err("Volume harus antara -60 dan 24 dB.".into());
+    }
+    commit(
+        &app,
+        "Ubah volume",
+        vec![Command::SetClipGain { clip_id, gain_db }],
+    )
+}
+
+#[tauri::command]
+fn story_beat(
+    app: tauri::AppHandle,
+    st: S,
+    beat_id: Option<Id>,
+    at_frame: i64,
+    title: String,
+) -> Result<Value, String> {
+    let (label, cmd) = match beat_id {
+        Some(beat_id) => (
+            "Ganti nama bagian cerita",
+            Command::RenameStoryBeat { beat_id, title },
+        ),
+        None => (
+            "Tambah bagian cerita",
+            Command::AddStoryBeat {
+                beat_id: new_id(),
+                time: frames_to_time(at_frame.max(0), seq_fps(&st)?),
+                title,
+            },
+        ),
+    };
+    commit(&app, label, vec![cmd])
+}
+
+#[tauri::command]
+fn remove_story_beat(app: tauri::AppHandle, beat_id: Id) -> Result<Value, String> {
+    commit(
+        &app,
+        "Hapus bagian cerita",
+        vec![Command::RemoveStoryBeat { beat_id }],
+    )
+}
+
+/// Protect a range from Alur AI, or remove the protection.
+#[tauri::command]
+fn story_lock(
+    app: tauri::AppHandle,
+    st: S,
+    lock_id: Option<Id>,
+    in_frame: i64,
+    out_frame: i64,
+    label: String,
+) -> Result<Value, String> {
+    if let Some(lock_id) = lock_id {
+        return commit(
+            &app,
+            "Buka Story Lock",
+            vec![Command::RemoveStoryLock { lock_id }],
+        );
+    }
+    if out_frame <= in_frame {
+        return Err("Rentang yang dikunci kosong.".into());
+    }
+    let fps = seq_fps(&st)?;
+    commit(
+        &app,
+        "Kunci bagian",
+        vec![Command::AddStoryLock {
+            lock_id: new_id(),
+            label,
+            range: TimeRange::from_bounds(
+                frames_to_time(in_frame, fps),
+                frames_to_time(out_frame, fps),
+            ),
+        }],
+    )
 }
 
 #[tauri::command]
@@ -565,7 +772,8 @@ fn ripple_delete(
     )
 }
 
-/// Roll / slip / slide by a number of frames on the selected clip.
+/// Trim by a number of frames: roll, slip, slide, or one edge of the clip
+/// (`in`, `out`), with `_ripple` to move everything after it along.
 #[tauri::command]
 fn trim_clip(
     app: tauri::AppHandle,
@@ -579,6 +787,19 @@ fn trim_clip(
         "roll" => ("Geser titik potong", Command::Roll { clip_id, delta }),
         "slip" => ("Slip isi klip", Command::Slip { clip_id, delta }),
         "slide" => ("Geser klip", Command::Slide { clip_id, delta }),
+        "in" | "out" | "in_ripple" | "out_ripple" => (
+            "Trim klip",
+            Command::Trim {
+                clip_id,
+                edge: if op.starts_with("in") {
+                    Edge::In
+                } else {
+                    Edge::Out
+                },
+                delta,
+                ripple: op.ends_with("_ripple"),
+            },
+        ),
         _ => return Err(format!("Operasi tidak dikenal: {op}")),
     };
     commit(&app, label, vec![cmd])
@@ -599,6 +820,7 @@ fn set_track(
     track_id: Id,
     locked: Option<bool>,
     muted: Option<bool>,
+    solo: Option<bool>,
 ) -> Result<Value, String> {
     commit(
         &app,
@@ -607,7 +829,7 @@ fn set_track(
             track_id,
             locked,
             muted,
-            solo: None,
+            solo,
         }],
     )
 }
@@ -636,7 +858,7 @@ fn history_step(app: &tauri::AppHandle, st: &AppState, undo: bool) -> Result<Val
         } else {
             s.editor.redo()
         }
-        .map_err(err)?;
+        .map_err(messages::tx)?;
         // undo/redo are not journal entries; persist the whole manifest now
         s.dirty = true;
     }
@@ -678,7 +900,8 @@ fn create_snapshot(
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
         let seq = s.seq;
-        s.editor.create_snapshot(seq, &name, note).map_err(err)?;
+        s.editor.create_snapshot(seq, &name, note)
+            .map_err(messages::snapshot)?;
         s.dirty = true;
     }
     save_now(&app);
@@ -691,7 +914,8 @@ fn restore_snapshot(app: tauri::AppHandle, st: S, snapshot_id: Id) -> Result<Val
     {
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
-        s.editor.restore_snapshot(snapshot_id).map_err(err)?;
+        s.editor.restore_snapshot(snapshot_id)
+            .map_err(messages::snapshot)?;
         s.dirty = true;
     }
     // a restore is not a journal entry; persist the whole manifest now
@@ -705,7 +929,8 @@ fn delete_snapshot(app: tauri::AppHandle, st: S, snapshot_id: Id) -> Result<Valu
     {
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
-        s.editor.delete_snapshot(snapshot_id).map_err(err)?;
+        s.editor.delete_snapshot(snapshot_id)
+            .map_err(messages::snapshot)?;
         s.dirty = true;
     }
     save_now(&app);
@@ -762,6 +987,91 @@ fn frame_response(st: &AppState, k: i64) -> tauri::http::Response<Vec<u8>> {
     }
 }
 
+// ---------- timeline pictures ----------
+
+fn raw(status: u16, body: Vec<u8>, error: &str) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", "application/octet-stream")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Expose-Headers", "X-Error")
+        .header("X-Error", error.replace(['\n', '\r'], " "))
+        .body(body)
+        .unwrap()
+}
+
+fn asset_of(st: &AppState, id: Id) -> Option<(Asset, Rational, PathBuf)> {
+    let g = st.session.lock().unwrap();
+    let s = g.as_ref()?;
+    let a = s.editor.project.assets.get(&id)?.clone();
+    Some((
+        a,
+        s.editor.sequence(s.seq)?.frame_rate,
+        cache_dir(&s.path).with_file_name("peaks"),
+    ))
+}
+
+/// /thumb/<asset>/<source position in sequence frames>
+fn thumb_response(st: &AppState, id: Id, frame: i64) -> tauri::http::Response<Vec<u8>> {
+    let Some((a, fps, _)) = asset_of(st, id) else {
+        return raw(404, vec![], "no asset");
+    };
+    let Some(src) = preview_source(&a) else {
+        return raw(404, vec![], "no video");
+    };
+    let k = frames_to_time(frame, fps).mul(src.fps).floor();
+    let hit = st.thumbs.lock().unwrap().get(&(id, k)).cloned();
+    if let Some(t) = hit {
+        return raw(200, t.to_vec(), "");
+    }
+    match visuals::thumbnail(&src.path, k) {
+        Ok(px) => {
+            let mut c = st.thumbs.lock().unwrap();
+            // 58 kB each; drop everything rather than track recency
+            if c.len() >= 1000 {
+                c.clear();
+            }
+            c.insert((id, k), Arc::new(px.clone()));
+            raw(200, px, "")
+        }
+        Err(e) => raw(500, vec![], &e.to_string()),
+    }
+}
+
+/// /peaks/<asset>: one byte per 20 ms, kept on disk by content fingerprint
+fn peaks_response(st: &AppState, id: Id) -> tauri::http::Response<Vec<u8>> {
+    let hit = st.peaks.lock().unwrap().get(&id).cloned();
+    if let Some(p) = hit {
+        return raw(200, p.to_vec(), "");
+    }
+    let Some((a, _, dir)) = asset_of(st, id) else {
+        return raw(404, vec![], "no asset");
+    };
+    let Some(d) = a.duration(StreamKind::Audio) else {
+        return raw(404, vec![], "no audio");
+    };
+    let file = dir.join(format!("{}.u8", a.fingerprint));
+    let data = std::fs::read(&file).ok().filter(|b| !b.is_empty());
+    let data = match data {
+        Some(b) => b,
+        None => match visuals::peaks(Path::new(&a.path), d.to_f64()) {
+            Ok(b) => {
+                let tmp = file.with_extension(format!("{}.tmp", new_id()));
+                let _ = std::fs::create_dir_all(&dir)
+                    .and_then(|_| std::fs::write(&tmp, &b))
+                    .and_then(|_| std::fs::rename(&tmp, &file));
+                b
+            }
+            Err(e) => return raw(500, vec![], &e.to_string()),
+        },
+    };
+    st.peaks
+        .lock()
+        .unwrap()
+        .insert(id, Arc::new(data.clone()));
+    raw(200, data, "")
+}
+
 // ---------- preview audio ----------
 
 #[tauri::command]
@@ -804,7 +1114,7 @@ fn audio_pos(st: S) -> Value {
     match st.audio.lock().unwrap().as_ref() {
         Some(a) => {
             let (smp, running, under) = a.position();
-            json!({ "frame": smp as f64 / a.rate as f64 * fps.to_f64(), "running": running, "underruns": under })
+            json!({ "frame": smp as f64 / a.rate as f64 * fps.to_f64(), "running": running, "underruns": under, "peak": a.take_peak() })
         }
         None => json!({ "frame": null, "running": false }),
     }
@@ -1048,7 +1358,14 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             .keys()
             .next()
             .ok_or("no asset")?;
-        let snap = insert_asset(app.clone(), app.state(), asset, 0)?;
+        let (v1, a1) = {
+            let g = st.session.lock().unwrap();
+            let s = g.as_ref().unwrap();
+            let seq = s.editor.sequence(s.seq).unwrap();
+            let first = |k| seq.tracks.iter().find(|t| t.kind == k).map(|t| t.id);
+            (first(StreamKind::Video), first(StreamKind::Audio))
+        };
+        let snap = insert_asset(app.clone(), app.state(), asset, 0, v1, a1, None)?;
         let total = snap["duration_frames"].as_i64().unwrap_or(0);
         report["timeline_frames"] = json!(total);
         std::thread::sleep(Duration::from_secs(3)); // let the UI lay out and report the panel
@@ -1230,6 +1547,21 @@ fn main() {
                     .trim_start_matches('/')
                     .strip_prefix("bench/")
                     .and_then(|x| x.parse::<usize>().ok());
+                let mut parts = path.trim_start_matches('/').split('/');
+                let (what, id) = (
+                    parts.next().unwrap_or(""),
+                    parts.next().and_then(|x| x.parse::<Id>().ok()),
+                );
+                let arg = parts.next().and_then(|x| x.parse::<i64>().ok());
+                match (what, id, arg) {
+                    ("thumb", Some(id), Some(f)) => {
+                        return responder.respond(thumb_response(&st, id, f))
+                    }
+                    ("peaks", Some(id), None) => {
+                        return responder.respond(peaks_response(&st, id))
+                    }
+                    _ => {}
+                }
                 let r = match (k, bench) {
                     (_, Some(n)) => tauri::http::Response::builder()
                         .header("Content-Type", "application/octet-stream")
@@ -1304,6 +1636,14 @@ fn main() {
             import_media,
             retry_proxy,
             insert_asset,
+            add_track,
+            compound_clip,
+            expand_compound,
+            replace_clip,
+            set_clip_gain,
+            story_beat,
+            remove_story_beat,
+            story_lock,
             blade,
             ripple_delete,
             delete_clip,

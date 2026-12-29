@@ -182,6 +182,15 @@ pub struct Marker {
     pub anchor: MarkerAnchor,
 }
 
+/// Start of a story section. A section runs to the next beat or to the end
+/// of the sequence, so sections never overlap or leave holes between them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoryBeat {
+    pub id: Id,
+    pub time: Time,
+    pub title: String,
+}
+
 /// Cameras/recorders synchronised to a master clock.
 /// For member asset `a`: asset_time = master_time + offset[a].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -227,6 +236,9 @@ pub struct Sequence {
     pub locks: Vec<StoryLock>,
     pub subtitles: Vec<Subtitle>,
     pub markers: Vec<Marker>,
+    /// Sorted by time, at most one beat per position.
+    #[serde(default)]
+    pub story: Vec<StoryBeat>,
     /// Nested sequences addressed by compound clips on this sequence.
     #[serde(default)]
     pub nested: BTreeMap<Id, NestedSequence>,
@@ -252,6 +264,7 @@ impl Sequence {
             locks: vec![],
             subtitles: vec![],
             markers: vec![],
+            story: vec![],
             nested: BTreeMap::new(),
         }
     }

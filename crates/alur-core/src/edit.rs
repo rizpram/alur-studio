@@ -150,6 +150,20 @@ pub enum Command {
         label: String,
         anchor: MarkerAnchor,
     },
+    /// Start a story section at `time`; it ends where the next one starts.
+    AddStoryBeat {
+        beat_id: Id,
+        time: Time,
+        title: String,
+    },
+    RenameStoryBeat {
+        beat_id: Id,
+        title: String,
+    },
+    /// Remove the section start; its range joins the section before it.
+    RemoveStoryBeat {
+        beat_id: Id,
+    },
 }
 
 impl Command {
@@ -174,6 +188,9 @@ impl Command {
             Command::RemoveStoryLock { .. } => "remove_story_lock",
             Command::AddSubtitle { .. } => "add_subtitle",
             Command::AddMarker { .. } => "add_marker",
+            Command::AddStoryBeat { .. } => "add_story_beat",
+            Command::RenameStoryBeat { .. } => "rename_story_beat",
+            Command::RemoveStoryBeat { .. } => "remove_story_beat",
         }
     }
 
@@ -189,6 +206,9 @@ impl Command {
                 | Command::AddTrack { .. }
                 | Command::CompoundClip { .. }
                 | Command::ExpandCompound { .. }
+                | Command::AddStoryBeat { .. }
+                | Command::RenameStoryBeat { .. }
+                | Command::RemoveStoryBeat { .. }
         )
     }
 }
@@ -235,6 +255,12 @@ pub enum EditError {
     NestingCycle(Id),
     #[error("clip {0} is not a compound clip")]
     NotCompound(Id),
+    #[error("story section {0} not found")]
+    StoryBeatNotFound(Id),
+    #[error("a story section already starts at this frame")]
+    StoryBeatTaken,
+    #[error("story section title is empty")]
+    EmptyTitle,
     #[error("invariant broken: {0}")]
     Invariant(String),
 }
@@ -461,6 +487,10 @@ fn ripple_insert_metadata(seq: &mut Sequence, at: Time, d: Time) {
     for l in seq.locks.iter_mut() {
         l.range.start = map_insert(l.range.start, at, d);
     }
+    // material inserted exactly at a section start joins that section
+    for b in seq.story.iter_mut().filter(|b| b.time > at) {
+        b.time = b.time + d;
+    }
 }
 
 fn ripple_delete_metadata(seq: &mut Sequence, r: &TimeRange) {
@@ -480,6 +510,17 @@ fn ripple_delete_metadata(seq: &mut Sequence, r: &TimeRange) {
         .filter(|m| m.anchor == MarkerAnchor::Content)
     {
         m.time = map_ripple_delete(m.time, r);
+    }
+    for b in seq.story.iter_mut() {
+        b.time = map_ripple_delete(b.time, r);
+    }
+    // sections whose whole range was removed collapse onto the next start
+    let beats = std::mem::take(&mut seq.story);
+    for b in beats {
+        if seq.story.last().is_some_and(|l| l.time == b.time) {
+            seq.story.pop();
+        }
+        seq.story.push(b);
     }
     seq.locks = seq
         .locks
@@ -1187,8 +1228,54 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 anchor: *anchor,
             });
         }
+        Command::AddStoryBeat {
+            beat_id,
+            time,
+            title,
+        } => {
+            check_frame(*time, seq)?;
+            if time.is_negative() {
+                return Err(EditError::InvalidDuration);
+            }
+            let title = story_title(title)?;
+            if seq.story.iter().any(|b| b.id == *beat_id) {
+                return Err(EditError::DuplicateId(*beat_id));
+            }
+            if seq.story.iter().any(|b| b.time == *time) {
+                return Err(EditError::StoryBeatTaken);
+            }
+            seq.story.push(StoryBeat {
+                id: *beat_id,
+                time: *time,
+                title,
+            });
+            seq.story.sort_by_key(|b| b.time);
+        }
+        Command::RenameStoryBeat { beat_id, title } => {
+            let title = story_title(title)?;
+            seq.story
+                .iter_mut()
+                .find(|b| b.id == *beat_id)
+                .ok_or(EditError::StoryBeatNotFound(*beat_id))?
+                .title = title;
+        }
+        Command::RemoveStoryBeat { beat_id } => {
+            let n = seq.story.len();
+            seq.story.retain(|b| b.id != *beat_id);
+            if seq.story.len() == n {
+                return Err(EditError::StoryBeatNotFound(*beat_id));
+            }
+        }
     }
     Ok(())
+}
+
+fn story_title(t: &str) -> EditResult<String> {
+    let t = t.trim();
+    if t.is_empty() {
+        return Err(EditError::EmptyTitle);
+    }
+    Ok(t.to_string())
 }
 
 /// Structural invariants checked after every transaction.

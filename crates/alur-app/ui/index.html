@@ -3,87 +3,188 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Alur Studio (draft)</title>
+  <title>Alur Studio</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <!-- Start: no project open -->
   <main id="start" class="start" hidden>
     <h1 class="start-title">Alur Studio</h1>
-    <p class="start-sub">Draft G2 tanpa arahan visual. Tampilan akan berubah setelah DESIGN.md tersedia.</p>
     <form id="new-form" class="start-form">
       <label for="new-name">Nama proyek</label>
-      <input id="new-name" name="name" autocomplete="off" placeholder="Nama proyek" required>
-      <button type="submit" class="primary">Pilih folder lalu buat proyek</button>
+      <input id="new-name" name="name" autocomplete="off" required>
+      <button type="submit">Pilih folder lalu buat proyek</button>
     </form>
-    <div class="start-or">
-      <button type="button" id="open-btn">Buka proyek .alur</button>
-    </div>
+    <button type="button" id="open-btn">Buka proyek .alur</button>
     <p id="start-error" class="error" role="alert" hidden></p>
   </main>
 
   <!-- Edit workspace -->
   <div id="app" class="app" hidden>
     <header class="topbar">
+      <span class="brand">Alur Studio</span>
       <span class="project" id="project-name"></span>
-      <span class="workspace">Edit</span>
+      <nav class="screens" aria-label="Layar kerja">
+        <span class="screen-tab" aria-current="page">Edit</span>
+      </nav>
       <span class="save-state" id="save-state" aria-live="polite"></span>
     </header>
 
     <section class="bin" aria-labelledby="bin-title">
-      <div class="panel-head">
-        <h2 id="bin-title">Media</h2>
-        <button type="button" id="import-btn">Impor media</button>
+      <div class="panel-head"><h2 id="bin-title">Media</h2></div>
+      <div class="bin-tools">
+        <input type="search" id="bin-search" placeholder="Cari nama" aria-label="Cari media menurut nama">
+        <button type="button" id="import-btn">Impor</button>
       </div>
+      <div class="bin-cols" id="bin-cols" aria-hidden="true"><span>Nama</span><span>Durasi</span><span>Status</span></div>
       <ul id="bin-list" class="bin-list"></ul>
       <p id="bin-empty" class="empty">Belum ada media di proyek ini. Impor rekaman kamera, recorder, atau B-roll untuk mulai menyusun.</p>
+      <p id="bin-nomatch" class="empty" hidden></p>
+      <div class="bin-detail" id="bin-detail" hidden>
+        <p id="bin-meta" class="muted"></p>
+        <p id="bin-problem" class="error" hidden></p>
+        <div class="row">
+          <button type="button" id="insert-btn" title="Sisipkan di playhead dan geser materi setelahnya">Sisipkan</button>
+          <button type="button" id="overwrite-btn" title="Taruh di playhead dan timpa isi track tujuan">Timpa</button>
+          <button type="button" id="retry-btn" hidden>Coba buat proxy lagi</button>
+        </div>
+        <p id="target-note" class="muted"></p>
+      </div>
     </section>
 
-    <section class="viewer" aria-label="Program viewer">
+    <section class="viewer" aria-label="Program">
+      <div class="panel-head"><h2>Program</h2></div>
       <div class="screen">
         <canvas id="screen" width="640" height="360"></canvas>
         <p id="screen-note" class="screen-note" hidden></p>
       </div>
       <div class="transport">
-        <button type="button" id="step-back" title="Mundur satu frame (Panah kiri)" aria-label="Mundur satu frame">&#9664;&#124;</button>
-        <button type="button" id="play" title="Putar atau jeda (Spasi)" aria-label="Putar">&#9654;</button>
-        <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame">&#124;&#9654;</button>
         <span class="timecode" id="timecode" aria-live="off">00:00:00:00</span>
-        <span class="timecode dim" id="duration">/ 00:00:00:00</span>
-        <span class="audio-note" id="audio-note">Memeriksa perangkat audio ...</span>
+        <div class="transport-keys">
+          <button type="button" id="step-back" title="Mundur satu frame (Panah kiri)" aria-label="Mundur satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 4 8l6 5zM12 3v10"/></svg></button>
+          <button type="button" id="play" title="Putar atau jeda (Spasi)" aria-label="Putar"><svg viewBox="0 0 16 16" aria-hidden="true"><path id="play-shape" class="solid" d="M4 2.5v11L13 8z"/></svg></button>
+          <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 6 5-6 5zM4 3v10"/></svg></button>
+        </div>
+        <span class="muted tnum" id="duration"></span>
       </div>
     </section>
 
-    <section class="timeline" aria-labelledby="tl-title">
-      <div class="tl-toolbar">
-        <h2 id="tl-title" class="visually-hidden">Timeline</h2>
-        <button type="button" id="blade-btn" title="Potong semua track yang tidak terkunci di playhead (B)">Potong di playhead</button>
-        <button type="button" id="in-btn" title="Tandai In di playhead (I)">Tandai In</button>
-        <button type="button" id="out-btn" title="Tandai Out di playhead (O)">Tandai Out</button>
-        <button type="button" id="ripple-btn" title="Hapus rentang In sampai Out dan rapatkan (Shift+Delete)" disabled>Hapus In sampai Out</button>
-        <button type="button" id="del-clip-btn" title="Hapus klip terpilih tanpa merapatkan (Delete)" disabled>Hapus klip</button>
-        <span class="sep" aria-hidden="true"></span>
-        <button type="button" id="undo-btn" title="Urungkan (Ctrl+Z)">Urungkan</button>
-        <button type="button" id="redo-btn" title="Ulangi (Ctrl+Shift+Z)">Ulangi</button>
-        <span class="sep" aria-hidden="true"></span>
-        <button type="button" id="zoom-out" title="Perkecil (minus)" aria-label="Perkecil timeline">&minus;</button>
-        <button type="button" id="zoom-fit" title="Muat seluruh sequence (0)">Muat semua</button>
-        <button type="button" id="zoom-in" title="Perbesar (plus)" aria-label="Perbesar timeline">+</button>
-        <span class="sel-hint" id="sel-hint" hidden>Klip terpilih: , dan . geser klip, Alt+, dan Alt+. slip isi, [ dan ] geser titik potong di ujung klip. Shift untuk 10 frame.</span>
-        <span class="inout" id="inout"></span>
+    <aside class="inspector" aria-label="Setelan">
+      <div class="panel-head tabs" role="tablist" aria-label="Setelan">
+        <button type="button" role="tab" id="tab-clip" aria-controls="pane-clip" aria-selected="true">Klip</button>
+        <button type="button" role="tab" id="tab-versions" aria-controls="pane-versions" aria-selected="false" tabindex="-1">Versi</button>
       </div>
-      <div class="tl-body">
-        <div class="tl-heads" id="tl-heads"></div>
-        <div class="tl-canvas-wrap" id="tl-wrap">
-          <canvas id="tl" tabindex="0" aria-label="Timeline. Klik atau gunakan panah untuk memindahkan playhead."></canvas>
+      <div id="pane-clip" class="pane" role="tabpanel" aria-labelledby="tab-clip">
+        <div id="clip-none">
+          <p class="muted">Pilih klip di timeline untuk melihat setelannya.</p>
+          <dl class="facts" id="seq-facts"></dl>
+        </div>
+        <div id="clip-pane" hidden>
+          <h3 id="clip-name" aria-live="polite"></h3>
+          <p id="clip-kind" class="muted"></p>
+          <p id="clip-lock" class="with-icon" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M4 7V5a4 4 0 0 1 8 0v2h1v7H3V7zm2 0h4V5a2 2 0 0 0-4 0z"/></svg><span id="clip-lock-text"></span></p>
+          <h4>Waktu</h4>
+          <dl class="facts" id="clip-facts"></dl>
+          <div id="gain-block">
+            <h4>Suara</h4>
+            <div class="field"><label for="gain">Volume (dB)</label><input id="gain" type="number" min="-60" max="24" step="0.5"></div>
+          </div>
+          <h4>Tindakan</h4>
+          <div class="stack">
+            <button type="button" id="replace-btn"></button>
+            <p id="replace-note" class="muted"></p>
+            <form id="compound-form" class="inline-form" hidden>
+              <label for="compound-name">Nama compound clip</label>
+              <input id="compound-name" autocomplete="off" maxlength="60">
+              <div class="row"><button type="submit">Buat compound</button><button type="button" id="compound-cancel">Batal</button></div>
+            </form>
+            <button type="button" id="compound-btn">Jadikan compound</button>
+            <button type="button" id="expand-btn" hidden>Buka compound</button>
+            <button type="button" id="lock-btn">Kunci dari Alur AI</button>
+            <button type="button" id="del-clip-btn" title="Hapus tanpa merapatkan (Delete)">Hapus klip</button>
+          </div>
+          <h4>Tombol keyboard</h4>
+          <dl class="facts keys">
+            <dt>Trim ke playhead</dt><dd>Q awal, W akhir</dd>
+            <dt>Slide</dt><dd>, dan .</dd>
+            <dt>Slip</dt><dd>Alt+, dan Alt+.</dd>
+            <dt>Roll</dt><dd>[ dan ]</dd>
+            <dt>10 frame</dt><dd>tambah Shift</dd>
+          </dl>
         </div>
       </div>
-      <input type="range" id="tl-scroll" class="tl-scroll" min="0" max="0" value="0" aria-label="Geser timeline">
+      <div id="pane-versions" class="pane" role="tabpanel" aria-labelledby="tab-versions" hidden>
+        <form id="version-form" class="inline-form">
+          <label for="version-name">Nama versi</label>
+          <input id="version-name" autocomplete="off" maxlength="80">
+          <button type="submit">Simpan versi ini</button>
+          <p id="version-error" class="error" role="alert" hidden></p>
+        </form>
+        <p id="version-empty" class="muted">Belum ada versi. Simpan satu sebelum mencoba susunan lain, supaya bisa kembali.</p>
+        <ul id="version-list" class="version-list"></ul>
+      </div>
+    </aside>
+
+    <section class="timeline" aria-labelledby="seq-name">
+      <div class="tl-toolbar">
+        <h2 id="seq-name"></h2>
+        <div class="tools" role="group" aria-label="Alat">
+          <button type="button" data-tool="select" aria-pressed="true" title="Klik untuk memilih, tarik ujung klip untuk trim. Shift sambil menarik ikut merapatkan.">Pilih <kbd>V</kbd></button>
+          <button type="button" data-tool="slip" aria-pressed="false" title="Tarik klip untuk mengganti bagian rekaman yang tampil">Slip <kbd>Y</kbd></button>
+          <button type="button" data-tool="roll" aria-pressed="false" title="Tarik titik potong di antara dua klip">Roll <kbd>N</kbd></button>
+          <button type="button" data-tool="slide" aria-pressed="false" title="Tarik klip di antara dua tetangganya">Slide <kbd>U</kbd></button>
+        </div>
+        <div class="tools" role="group" aria-label="Edit">
+          <button type="button" id="blade-btn" title="Potong semua track yang tidak terkunci di playhead">Potong <kbd>B</kbd></button>
+          <button type="button" id="in-btn" title="Tandai In di playhead">In <kbd>I</kbd></button>
+          <button type="button" id="out-btn" title="Tandai Out di playhead">Out <kbd>O</kbd></button>
+          <button type="button" id="ripple-btn" title="Hapus rentang In sampai Out dan rapatkan" disabled>Rapatkan <kbd>Shift+Del</kbd></button>
+          <button type="button" id="undo-btn" title="Urungkan (Ctrl+Z)">Urungkan</button>
+          <button type="button" id="redo-btn" title="Ulangi (Ctrl+Shift+Z)">Ulangi</button>
+        </div>
+        <span class="inout tnum" id="inout"></span>
+        <div class="tools end" role="group" aria-label="Tampilan timeline">
+          <button type="button" id="story-btn" title="Mulai bagian cerita baru di playhead">Bagian baru <kbd>M</kbd></button>
+          <button type="button" id="zoom-out" title="Perkecil (minus)" aria-label="Perkecil timeline">&minus;</button>
+          <button type="button" id="zoom-in" title="Perbesar (plus)" aria-label="Perbesar timeline">+</button>
+          <button type="button" id="zoom-fit" title="Muat seluruh sequence">Muat semua <kbd>0</kbd></button>
+        </div>
+      </div>
+      <form id="story-form" class="story-form" hidden>
+        <label for="story-title" id="story-label"></label>
+        <input id="story-title" autocomplete="off" maxlength="60">
+        <button type="submit">Simpan bagian</button>
+        <button type="button" id="story-remove">Hapus bagian</button>
+        <button type="button" id="story-cancel">Batal</button>
+      </form>
+      <div class="tl-main">
+        <div class="tl-body" id="tl-body">
+          <div class="tl-heads" id="tl-heads"></div>
+          <div class="tl-canvas-wrap" id="tl-wrap">
+            <canvas id="tl" tabindex="0" aria-label="Timeline. Panah kiri dan kanan memindahkan playhead, panah atas dan bawah memilih klip di playhead."></canvas>
+          </div>
+        </div>
+        <input type="range" id="tl-scroll" class="tl-scroll" min="0" max="0" value="0" aria-label="Geser timeline">
+      </div>
+      <div class="meter" id="meter" role="img" aria-label="Meter master">
+        <div class="meter-bar"><div id="meter-fill"></div><div id="meter-peak"></div></div>
+        <span id="meter-text" class="tnum">Mono</span>
+      </div>
     </section>
+
+    <footer class="status">
+      <span id="status-proxy"></span>
+      <span id="status-missing" class="error" hidden></span>
+      <span id="audio-note" class="end">Memeriksa perangkat audio</span>
+    </footer>
 
     <p id="toast" class="toast" role="alert" hidden></p>
   </div>
 
+  <script src="state.js"></script>
+  <script src="viewer.js"></script>
+  <script src="timeline.js"></script>
+  <script src="panels.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

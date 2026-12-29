@@ -1,5 +1,9 @@
 name: ci
 on: [push, pull_request]
+# a newer push replaces the run of an older one; macOS runners are scarce
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   core:
     strategy:

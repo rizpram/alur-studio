@@ -10,7 +10,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,6 +23,8 @@ struct Shared {
     /// samples the device has consumed since start
     played: AtomicU64,
     underruns: AtomicU64,
+    /// loudest sample (f32 bits) sent to the device since it was last read
+    peak: AtomicU32,
     /// bumps on every play/stop so a stale feeder stops writing
     generation: AtomicU64,
 }
@@ -40,6 +42,7 @@ fn write<T: SizedSample + FromSample<f32>>(out: &mut [T], channels: usize, sh: &
     let playing = sh.playing.load(Ordering::Relaxed);
     let mut taken = 0u64;
     let mut missing = false;
+    let mut peak = 0f32;
     for frame in out.chunks_mut(channels) {
         let v = if playing {
             match q.pop_front() {
@@ -55,12 +58,15 @@ fn write<T: SizedSample + FromSample<f32>>(out: &mut [T], channels: usize, sh: &
         } else {
             0.0
         };
+        peak = peak.max(v.abs());
         let s = T::from_sample(v.clamp(-1.0, 1.0));
         for x in frame.iter_mut() {
             *x = s;
         }
     }
     sh.played.fetch_add(taken, Ordering::Relaxed);
+    // bit patterns of non-negative floats sort like the floats themselves
+    sh.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
     if missing {
         sh.underruns.fetch_add(1, Ordering::Relaxed);
     }
@@ -197,6 +203,11 @@ impl AudioOut {
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
         self.shared.playing.store(false, Ordering::SeqCst);
         self.shared.queue.lock().unwrap().clear();
+    }
+
+    /// Loudest sample played since the previous call, before clipping.
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.shared.peak.swap(0, Ordering::Relaxed))
     }
 
     /// (timeline sample now being heard, running, underrun callbacks)

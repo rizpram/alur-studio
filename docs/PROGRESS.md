@@ -63,9 +63,25 @@ Belum:
 * `feat/nest-compound` + `feat/version-snapshots` digabung di branch integrasi baru;
   konflik hanya di `docs/PROGRESS.md` (diselesaikan dengan memuat kedua bagian).
   `model.rs`, `main.rs`, `REQUIREMENTS.md` auto-merge dan dicek manual.
-* CI macOS (`core`, `app-build`) gagal karena kapasitas runner GitHub
-  ("The job was not acquired by Runner of type hosted"), bukan kode; job
-  Windows dan `media-macos-arm64` hijau. Rerun dijadwalkan.
+* CI commit 9c55545 hijau di semua job, termasuk macOS dan Windows (run 52521724580).
+* 29 Desember 2026: DESIGN.md dari PR 1 digabung ke branch ini. Tes Linux lulus.
+
+## Layar Edit (branch feat/edit-ui, dari branch integrasi)
+
+Selesai:
+
+* Tampilan layar Edit mengikuti DESIGN.md. Rincian dan bukti uji klik:
+  `docs/G2-edit-workspace.md`.
+* Tombol compound clip (buat, buka), versi (simpan, pulihkan, hapus), dan ganti media.
+* Core: bagian cerita (`Sequence.story`, `AddStoryBeat`, `RenameStoryBeat`,
+  `RemoveStoryBeat`) yang ikut bergeser saat ripple; AI tidak boleh mengubahnya.
+  File proyek lama tetap terbaca. 3 tes di `tests/story.rs`.
+* Aplikasi: thumbnail dan bentuk gelombang dari file asli, meter master, track
+  tujuan, timpa, trim dengan mouse, volume klip, solo, Story Lock, tambah track.
+
+Belum:
+
+* Dicoba orang di Mac dan Windows.
 
 ## Tugas 3 — MED-02 relink by fingerprint (branch feat/relink-fingerprint, dari branch integrasi)
 
