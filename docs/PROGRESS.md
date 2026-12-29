@@ -81,7 +81,7 @@ Selesai:
 
 Belum:
 
-* Blend mode, chroma key, mask gambar bebas, pelacakan, speed ramp, dan ubah
+* Chroma key, mask gambar bebas, pelacakan, speed ramp, dan ubah
   kecepatan tanpa mengubah nada.
 * Dicoba orang di Mac dan Windows.
 
@@ -143,10 +143,11 @@ Belum:
 * Keyframe untuk posisi, skala, rotasi, opasitas, crop, dan mask. Waktunya
   dihitung dari awal klip, dan tetap pas dengan gambar setelah klip dipotong
   atau di-trim.
+* Campuran dengan gambar di bawahnya: Multiply, Screen, Overlay, dan Add.
 * Kecepatan 10 sampai 1000 persen, putar mundur, dan gambar diam dua detik di
   playhead. Bagian sumber yang dipakai tetap, klip sesudahnya bergeser, suara
   yang terhubung ikut dan nadanya berubah. Gambar diam tanpa suara.
-* Tes: 2 di core, 1 suara, 1 gambar diperluas, 10 langkah uji klik.
+* Tes: 2 di core, 1 suara, 1 gambar diperluas, 11 langkah uji klik.
 
 Belum:
 

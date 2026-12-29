@@ -152,7 +152,7 @@ fn a_stopped_or_failed_export_leaves_nothing_behind() {
 
 #[test]
 fn placed_pictures_and_dissolves_blend() {
-    use alur_core::look::{Mask, MaskShape, Place};
+    use alur_core::look::{Blend, Mask, MaskShape, Place};
     use alur_core::render::Placed;
     use alur_core::render::Fade;
     use alur_media::preview::{Preview, PreviewSource};
@@ -190,6 +190,19 @@ fn placed_pictures_and_dissolves_blend() {
     let [a, m, b] = cut([0.0; 4], Some(Mask { invert: true, ..round }));
     assert!(red(a) && grey(m) && blue(b), "{a:?} {m:?} {b:?}");
     top.places = vec![Placed::still(Place { x: 0.25, scale: 0.5, ..Place::default() })];
+    // red over grey: multiply darkens every channel, screen lightens it
+    let mut mode = |blend: Blend| {
+        p.video[0].layers[1] = Layer { places: vec![Placed::still(Place { blend, ..Place::default() })], ..top.clone() };
+        at(&p, 5, 100, 180)
+    };
+    let (n, m, s) = (mode(Blend::Normal), mode(Blend::Multiply), mode(Blend::Screen));
+    p.video[0].layers.truncate(1);
+    let g = at(&p, 5, 100, 180);
+    for c in 0..3 {
+        let (u, o) = (g[c] as f32 / 255.0, n[c] as f32 / 255.0);
+        assert!((m[c] as f32 - u * o * 255.0).abs() < 3.0 && (s[c] as f32 - (u + o - u * o) * 255.0).abs() < 3.0, "{g:?} {n:?} {m:?} {s:?}");
+    }
+    p.video[0].layers.push(top.clone());
     // half a turn swaps the sides
     top.places[0].keys[0].place.rotation = 180.0;
     p.video[0].layers[1] = top.clone();

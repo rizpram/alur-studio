@@ -5,7 +5,7 @@
 use crate::decode::{VideoFrame, VideoReader};
 use crate::lut::Grader;
 use crate::titles::Titles;
-use alur_core::look::{MaskShape, Place};
+use alur_core::look::{Blend, MaskShape, Place};
 use alur_core::model::Id;
 use alur_core::render::RenderPlan;
 use alur_core::time::{frames_to_time, Rational};
@@ -274,6 +274,8 @@ impl Preview {
         // picture pixels per window pixel, to soften exactly one pixel of edge
         let step = (kx / zoom) as f32;
         let cuts = &cuts;
+        // a mode set on the clip itself wins over one on the compound around it
+        let mode = places.iter().map(|(q, _)| q.blend).find(|m| *m != Blend::Normal).unwrap_or_default();
         let (w, h) = (p.size.0 as usize, p.size.1 as usize);
         let stride = self.width as usize * 4;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
@@ -303,7 +305,10 @@ impl Preview {
                                 let g = |x: usize, y: usize| p.data[(y * w + x) * 4 + c] as f32;
                                 let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
                                 let low = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
-                                let s = top + (low - top) * ty;
+                                let mut s = top + (low - top) * ty;
+                                if mode != Blend::Normal {
+                                    s = mode.mix(px[c] as f32 / 255.0, s / 255.0) * 255.0;
+                                }
                                 px[c] = (px[c] as f32 + (s - px[c] as f32) * a + 0.5) as u8;
                             }
                         }

@@ -153,6 +153,33 @@ pub struct Place {
     /// shares of the picture cut off at the left, top, right and bottom
     pub crop: [f32; 4],
     pub mask: Option<Mask>,
+    pub blend: Blend,
+}
+
+/// How a picture mixes with what is under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Add,
+}
+
+impl Blend {
+    /// Colour that covers `under`, both 0..1.
+    pub fn mix(self, under: f32, over: f32) -> f32 {
+        match self {
+            Blend::Normal => over,
+            Blend::Multiply => under * over,
+            Blend::Screen => 1.0 - (1.0 - under) * (1.0 - over),
+            Blend::Overlay if under < 0.5 => 2.0 * under * over,
+            Blend::Overlay => 1.0 - 2.0 * (1.0 - under) * (1.0 - over),
+            Blend::Add => (under + over).min(1.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +239,7 @@ impl Default for Place {
             opacity: 1.0,
             crop: [0.0; 4],
             mask: None,
+            blend: Blend::Normal,
         }
     }
 }
@@ -245,6 +273,7 @@ impl Place {
             rotation: mix(self.rotation, to.rotation),
             opacity: mix(self.opacity, to.opacity),
             crop: std::array::from_fn(|i| mix(self.crop[i], to.crop[i])),
+            blend: self.blend,
             mask: match (self.mask, to.mask) {
                 (Some(a), Some(b)) if a.shape == b.shape && a.invert == b.invert => Some(Mask {
                     x: mix(a.x, b.x),

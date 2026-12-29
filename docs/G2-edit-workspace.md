@@ -61,7 +61,7 @@ The other five screens are in `docs/G2-other-screens.md`.
     PASS  Viewer shows source frame 0 of camA  -> {"frame":0,"cam":1}
     PASS  Right arrow x10 -> timecode 00:00:00:10, viewer frame 10  -> 00:00:00:10 {"frame":10,"cam":1}
     PASS  Step-back button -> frame 9  -> {"frame":9,"cam":1}
-    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":49,"audio_underruns":0,"width":640,"height":360,"dropped":8,"fetch_ms_p50":24.000000000014552,"meter_peak_db":-9.54846872262576,"native":false,"wanted":120,"kind":"playb
+    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":40,"audio_underruns":0,"width":640,"height":360,"dropped":6,"fetch_ms_p50":21,"meter_peak_db":-9.54846872262576,"native":false,"wanted":122,"kind":"playback","engine_ms_
     PASS  B key blades V1 and A1 at 00:00:10:00
     PASS  In/Out shown  -> In 00:00:12:00 Out 00:00:16:00
     PASS  Ripple delete In..Out removes 100 frames on all tracks  -> 2900 -> 2800
@@ -112,7 +112,7 @@ The other five screens are in `docs/G2-other-screens.md`.
     PASS  Ctrl+S -> Tersimpan
     PASS  Reopen after kill: journal replayed, last blade kept  -> Proyek dipulihkan: 1 perubahan dari jurnal diterapkan. clips=[7,1,7,0,2]
     PASS  Moved camB: marked in bin and status bar, reason shown, no insert button  -> {"row":"01:54File pindah","why":"camB.mp4 tidak ada di lokasi semula. Cari foldernya lewat bar bawah, atau pilih filenya di sini.","bar":"1 file pi
-    PASS  Playback runs over a moved file  -> 00:00:23:07
+    PASS  Playback runs over a moved file  -> 00:00:23:06
     PASS  Picking a different file is refused with a way forward  -> Isi camA.mp4 berbeda dari camB yang diimpor. Kalau memang ingin memakainya, impor sebagai media baru lalu pakai Ganti.
     PASS  Archive refused while a file is missing  -> Arsip belum bisa dibuat karena file ini pindah: camB.mp4. Cari filenya dulu.
     PASS  Same name with other content is reported, not linked  -> Tidak ada file yang cocok di folder itu. Namanya ada tetapi isinya berbeda, jadi tidak dipakai: camB.mp4.

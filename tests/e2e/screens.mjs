@@ -243,6 +243,9 @@ try {
   const cropped = await mean('#screen');
   record('Crop 50% from the left takes away half the picture', (await spot()).place.crop[0] === 0.5 && cropped[2] < fullPic[2] * 0.65, `${fullPic} -> ${cropped}`);
   await fill('#pl-crop0', '0'); await b.keys('Tab'); await sleep(300);
+  await (await b.$('#pl-blend')).selectByAttribute('value', 'multiply'); await sleep(400);
+  record('Multiply over nothing is black', (await spot()).place.blend === 'multiply' && (await mean('#screen')).every((x) => x < 3), String(await mean('#screen')));
+  await (await b.$('#pl-blend')).selectByAttribute('value', 'normal'); await sleep(400);
   await (await b.$('#mask-shape')).selectByAttribute('value', 'ellipse'); await sleep(500);
   const masked = await mean('#screen');
   await click('#mk-invert'); await sleep(500);

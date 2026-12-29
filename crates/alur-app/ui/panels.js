@@ -257,7 +257,7 @@ for (const id of ['fade-in', 'fade-out']) {
     else renderInspector();
   });
 }
-const FULL = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, crop: [0, 0, 0, 0], mask: null };
+const FULL = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, crop: [0, 0, 0, 0], mask: null, blend: 'normal' };
 const PLACE = [['x', 100], ['y', 100], ['scale', 100], ['rotation', 1], ['opacity', 100]];
 const MASK = ['x', 'y', 'w', 'h', 'feather'];
 const placeOf = (cl) => cl.keys.length ? placeAt(cl, playhead) : cl.place || FULL;
@@ -268,7 +268,7 @@ function placeAt(cl, f) {
   if (!b) return a.place;
   let k = (f - a.at) / (b.at - a.at);
   if (!cl.keys_linear) k = k * k * (3 - 2 * k);
-  const mix = (x, y) => x + (y - x) * k, p = a.place, q = b.place, out = { crop: p.crop.map((v, j) => mix(v, q.crop[j])), mask: p.mask };
+  const mix = (x, y) => x + (y - x) * k, p = a.place, q = b.place, out = { crop: p.crop.map((v, j) => mix(v, q.crop[j])), mask: p.mask, blend: p.blend };
   for (const [n] of PLACE) out[n] = mix(p[n], q[n]);
   if (p.mask && q.mask && p.mask.shape === q.mask.shape && p.mask.invert === q.mask.invert) {
     out.mask = { ...p.mask };
@@ -286,8 +286,9 @@ function renderPlace(cl, t) {
   };
   for (const [k, f] of PLACE) show('pl-' + k, p[k] * f);
   p.crop.forEach((v, i) => show('pl-crop' + i, v * 100));
+  $('pl-blend').value = p.blend;
   $('mask-shape').value = p.mask ? p.mask.shape : '';
-  $('mask-shape').disabled = $('mk-invert').disabled = t.locked || away;
+  $('pl-blend').disabled = $('mask-shape').disabled = $('mk-invert').disabled = t.locked || away;
   $('mask-block').hidden = !p.mask;
   if (p.mask) { for (const k of MASK) show('mk-' + k, p.mask[k] * 100); $('mk-invert').checked = p.mask.invert; }
   const here = cl.keys.find((k) => k.at === playhead), inside = cl.keys.filter((k) => k.at >= cl.start && k.at < cl.start + cl.frames);
@@ -305,7 +306,7 @@ function renderPlace(cl, t) {
 }
 function readPlace() {
   const n = (id, f = 100) => parseFloat($(id).value) / f;
-  const p = { crop: [0, 1, 2, 3].map((i) => n('pl-crop' + i)), mask: null };
+  const p = { crop: [0, 1, 2, 3].map((i) => n('pl-crop' + i)), mask: null, blend: $('pl-blend').value };
   for (const [k, f] of PLACE) p[k] = n('pl-' + k, f);
   const shape = $('mask-shape').value;
   if (shape) {
@@ -328,6 +329,7 @@ for (const id of [...PLACE.map(([k]) => 'pl-' + k), ...[0, 1, 2, 3].map((i) => '
   });
   $(id).addEventListener('change', savePlace);
 }
+$('pl-blend').addEventListener('change', savePlace);
 $('mask-shape').addEventListener('change', savePlace);
 $('mk-invert').addEventListener('change', savePlace);
 $('key-btn').addEventListener('click', () => {
