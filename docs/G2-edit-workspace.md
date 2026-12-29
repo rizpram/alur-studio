@@ -19,8 +19,10 @@ Dial: ENERGY 1 / RHYTHM 1 / MOTION 1.
   thumbnails and waveforms from the real files; story band with numbered
   sections that follow ripple edits; tools Pilih, Slip, Roll, Slide with the
   mouse; Q and W trim to the playhead; Shift closes the gap.
-* **Master meter**: peak of what the audio device was given, -60 to 0 dBFS.
-  Preview audio is a mono mix, so there is one bar and not the two in the picture.
+* **Master meter**: left and right peak of the mix, -60 to 0 dBFS.
+* **Also**: folders, favourites and a filter in Media; fades and copied settings
+  per clip; markers (Shift+M, Page Up, Page Down); loop of In to Out (Shift+L);
+  subtitle import from SRT or VTT.
 * **Moved files**: "Cari file" searches a folder and links files by content
   fingerprint, also when they were renamed. A file with the same name but
   other content is named and not used. "Pilih file" does the same for one file.
@@ -35,7 +37,7 @@ Dial: ENERGY 1 / RHYTHM 1 / MOTION 1.
 Controls for things the engine cannot do yet are absent instead of faked:
 Naskah, Transkrip and Efek tabs, Sumber viewer, position/scale/rotation/opacity
 and speed fields, Alur AI tab, Magnet, Ekspor, automation lines on clips.
-The other five screens are not listed in the top bar until they exist.
+The other five screens are in `docs/G2-other-screens.md`.
 
 ## Not proven
 
@@ -60,7 +62,7 @@ The other five screens are not listed in the top bar until they exist.
     PASS  Viewer shows source frame 0 of camA  -> {"frame":0,"cam":1}
     PASS  Right arrow x10 -> timecode 00:00:00:10, viewer frame 10  -> 00:00:00:10 {"frame":10,"cam":1}
     PASS  Step-back button -> frame 9  -> {"frame":9,"cam":1}
-    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":36,"audio_underruns":0,"width":640,"height":360,"dropped":2,"fetch_ms_p50":30,"meter_peak_db":-7.062699882142185,"native":false,"wanted":124,"kind":"playback","engine_ms
+    PASS  Play/pause button plays then stops  -> {"fetch_ms_p95":38,"audio_underruns":0,"width":640,"height":360,"dropped":3,"fetch_ms_p50":18,"meter_peak_db":-9.54846872262576,"native":false,"wanted":120,"kind":"playback","engine_ms_
     PASS  B key blades V1 and A1 at 00:00:10:00
     PASS  In/Out shown  -> In 00:00:12:00 Out 00:00:16:00
     PASS  Ripple delete In..Out removes 100 frames on all tracks  -> 2900 -> 2800

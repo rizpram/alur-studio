@@ -106,3 +106,25 @@ Belum:
 
 * Dicoba dengan footage asli, disk eksternal, dan pindah Mac ke Windows.
 * Perkiraan ruang kosong di disk tujuan sebelum membuat arsip.
+
+## Lima layar lain dan mesinnya (branch feat/workspaces, dari feat/relink-fingerprint)
+
+Selesai, rincian dan bukti di `docs/G2-other-screens.md`:
+
+* Mesin: koreksi warna dan LUT per klip, mixer stereo dengan efek per track,
+  pengukur loudness, dan ekspor di dalam aplikasi. Preview dan ekspor memakai
+  kode gambar dan suara yang sama.
+* Layar Story, Multicam, Color, Mix, dan Deliver, mengikuti DESIGN.md.
+* Sisa layar Edit: folder dan favorit media, fade, salin setelan antar klip,
+  marker, putar berulang, impor subtitle.
+* Perbaikan yang ketahuan: warna rekaman HD dibaca dengan matriks SD, jadi
+  sedikit meleset; sekarang mengikuti tanda warna file.
+* CI: self-test di macOS dan Windows membuka keenam layar dan gagal kalau ada
+  error skrip. Dua job macOS, bukan tiga, karena GitHub membatalkan job yang
+  terlalu lama menunggu runner macOS.
+
+Belum:
+
+* Dicoba orang di Mac dan Windows, dan dengan rekaman asli.
+* Yang butuh model AI (transkrip otomatis, saran kamera, chat): belum ada
+  penyedia yang terhubung.

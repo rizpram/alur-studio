@@ -143,6 +143,19 @@ try {
   record('The current camera is marked', (await text('.cam.current')).includes('dipakai'), await text('.cam.current'));
   await shots('2-multicam');
 
+  await go('story');
+  const len = st.duration_frames;
+  await click('#pause-find');
+  await until(async () => (await b.$$('#pause-list li')).length > 0, 20000, 'pauses');
+  const found = (await b.$$('#pause-list li')).length;
+  await click('#pause-list li input'); await sleep(200);
+  await click('#pause-cut'); await sleep(800);
+  st = await state();
+  record('Long pauses found, chosen ones cut on all tracks', found > 1 && st.duration_frames < len, `${found} found, ${len} -> ${st.duration_frames} frames`);
+  await b.execute(() => document.getElementById('tl').focus());
+  await b.keys(['Control', 'z']); await sleep(400);
+  record('One undo brings every pause back', (await state()).duration_frames === len);
+
   // ---------- Color ----------
   await go('color');
   await seekTo(100);
@@ -207,6 +220,10 @@ try {
   await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('A1')).clips[0].id));
   await fill('#fade-in', '1'); await b.keys('Tab'); await sleep(400);
   record('Fade in of one second', tr(await state(), 'A1').clips[0].fade_in === 25);
+  await click('#copy-attr');
+  await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('A1')).clips[1].id));
+  await click('#paste-attr'); await sleep(400);
+  record('Copied settings pasted on another clip', tr(await state(), 'A1').clips[1].fade_in === 25);
   // loop In..Out
   await b.execute(() => { markIn = 40; markOut = 70; updateInOut(); setLoop(true); });
   await seekTo(40); await b.keys(' '); await sleep(3500);
@@ -246,6 +263,13 @@ try {
   await b.saveScreenshot(path.join(OUT, '5-deliver-selesai.png'));
   await click('#q-clear'); await sleep(300);
   record('Finished exports cleared from the queue, files stay', (await state()).exports.length === 0 && fs.existsSync(pathOf('YouTube')));
+
+  await b.execute(() => { for (const v of versions) v.on = v.id === 'master'; deliverRange = 'all'; changedVersions(); }); await sleep(600);
+  await click('#queue-btn');
+  await until(async () => (await state()).exports.some((j) => j.state === 'running' && j.progress > 0), 15000, 'running');
+  await click('#q-list button');
+  await until(async () => (await state()).exports[0].state === 'cancelled', 10000, 'cancel');
+  record('Cancel stops an export and leaves no file', !fs.readdirSync(done).some((f) => f.includes('master')), fs.readdirSync(done).join(', '));
 
   // keyboard focus is visible on the custom controls
   await go('mix');

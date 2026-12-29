@@ -1,5 +1,9 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 # a newer push replaces the run of an older one; macOS runners are scarce
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
@@ -8,7 +12,9 @@ jobs:
   core:
     strategy:
       matrix:
-        os: [macos-15, windows-latest, ubuntu-24.04]
+        # macOS runs these tests in media-macos-arm64: jobs that wait for a
+        # scarce macOS runner are dropped by GitHub, so there are two, not three
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       # Homebrew's ffmpeg is a GPL build with libx264, matching the licence model (GPL, ADR-0003).
       - run: brew install ffmpeg pkg-config
+      - run: cargo test -p alur-core -p alur-media --locked
       - run: cargo build --release -p alur-spike --locked
       - run: cargo run --release -p alur-spike -- run --dir work --secs 120 --play-secs 20 --skip-mlt
       - uses: actions/upload-artifact@v4
