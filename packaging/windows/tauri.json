@@ -7,7 +7,7 @@
     "copyright": "GPL-3.0-or-later",
     "shortDescription": "Editor video dari naskah ke cerita",
     "category": "Video",
-    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "icon": ["icons/icon.ico"],
     "resources": {
       "../../work/package/bin/*": "",
       "../../work/package/lisensi/*": "lisensi/"
