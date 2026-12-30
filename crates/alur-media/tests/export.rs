@@ -52,6 +52,7 @@ fn plan(id: Id) -> RenderPlan {
         ],
         audio: vec![AudioSegment { track_index: 1, start: int(0), duration: int(4), asset_id: id, source_in: int(0), speed: Rational::int(1), speed_keys: vec![], gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
         texts: vec![],
+        see_through: Default::default(),
         tracks: vec![],
         master: Master::default(),
     }
@@ -316,4 +317,121 @@ fn a_speed_ramp_shows_the_same_picture_in_preview_and_export() {
         seen.push(shown);
     }
     assert!(seen.windows(2).all(|w| w[1] > w[0] + 5), "{seen:?}");
+}
+
+/// Transparent media as motion graphics tools write it: the colour below
+/// shows around it, in the preview and in the exported file.
+#[test]
+fn transparent_media_and_moving_text_export_as_previewed() {
+    use alur_core::model::{Motion, Subtitle, TextStyle, ACCENT};
+    use alur_core::render::TextCue;
+    use alur_media::preview::{Preview, PreviewSource};
+    let fx = setup("alpha");
+    let size = (640usize, 360usize);
+    for (name, args) in [
+        ("a.mov", vec!["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"]),
+        ("a.webm", vec!["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "2M", "-deadline", "realtime", "-cpu-used", "8"]),
+    ] {
+        let path = fx.dir.join(name);
+        let made = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=black@0:s=1280x720:r=25:d=4,format=rgba,drawbox=x=0:y=0:w=640:h=360:color=0x20c040@1:t=fill:replace=1,scale=out_color_matrix=bt709:out_range=tv,format=yuva444p"])
+            .args(args)
+            .args(["-colorspace", "bt709"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success(), "{name}");
+        let asset = alur_media::probe::probe(&path).unwrap();
+        assert!(asset.see_through(), "{name}");
+        assert!(!alur_media::probe::probe(&fx.media[&fx.id].path).unwrap().see_through());
+        let mut p = plan(fx.id);
+        let mut media: HashMap<Id, MediaRef> = HashMap::from([(fx.id, MediaRef { path: fx.media[&fx.id].path.clone(), fps: Rational::int(25) })]);
+        media.insert(asset.id, MediaRef { path: path.clone(), fps: Rational::int(25) });
+        let over = Layer { asset_id: asset.id, ..p.video[0].layers[0].clone() };
+        p.video[0].layers.push(over);
+        p.see_through.insert(asset.id);
+        let t = Subtitle::still(alur_core::time::TimeRange::new(Rational::ZERO, Rational::int(2)), String::new(), TextStyle::Chart);
+        assert_eq!(t.accent, ACCENT);
+        p.texts = vec![TextCue { start_frame: 0, end_frame: 50, text: "Kota\nJakarta: 45\nBandung: 30".into(), style: TextStyle::Chart, motion: Motion::Grow, accent: ACCENT }];
+        let mut pv = Preview::new(size.0 as u32, size.1 as u32);
+        for (id, m) in &media {
+            pv.set_source(*id, PreviewSource { path: m.path.clone(), fps: m.fps });
+        }
+        let out = fx.dir.join(format!("{name}.mp4"));
+        let mut yes = |_| true;
+        export_with(&p, &media, &settings(size.0 as u32, size.1 as u32), &out, opt(&mut yes)).unwrap();
+        for k in [6, 14, 30] {
+            let a = pv.frame(&p, k).unwrap().rgba;
+            let px = |x: usize, y: usize| { let i = (y * size.0 + x) * 4; [a[i] as i32, a[i + 1] as i32, a[i + 2] as i32] };
+            close(px(20, 20), [32, 192, 64], 12);
+            close(px(20, 340), RED, 12);
+            close(px(620, 20), BLUE, 12);
+            let mut r = VideoReader::open(&out, size.0 as u32, size.1 as u32, ffmpeg_next::format::Pixel::RGBA, 1).unwrap();
+            let f = r.seek_near(k).unwrap().unwrap();
+            let mut sum = 0u64;
+            for y in 0..size.1 {
+                for x in 0..size.0 * 4 {
+                    sum += f.data[y * f.stride + x].abs_diff(a[y * size.0 * 4 + x]) as u64;
+                }
+            }
+            let off = sum as f64 / a.len() as f64;
+            assert!(off < 3.0, "{name} frame {k}: {off} per channel");
+        }
+    }
+}
+
+/// Everything that decides what shows below, on one clip: its own
+/// transparency, a chroma key, a correction and a speed ramp.
+#[test]
+fn a_transparent_clip_can_be_keyed_corrected_and_ramped() {
+    use alur_core::model::SpeedKey;
+    use alur_media::preview::{Preview, PreviewSource};
+    let fx = setup("together");
+    let path = fx.dir.join("a.mov");
+    // top left green, top right a grey that brightens, the rest transparent
+    let made = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=black@0:s=640x360:r=25:d=4,format=rgba,geq=r='if(lt(X,320),32,40+N)':g='if(lt(X,320),192,40+N)':b='if(lt(X,320),64,40+N)':a='if(lt(Y,180),255,0)',scale=out_color_matrix=bt709:out_range=tv"])
+        .args(["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-colorspace", "bt709"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let id = new_id();
+    let fps = Rational::int(25);
+    let media = HashMap::from([(fx.id, MediaRef { path: fx.media[&fx.id].path.clone(), fps }), (id, MediaRef { path: path.clone(), fps })]);
+    let mut p = plan(fx.id);
+    let below = p.video[0].layers[0].clone();
+    let key = |t: i64, a, b| SpeedKey { time: Rational::new(t, 25), speed: Rational::new(a, b) };
+    let over = Layer {
+        asset_id: id,
+        source_in: Rational::ZERO,
+        speed: Rational::new(5, 4),
+        speed_keys: vec![key(0, 1, 2), key(60, 2, 1)],
+        chroma: Some(ChromaKey { color: [32, 192, 64], similarity: 0.15, smoothness: 0.08 }),
+        grades: vec![Grade { saturation: 0.0, ..Grade::default() }],
+        ..below.clone()
+    };
+    p.video = vec![VideoSegment { start_frame: 0, frames: 60, layers: vec![below, over] }];
+    p.total_frames = 60;
+    p.audio.clear();
+    p.see_through.insert(id);
+    let out = fx.dir.join("together.mp4");
+    let mut yes = |_| true;
+    export_with(&p, &media, &settings(640, 360), &out, opt(&mut yes)).unwrap();
+    let mut pv = Preview::new(640, 360);
+    for (id, m) in &media {
+        pv.set_source(*id, PreviewSource { path: m.path.clone(), fps: m.fps });
+    }
+    for k in [0i64, 30, 55] {
+        let a = pv.frame(&p, k).unwrap().rgba;
+        let mut r = VideoReader::open(&out, 640, 360, ffmpeg_next::format::Pixel::RGBA, 1).unwrap();
+        let f = r.seek_near(k).unwrap().unwrap();
+        // 0.5 k + 1.5 k² / 120 frames of the source have played
+        let n = (0.5 * k as f64 + 1.5 * (k * k) as f64 / 120.0 + 1e-6).floor() as i32;
+        for (x, y, want) in [(100, 60, RED), (500, 60, [40 + n; 3]), (100, 300, RED), (500, 300, BLUE)] {
+            let shown = |d: &[u8], stride: usize| { let i = y * stride + x * 4; [d[i] as i32, d[i + 1] as i32, d[i + 2] as i32] };
+            close(shown(&a, 640 * 4), want, 6);
+            close(shown(&f.data, f.stride), want, 8);
+        }
+    }
 }

@@ -38,6 +38,7 @@ fn plan(asset: alur_core::model::Id) -> RenderPlan {
         video: vec![],
         audio: vec![AudioSegment { track_index: 1, start: Rational::int(2), duration: Rational::int(15), asset_id: asset, source_in: Rational::int(1), speed: Rational::int(1), speed_keys: vec![], gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
         texts: vec![],
+        see_through: Default::default(),
         tracks: vec![],
         master: Default::default(),
     }

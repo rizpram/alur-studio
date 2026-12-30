@@ -2,7 +2,7 @@
 
 use crate::*;
 use alur_core::look::{place_at, ChromaKey, Grade, Master, Place, TrackFx};
-use alur_core::text;
+use alur_core::{motion, text};
 use alur_media::export::{self, MediaRef};
 use alur_media::loudness::Loudness;
 use alur_media::lut::Cube;
@@ -1055,6 +1055,43 @@ fn texts(st: &S) -> Result<Vec<Subtitle>, String> {
     Ok(s.editor.sequence(s.seq).unwrap().subtitles.clone())
 }
 
+/// Charts and counters need numbers they can draw.
+fn check_numbers(text: &str, style: TextStyle) -> Result<(), String> {
+    match style {
+        TextStyle::Chart => match motion::chart(text) {
+            Ok(_) => Ok(()),
+            Err(0) => Err(format!("Grafik butuh 1 sampai {} baris seperti \"Jakarta: 45\".", motion::MAX_ROWS)),
+            Err(n) => Err(format!("Baris {n} belum punya angka. Tulis seperti \"Jakarta: 45\", tanpa angka minus.")),
+        },
+        TextStyle::Counter if motion::Number::read(text.lines().next().unwrap_or("")).is_none() => {
+            Err("Baris pertama harus berisi angka, misalnya \"1.250\" atau \"Rp 40 juta\", tanpa angka minus.".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Give the still texts of the timeline motion, and the story sections
+/// titles. One step in the history.
+#[tauri::command]
+pub fn auto_motion(app: tauri::AppHandle, st: S, moving: bool, titles: bool) -> Result<Value, String> {
+    let made = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or(NO_PROJECT)?;
+        motion::auto(s.editor.sequence(s.seq).unwrap(), moving, titles)
+    };
+    if made.moved + made.titles == 0 {
+        return Err(match (moving, titles) {
+            (false, false) => "Centang dulu yang mau dibuat.".into(),
+            (true, false) => "Tidak ada teks diam di timeline.".into(),
+            (false, true) => "Tidak ada bagian cerita yang butuh judul. Bagiannya harus punya nama, minimal satu detik, dan belum berjudul di awalnya.".to_string(),
+            _ => "Tidak ada teks diam atau bagian cerita tanpa judul.".into(),
+        });
+    }
+    let mut v = commit(&app, "Animasi otomatis", vec![Command::SetSubtitles { subtitles: made.texts }])?;
+    v["auto_motion"] = json!({ "moved": made.moved, "titles": made.titles });
+    Ok(v)
+}
+
 /// Add a text, change one, or take it away with an empty `text`.
 #[tauri::command]
 pub fn set_text(
@@ -1063,6 +1100,8 @@ pub fn set_text(
     id: Option<Id>,
     text: String,
     style: TextStyle,
+    motion: Motion,
+    accent: [u8; 3],
     start: i64,
     end: i64,
 ) -> Result<Value, String> {
@@ -1073,13 +1112,21 @@ pub fn set_text(
     if start < 0 || end <= start {
         return Err("Akhir teks harus setelah awalnya.".into());
     }
+    if !text.is_empty() {
+        check_numbers(&text, style)?;
+    }
+    // another style may not know the motion that was chosen
+    let motion = match motion {
+        m if style.motions().contains(&m) => m,
+        _ => style.usual_motion(),
+    };
     let fps = seq_fps(&st)?;
     let range = TimeRange::from_bounds(frames_to_time(start, fps), frames_to_time(end, fps));
     let mut subtitles = texts(&st)?;
     let label = match (id, text.is_empty()) {
         (None, true) => return Err("Tulis teksnya dulu.".into()),
         (None, false) => {
-            subtitles.push(Subtitle { id: new_id(), range, text, style });
+            subtitles.push(Subtitle { id: new_id(), range, text, style, motion, accent });
             "Tambah teks"
         }
         (Some(id), true) => {
@@ -1088,7 +1135,7 @@ pub fn set_text(
         }
         (Some(id), false) => {
             let t = subtitles.iter_mut().find(|t| t.id == id).ok_or("Teks itu sudah tidak ada")?;
-            *t = Subtitle { id, range, text, style };
+            *t = Subtitle { id, range, text, style, motion, accent };
             "Ubah teks"
         }
     };
@@ -1103,12 +1150,7 @@ pub fn import_subtitles(app: tauri::AppHandle, st: S, path: String) -> Result<Va
     let read = text::parse_cues(&read_text(&path)?)
         .map_err(|_| "File ini tidak berisi subtitle. Pakai .srt atau .vtt.".to_string())?
         .into_iter()
-        .map(|l| Subtitle {
-            id: new_id(),
-            range: l.range,
-            text: l.text,
-            style: TextStyle::Caption,
-        });
+        .map(|l| Subtitle::still(l.range, l.text, TextStyle::Caption));
     subtitles.extend(read);
     commit(&app, "Impor subtitle", vec![Command::SetSubtitles { subtitles }])
 }

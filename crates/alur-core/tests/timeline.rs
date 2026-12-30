@@ -39,6 +39,7 @@ fn asset(name: &str, secs: i64) -> Asset {
                 vfr_suspected: false,
                 rotation_deg: 0,
                 color: None,
+                alpha: false,
             },
             MediaStream {
                 index: 1,
@@ -53,6 +54,7 @@ fn asset(name: &str, secs: i64) -> Asset {
                 vfr_suspected: false,
                 rotation_deg: 0,
                 color: None,
+                alpha: false,
             },
         ],
         proxies: vec![],
@@ -1599,10 +1601,10 @@ fn old_projects_read_their_subtitles_and_text_reaches_the_plan() {
     let mut fx = fixture();
     let range = TimeRange::from_bounds(Rational::int(1), Rational::int(3));
     let style = |text: &str| serde_json::from_str::<Subtitle>(text).map(|s| s.style);
-    let mut json = serde_json::to_value(Subtitle { id: new_id(), range, text: "Halo".into(), style: TextStyle::Title }).unwrap();
+    let mut json = serde_json::to_value(Subtitle::still(range, "Halo".into(), TextStyle::Title)).unwrap();
     json.as_object_mut().unwrap().remove("style");
     assert_eq!(style(&json.to_string()).unwrap(), TextStyle::Caption);
-    let t = Subtitle { id: new_id(), range, text: "Judul".into(), style: TextStyle::Title };
+    let t = Subtitle::still(range, "Judul".into(), TextStyle::Title);
     fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SetSubtitles { subtitles: vec![t] }])).unwrap();
     let plan = render::plan(fx.ed.sequence(fx.seq).unwrap());
     assert_eq!((plan.texts[0].start_frame, plan.texts[0].end_frame, plan.texts[0].style), (25, 75, TextStyle::Title));
@@ -1873,4 +1875,27 @@ fn a_ramp_needs_linked_clips_of_one_length_and_old_projects_have_none() {
     ids.sort();
     ids.dedup();
     assert!(n > 50 && ids.len() == n, "every piece is its own clip");
+}
+
+#[test]
+fn automatic_motion_moves_still_texts_and_titles_the_sections_in_one_step() {
+    use alur_core::motion::auto;
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let range = |a, b| TimeRange::from_bounds(Rational::int(a), Rational::int(b));
+    let kept = Subtitle { motion: Motion::Type, ..Subtitle::still(range(4, 6), "Dipilih sendiri".into(), TextStyle::Title) };
+    let said = Subtitle::still(range(0, 2), "Halo semua".into(), TextStyle::Caption);
+    let beat = |t: i64, title: &str| Command::AddStoryBeat { beat_id: new_id(), time: Rational::int(t), title: title.into() };
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![beat(0, "Pembuka"), beat(4, "Isi"), Command::SetSubtitles { subtitles: vec![said, kept.clone()] }])).unwrap();
+    let seq = fx.ed.sequence(fx.seq).unwrap();
+    let a = auto(seq, true, true);
+    assert_eq!((a.moved, a.titles, a.texts.len()), (1, 1, 3));
+    assert!(a.texts.iter().any(|t| t.text == "Pembuka" && t.motion == Motion::Rise && t.range == range(0, 3)));
+    assert!(a.texts.contains(&kept) && a.texts.iter().any(|t| t.motion == Motion::Highlight));
+    let before = seq.subtitles.clone();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SetSubtitles { subtitles: a.texts }])).unwrap();
+    let again = auto(fx.ed.sequence(fx.seq).unwrap(), true, true);
+    assert_eq!((again.moved, again.titles), (0, 0));
+    fx.ed.undo().unwrap();
+    assert_eq!(fx.ed.sequence(fx.seq).unwrap().subtitles, before);
 }

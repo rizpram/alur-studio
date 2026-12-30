@@ -153,7 +153,7 @@ Belum:
 
 * Kecepatan untuk compound clip, dan kelancaran putar mundur di Mac dan Windows.
 
-## Chroma key per klip (branch feat/chroma-key, dari main)
+## Chroma key per klip
 
 Selesai:
 
@@ -208,7 +208,7 @@ Belum:
 * Mempertahankan nada suara, kurva melengkung, ramp mundur, ramp pada compound
   clip, dan dicoba orang di Mac dan Windows.
 
-## Transkrip otomatis dan Koneksi AI (dari main)
+## Transkrip otomatis dan Koneksi AI
 
 * Menu Koneksi AI di layar awal dan bar atas: beberapa kunci API dengan nama,
   uji kunci, pilih koneksi dan model untuk transkrip. Kunci disimpan di
@@ -222,3 +222,23 @@ Belum:
 Belum: dicoba dengan kunci dan wawancara asli, penyimpanan kunci di Mac dan
 Windows asli, memperbaiki teks transkrip dengan tangan, dan Whisper untuk mode
 offline (ADR-0004).
+
+## Animasi teks, grafik, dan video transparan
+
+* Teks bisa muncul pelan, naik per baris, geser dari kiri, diketik, muncul
+  kata demi kata, atau menyorot kata yang sedang diucapkan.
+* Grafik batang dan angka berjalan dibuat dari angka yang diketik.
+* "Buat animasi" di panel Klip (saat tidak ada klip terpilih) menggerakkan
+  semua teks yang masih diam dan memberi judul pada bagian Alur cerita. Teks
+  yang sudah diatur sendiri tidak diubah. Sekali Urungkan mengembalikan semua.
+* Video transparan ProRes 4444 dan WebM, misalnya hasil Remotion atau
+  HyperFrames, tampil di atas gambar lain. Video ini tidak dibuatkan proxy.
+* Remotion tidak dimasukkan ke aplikasi karena lisensinya; lihat ADR-0005.
+* Tes: 3 di core untuk angka dan grafik, 1 untuk animasi otomatis, 4 gambar
+  teks, 1 preview terhadap ekspor, dan 7 langkah uji klik.
+
+Belum:
+
+* Waktu tiap kata pada subtitle masih dikira-kira dari panjang katanya.
+* Animasi dari perintah teks, font lain, dan template buatan sendiri.
+* Dicoba di Mac dan Windows, dan dengan rekaman asli.

@@ -86,7 +86,8 @@ struct Picture {
     index: i64,
 }
 
-/// Put the matte of `key` in the alpha of the picture.
+/// Put the matte of `key` in the alpha of the picture, on top of the
+/// transparency it came with.
 fn write_matte(p: &mut Picture, key: ChromaKey) {
     let row = p.size.0 as usize * 4;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
@@ -95,7 +96,7 @@ fn write_matte(p: &mut Picture, key: ChromaKey) {
         for chunk in p.data.chunks_mut(part) {
             s.spawn(move || {
                 for px in chunk.chunks_mut(4) {
-                    px[3] = (chroma_matte(key, [px[0] as f32, px[1] as f32, px[2] as f32]) * 255.0 + 0.5) as u8;
+                    px[3] = (chroma_matte(key, [px[0] as f32, px[1] as f32, px[2] as f32]) * px[3] as f32 + 0.5) as u8;
                 }
             });
         }
@@ -377,8 +378,9 @@ impl Preview {
             }
         }
         if self.text {
+            let fps = plan.frame_rate.to_f64();
             for cue in plan.texts.iter().filter(|c| k >= c.start_frame && k < c.end_frame) {
-                self.titles.draw(&mut out.rgba, self.width, self.height, cue);
+                self.titles.draw(&mut out.rgba, self.width, self.height, cue, k, fps);
             }
         }
         Ok(out)
@@ -411,12 +413,13 @@ impl Preview {
                     cube.apply_rgba(&mut p.data, p.size.0 as usize, 0);
                 }
             }
-            if l.covers() {
+            let clear = plan.see_through.contains(&l.asset_id);
+            if l.covers() && !clear {
                 // bars beside a picture of another shape hide what is below
                 out = self.black();
                 self.put(&mut out.rgba, &p);
             } else {
-                self.blend(&mut out.rgba, &p, &places, opacity, l.chroma.is_some());
+                self.blend(&mut out.rgba, &p, &places, opacity, clear || l.chroma.is_some());
             }
             out.asset = Some(l.asset_id);
             out.source_frame = Some(p.index);

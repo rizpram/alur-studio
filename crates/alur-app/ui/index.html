@@ -237,6 +237,12 @@
         <div id="clip-none">
           <p class="muted">Pilih klip di timeline untuk melihat setelannya.</p>
           <dl class="facts" id="seq-facts"></dl>
+          <h4>Animasi otomatis</h4>
+          <form id="auto-form" class="stack">
+            <label class="check"><input type="checkbox" id="auto-moving" checked> Gerakkan teks yang masih diam</label>
+            <label class="check"><input type="checkbox" id="auto-titles" checked> Judul dari Alur cerita</label>
+            <button type="submit" id="auto-btn">Buat animasi</button>
+          </form>
           <h4>Arsip proyek</h4>
           <p class="muted">Salinan proyek dan media aslinya dalam satu folder, untuk dibuka di komputer lain.</p>
           <form id="archive-form" class="stack">
@@ -249,8 +255,13 @@
           <h3>Teks di gambar</h3>
           <label for="text-body">Isi</label>
           <textarea id="text-body" rows="4" maxlength="500"></textarea>
-          <div class="field"><label for="text-style">Gaya</label><select id="text-style"><option value="title">Judul</option><option value="lower_third">Nama</option><option value="caption">Subtitle</option></select></div>
+          <div class="field"><label for="text-style">Gaya</label><select id="text-style"><option value="title">Judul</option><option value="lower_third">Nama</option><option value="caption">Subtitle</option><option value="chart">Grafik batang</option><option value="counter">Angka berjalan</option></select></div>
           <p id="text-note" class="muted"></p>
+          <h4>Animasi</h4>
+          <div class="field"><label for="text-motion">Cara masuk</label><select id="text-motion"></select></div>
+          <div class="field" id="text-accent-row"><label for="text-accent">Warna</label><input id="text-accent" type="color"></div>
+          <p id="motion-note" class="muted"></p>
+          <button type="button" id="text-play">Putar dari awal teks</button>
           <h4>Waktu</h4>
           <dl class="facts" id="text-facts"></dl>
           <div class="field"><label for="text-len">Lama (dtk)</label><input id="text-len" type="number" min="0.1" step="0.1"></div>

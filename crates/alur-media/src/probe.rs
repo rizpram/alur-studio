@@ -1,7 +1,7 @@
 //! Ingest: inspect container/streams and fingerprint the file.
 //! The file extension is never trusted as proof of codec.
 
-use crate::decode::init;
+use crate::decode::{alpha_decoder, has_alpha, init};
 use alur_core::model::{new_id, Asset, MediaStream, StreamKind};
 use alur_core::time::Rational;
 use anyhow::{Context, Result};
@@ -77,6 +77,7 @@ pub fn probe(path: &Path) -> Result<Asset> {
                     vfr_suspected: vfr,
                     rotation_deg: rotation,
                     color: Some(format!("{:?}/{:?}/{:?}", v.color_space(), v.color_transfer_characteristic(), v.color_primaries())),
+                    alpha: has_alpha(v.format()) || alpha_decoder(&st).is_some(),
                 });
             }
             StreamKind::Audio => {
@@ -94,6 +95,7 @@ pub fn probe(path: &Path) -> Result<Asset> {
                     vfr_suspected: false,
                     rotation_deg: 0,
                     color: None,
+                    alpha: false,
                 });
             }
         }

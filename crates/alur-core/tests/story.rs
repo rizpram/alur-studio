@@ -29,6 +29,7 @@ fn setup() -> (Editor, Id, Id, Id) {
             vfr_suspected: false,
             rotation_deg: 0,
             color: None,
+            alpha: false,
         }],
         proxies: vec![],
         offline: false,

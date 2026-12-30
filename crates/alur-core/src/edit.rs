@@ -1834,6 +1834,8 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 range: *range,
                 text: text.clone(),
                 style: TextStyle::Caption,
+                motion: Motion::None,
+                accent: ACCENT,
             });
             seq.subtitles.sort_by_key(|s| s.range.start);
         }
