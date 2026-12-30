@@ -3,3 +3,8 @@
 [env]
 GGML_NATIVE = "OFF"
 GGML_CPU_ARM_ARCH = "armv8.2-a+dotprod+fp16"
+# Without these the build on Windows leaves whisper.cpp unoptimised, many
+# times slower: the cmake crate replaces the release flags of Visual Studio.
+# Its compiler takes this spelling too.
+CMAKE_C_FLAGS_RELEASE = "-O2 -DNDEBUG"
+CMAKE_CXX_FLAGS_RELEASE = "-O2 -DNDEBUG"

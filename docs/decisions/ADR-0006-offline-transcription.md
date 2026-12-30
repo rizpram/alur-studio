@@ -29,6 +29,8 @@ by Claude.
 * **One language per recording**, Indonesian or English, heard at up to three
   places. English words inside Indonesian speech stay as they are spoken.
 * Processor code is built for AVX2, not for the machine that compiles it.
+  `.cargo/config.toml` holds this and the optimisation flags, which the Windows
+  build otherwise loses.
 
 ## Evidence
 
