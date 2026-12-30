@@ -10,12 +10,13 @@ use alur_core::model::Word;
 use alur_core::time::{Rational, TimeRange};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use whisper_rs::{DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
@@ -227,9 +228,17 @@ fn fetch(url: &str, from: u64, cancel: &AtomicBool, take: &mut dyn FnMut(u64, &[
 
 // ---------- running the engine ----------
 
+/// What one transcript brought.
+#[derive(Debug, PartialEq)]
+pub struct Heard {
+    pub words: Vec<Word>,
+    /// the graphics card that did the work, or none for the processor
+    pub card: Option<String>,
+}
+
 /// Words of a recording's sound. `exe` is a program that calls `worker` when
 /// its first argument is `WORKER`.
-pub fn transcribe(exe: &Path, model: &Path, audio: &Path, progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Res<Vec<Word>> {
+pub fn transcribe(exe: &Path, model: &Path, audio: &Path, progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Res<Heard> {
     match one_run(exe, model, audio, true, progress, cancel) {
         // a graphics driver that gives up; the processor can still do it
         Err(Fail::Crashed | Fail::Model) => {
@@ -242,9 +251,13 @@ pub fn transcribe(exe: &Path, model: &Path, audio: &Path, progress: &mut dyn FnM
 
 pub const WORKER: &str = "--transcribe-offline";
 
-fn one_run(exe: &Path, model: &Path, audio: &Path, gpu: bool, progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Res<Vec<Word>> {
+fn one_run(exe: &Path, model: &Path, audio: &Path, gpu: bool, progress: &mut dyn FnMut(f64), cancel: &AtomicBool) -> Res<Heard> {
     let mut cmd = Command::new(exe);
     cmd.arg(WORKER).arg(model).arg(audio).arg(if gpu { "gpu" } else { "cpu" });
+    // Building the shaders for this feature of NVIDIA cards took 47 s of the
+    // first transcript on an RTX 3070, and later ones were no faster for it.
+    // Set here because whisper.cpp does not see what its own process sets.
+    cmd.env("GGML_VK_DISABLE_COOPMAT2", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -267,6 +280,7 @@ fn one_run(exe: &Path, model: &Path, audio: &Path, gpu: bool, progress: &mut dyn
         }
     });
     let mut answer: Res<Vec<Word>> = Err(Fail::Crashed);
+    let mut card = None;
     loop {
         if cancel.load(Ordering::SeqCst) {
             answer = Err(Fail::Cancelled);
@@ -277,6 +291,8 @@ fn one_run(exe: &Path, model: &Path, audio: &Path, gpu: bool, progress: &mut dyn
                 let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                 if let Some(p) = v["progress"].as_f64() {
                     progress(p);
+                } else if let Some(name) = v["on"].as_str() {
+                    card = Some(name.to_string());
                 } else if let Some(w) = v["words"].as_array() {
                     answer = Ok(w.iter().filter_map(word_of).collect());
                 } else if let Some(e) = v["error"].as_str() {
@@ -296,7 +312,7 @@ fn one_run(exe: &Path, model: &Path, audio: &Path, gpu: bool, progress: &mut dyn
     let _ = child.wait();
     match answer {
         Ok(w) if w.is_empty() => Err(Fail::NoSpeech),
-        a => a,
+        a => a.map(|words| Heard { words, card }),
     }
 }
 
@@ -317,7 +333,7 @@ pub fn worker(args: &[String]) -> i32 {
         }
     };
     let [model, audio, on] = args else { return 2 };
-    match words(Path::new(model), Path::new(audio), on == "gpu", &mut |p| say(json!({ "progress": p }))) {
+    match words(Path::new(model), Path::new(audio), on == "gpu", &mut |v| say(v)) {
         Ok(w) => say(json!({ "words": w.iter().map(|w| json!([w.from, w.to, w.text])).collect::<Vec<_>>() })),
         Err(Fail::Model) => say(json!({ "error": "model" })),
         Err(Fail::Processor) => say(json!({ "error": "processor" })),
@@ -337,7 +353,7 @@ const WINDOW: usize = 28 * RATE / BLOCK;
 
 /// Milliseconds on the recording's clock.
 #[derive(Clone, Debug, PartialEq)]
-struct Heard {
+struct Said {
     from: i64,
     to: i64,
     text: String,
@@ -346,10 +362,22 @@ struct Heard {
 /// The same without a second process, for tests and measurements.
 pub fn transcribe_here(model: &Path, audio: &Path, gpu: bool, progress: &mut dyn FnMut(f64)) -> Res<Vec<Word>> {
     let time = |ms| Rational::new(ms, 1000);
-    Ok(words(model, audio, gpu, progress)?.into_iter().map(|w| Word { range: TimeRange::from_bounds(time(w.from), time(w.to)), text: w.text }).collect())
+    let mut tell = |v: Value| {
+        if let Some(p) = v["progress"].as_f64() {
+            progress(p)
+        }
+    };
+    Ok(words(model, audio, gpu, &mut tell)?.into_iter().map(|w| Word { range: TimeRange::from_bounds(time(w.from), time(w.to)), text: w.text }).collect())
 }
 
-fn words(model: &Path, audio: &Path, gpu: bool, progress: &mut dyn FnMut(f64)) -> Res<Vec<Heard>> {
+/// `tell` gets the lines the second process writes while it works: how far it
+/// is, and for looking into a slow computer, the hardware and the seconds
+/// each part took.
+fn words(model: &Path, audio: &Path, gpu: bool, tell: &mut dyn FnMut(Value)) -> Res<Vec<Said>> {
+    let tell = RefCell::new(tell);
+    let tell = |v: Value| (tell.borrow_mut())(v);
+    let mut clock = Instant::now();
+    let mut lap = move || std::mem::replace(&mut clock, Instant::now()).elapsed().as_secs_f64();
     #[cfg(target_arch = "x86_64")]
     if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2")) {
         return Err(Fail::Processor);
@@ -360,39 +388,34 @@ fn words(model: &Path, audio: &Path, gpu: bool, progress: &mut dyn FnMut(f64)) -
     if windows.is_empty() {
         return Ok(vec![]);
     }
+    tell(json!({ "voices": lap() }));
     whisper_rs::install_logging_hooks();
-    let gpu = gpu.then(gpu_index).flatten();
+    let cards = cards();
+    // a real graphics card before the one inside the processor
+    let card = gpu.then(|| cards.iter().position(|c| c.real).or((!cards.is_empty()).then_some(0))).flatten();
+    tell(json!({ "cards": cards.iter().map(|c| &c.name).collect::<Vec<_>>(), "on": card.map(|i| &cards[i].name), "find": lap() }));
     let mut p = WhisperContextParameters::default();
-    p.use_gpu(gpu.is_some()).gpu_device(gpu.unwrap_or(0));
+    p.use_gpu(card.is_some()).gpu_device(card.unwrap_or(0) as i32);
     if std::fs::metadata(model).is_ok_and(|m| m.len() == TURBO.bytes) {
         // times from the model's own attention, closer than its time marks
         p.dtw_parameters(DtwParameters { mode: DtwMode::ModelPreset { model_preset: DtwModelPreset::LargeV3Turbo }, ..Default::default() });
     }
     let ctx = WhisperContext::new_with_params(model, p).map_err(|_| Fail::Model)?;
     let mut state = ctx.create_state().map_err(|_| Fail::Model)?;
+    tell(json!({ "load": lap() }));
     let mut r = AudioReader::open_as(audio, RATE as u32, 1).map_err(bad)?;
-    let mut sound = |w: &(usize, usize)| r.read((w.0 * BLOCK) as i64, (w.1 - w.0) * BLOCK).map_err(bad);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
     let engine = |e: whisper_rs::WhisperError| Fail::Other(e.to_string());
 
-    // one language for the recording, heard at up to three places
-    let some: Vec<_> = (0..windows.len().min(3)).map(|i| windows[i * windows.len() / windows.len().min(3)]).collect();
-    let (mut indonesian, mut english) = (0.0, 0.0);
-    for w in &some {
-        progress(0.0);
-        state.pcm_to_mel(&sound(w)?, threads).map_err(engine)?;
-        let (_, odds) = state.lang_detect(0, threads).map_err(engine)?;
-        let of = |l: &str| whisper_rs::get_lang_id(l).and_then(|i| odds.get(i as usize)).copied().unwrap_or(0.0);
-        // Malay, Javanese and Sundanese are what Indonesian is mistaken for
-        indonesian += ["id", "ms", "jw", "su"].iter().map(|l| of(l)).sum::<f32>();
-        english += of("en");
-    }
-    let language = if english > indonesian { "en" } else { "id" };
-
     let total: usize = windows.iter().map(|w| w.1 - w.0).sum();
-    let (mut out, mut done) = (vec![], 0);
-    progress(0.0);
-    for w in &windows {
+    let mut done = 0;
+    let mut finished = |w: &(usize, usize)| {
+        done += w.1 - w.0;
+        tell(json!({ "progress": done as f64 / total as f64 }));
+    };
+    tell(json!({ "progress": 0.0 }));
+    // the words of one window, and how much it sounds like either language
+    let mut listen = |w: &(usize, usize), language: &str, ask: bool| -> Res<(Vec<Said>, f32, f32)> {
         let mut f = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         f.set_language(Some(language));
         f.set_n_threads(threads as i32);
@@ -403,27 +426,73 @@ fn words(model: &Path, audio: &Path, gpu: bool, progress: &mut dyn FnMut(f64)) -
         f.set_print_progress(false);
         f.set_print_realtime(false);
         f.set_print_timestamps(false);
-        state.full(f, &sound(w)?).map_err(engine)?;
+        let sound = r.read((w.0 * BLOCK) as i64, (w.1 - w.0) * BLOCK).map_err(bad)?;
+        state.full(f, &sound).map_err(engine)?;
         let from = (w.0 * BLOCK * 1000 / RATE) as i64;
         let to = (w.1 * BLOCK * 1000 / RATE) as i64;
-        out.extend(place(&join(&pieces(&state, ctx.token_eot())), from, to, &voices));
-        done += w.1 - w.0;
-        progress(done as f64 / total as f64);
+        let words = place(&join(&pieces(&state, ctx.token_eot())), from, to, &voices);
+        tell(json!({ "window": (to - from) as f64 / 1000.0, "took": lap() }));
+        if !ask {
+            return Ok((words, 0.0, 0.0));
+        }
+        // The sound is still in the engine as numbers, which is most of the
+        // work, so asking for the language now costs next to nothing.
+        state.decode(&[ctx.token_sot()], 0, threads).map_err(engine)?;
+        let odds = state.get_logits().map_err(engine)?;
+        let all: Vec<f32> = (0..=whisper_rs::get_lang_max_id()).map(|i| odds.get(ctx.token_lang(i) as usize).copied().unwrap_or(f32::MIN)).collect();
+        let top = all.iter().copied().fold(f32::MIN, f32::max);
+        let sum: f32 = all.iter().map(|x| (x - top).exp()).sum();
+        let of = |l: &str| whisper_rs::get_lang_id(l).and_then(|i| all.get(i as usize)).map_or(0.0, |x| (x - top).exp() / sum);
+        // Malay, Javanese and Sundanese are what Indonesian is mistaken for
+        Ok((words, ["id", "ms", "jw", "su"].iter().map(|l| of(l)).sum(), of("en")))
+    };
+
+    // One language for the recording, judged at up to three places. They are
+    // written down in the likelier language so far, and again if that turns
+    // out wrong.
+    let places = windows.len().min(3);
+    let mut out: Vec<Option<(&str, Vec<Said>)>> = vec![None; windows.len()];
+    let (mut indonesian, mut english) = (0.0, 0.0);
+    let likely = |indonesian: f32, english: f32| if english > indonesian { "en" } else { "id" };
+    for i in (0..places).map(|i| i * windows.len() / places) {
+        let language = likely(indonesian, english);
+        let (words, a, b) = listen(&windows[i], language, true)?;
+        out[i] = Some((language, words));
+        indonesian += a;
+        english += b;
+        finished(&windows[i]);
     }
-    Ok(out)
+    let language = likely(indonesian, english);
+    for (w, o) in windows.iter().zip(&mut out) {
+        let new = o.is_none();
+        if o.as_ref().is_none_or(|o| o.0 != language) {
+            *o = Some((language, listen(w, language, false)?.0));
+        }
+        if new {
+            finished(w);
+        }
+    }
+    Ok(out.into_iter().flatten().flat_map(|o| o.1).collect())
 }
 
-/// A real graphics card before the one inside the processor.
-fn gpu_index() -> Option<i32> {
+struct Card {
+    name: String,
+    /// not the one inside the processor
+    real: bool,
+}
+
+/// Graphics cards in the order whisper.cpp counts them.
+fn cards() -> Vec<Card> {
     use whisper_rs::whisper_rs_sys as sys;
-    // the devices whisper.cpp counts, in its order
-    let kinds: Vec<_> = unsafe { (0..sys::ggml_backend_dev_count()).map(|i| sys::ggml_backend_dev_type(sys::ggml_backend_dev_get(i))).collect() };
-    let gpus: Vec<_> = kinds
-        .into_iter()
-        .filter(|k| [sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU, sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU].contains(k))
-        .collect();
-    let card = gpus.iter().position(|k| *k == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU);
-    card.or((!gpus.is_empty()).then_some(0)).map(|i| i as i32)
+    let text = |t: *const std::ffi::c_char| if t.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(t) }.to_string_lossy().into_owned() };
+    (0..unsafe { sys::ggml_backend_dev_count() })
+        .filter_map(|i| unsafe {
+            let d = sys::ggml_backend_dev_get(i);
+            let kind = sys::ggml_backend_dev_type(d);
+            let real = kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU;
+            (real || kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU).then(|| Card { name: text(sys::ggml_backend_dev_description(d)), real })
+        })
+        .collect()
 }
 
 /// How likely someone speaks, every 16 ms.
@@ -475,7 +544,9 @@ fn windows(voices: &[f32]) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = vec![];
     for (a, b) in parts {
         match out.last_mut() {
-            Some(w) if b - w.0 <= WINDOW && a <= w.1 + secs(4.0) => w.1 = b.max(w.1),
+            // the engine takes as long for 3 s as for 28 s, so a pause does
+            // not start another window unless it is very long
+            Some(w) if b - w.0 <= WINDOW && a <= w.1 + secs(10.0) => w.1 = b.max(w.1),
             _ => out.push((a.max(out.last().map_or(0, |w| w.1)), b)),
         }
     }
@@ -512,7 +583,7 @@ fn pieces(state: &WhisperState, end: i32) -> Vec<Piece> {
 }
 
 /// Tokens to words: a word begins at a token with a space in front.
-fn join(p: &[Piece]) -> Vec<Heard> {
+fn join(p: &[Piece]) -> Vec<Said> {
     let mut raw: Vec<(i64, i64, Vec<u8>)> = vec![];
     for p in p {
         match raw.last_mut() {
@@ -523,7 +594,7 @@ fn join(p: &[Piece]) -> Vec<Heard> {
             _ => raw.push((p.from, p.to, p.bytes.clone())),
         }
     }
-    let mut out: Vec<Heard> = vec![];
+    let mut out: Vec<Said> = vec![];
     for (from, to, b) in raw {
         let text = String::from_utf8_lossy(&b).trim().to_string();
         match out.last_mut() {
@@ -532,7 +603,7 @@ fn join(p: &[Piece]) -> Vec<Heard> {
                 w.text += &text;
                 w.to = to;
             }
-            _ if text.chars().any(char::is_alphanumeric) => out.push(Heard { from, to, text }),
+            _ if text.chars().any(char::is_alphanumeric) => out.push(Said { from, to, text }),
             _ => {}
         }
     }
@@ -541,7 +612,7 @@ fn join(p: &[Piece]) -> Vec<Heard> {
 
 /// Put words on the recording's clock, in order and without overlap. A word
 /// lasts until the next one or until the voice stops, whichever is first.
-fn place(words: &[Heard], from: i64, to: i64, voices: &[f32]) -> Vec<Heard> {
+fn place(words: &[Said], from: i64, to: i64, voices: &[f32]) -> Vec<Said> {
     let block = |ms: i64| (ms.max(0) as usize * RATE / 1000 / BLOCK).min(voices.len());
     let time = |block: usize| (block * BLOCK * 1000 / RATE) as i64;
     // where the voice sets in within 0.3 s of a word, the word begins there
@@ -557,7 +628,7 @@ fn place(words: &[Heard], from: i64, to: i64, voices: &[f32]) -> Vec<Heard> {
         let least = starts.last().map_or(from, |s| s + 40);
         starts.push(onset(from + w.from).max(least).min(to));
     }
-    let mut out: Vec<Heard> = vec![];
+    let mut out: Vec<Said> = vec![];
     for (i, w) in words.iter().enumerate() {
         let a = starts[i];
         let next = starts.get(i + 1).copied().unwrap_or(to);
@@ -577,7 +648,7 @@ fn place(words: &[Heard], from: i64, to: i64, voices: &[f32]) -> Vec<Heard> {
         // still speaking when the next word begins
         let end = if quiet == 0 && last > block(a) { next } else { time(last) };
         let b = end.clamp((a + 100).min(next), next);
-        out.push(Heard { from: a, to: b, text: w.text.clone() });
+        out.push(Said { from: a, to: b, text: w.text.clone() });
     }
     out
 }
@@ -620,7 +691,7 @@ mod tests {
         let mut v = vec![0.0; 1000];
         v[62..125].fill(0.9); // 1 s to 2 s
         v[250..312].fill(0.9); // 4 s to 5 s
-        let w = |t: &str, from| Heard { from, to: 0, text: t.into() };
+        let w = |t: &str, from| Said { from, to: 0, text: t.into() };
         let p = place(&[w("satu", 0), w("dua", 500), w("tiga", 3000), w("lagi", 2900)], 1000, 6000, &v);
         assert_eq!((p[0].from, p[0].to), (1000, 1500));
         assert!((p[1].to - 2000).abs() < 40, "{p:?}");
