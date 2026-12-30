@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -48,7 +48,7 @@ pub enum Fail {
 /// The sound of a recording as mono 16 kHz FLAC, on the recording's own
 /// clock. `progress` gets 0..1 and returns false to stop.
 pub fn extract(src: &Path, out: &Path, duration_s: f64, mut progress: impl FnMut(f64) -> bool) -> Result<()> {
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::tools::command("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i"])
         .arg(src)
         // first_pts=0 keeps sound that starts late at its place

@@ -3,7 +3,6 @@
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -63,7 +62,7 @@ pub struct ProxyResult {
 }
 
 pub fn count_video_packets(path: &Path) -> Result<u64> {
-    let out = Command::new("ffprobe")
+    let out = crate::tools::command("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"])
         .arg(path)
         .output()?;
@@ -83,7 +82,7 @@ pub fn make_proxy_with_progress(src: &Path, out_dir: &Path, codec: ProxyCodec, h
     let out = out_dir.join(format!("{stem}.{}.{}p.{}", codec.slug(), height, codec.ext()));
     let tmp = out_dir.join(format!("{stem}.{}.{}p.partial.{}", codec.slug(), height, codec.ext()));
     let t = Instant::now();
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::tools::command("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i"])
         .arg(src)
         // JPEG frames are always read back as BT.601 full range, so convert to

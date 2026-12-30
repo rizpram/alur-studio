@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
@@ -256,7 +256,7 @@ pub fn export_with(plan: &RenderPlan, media: &HashMap<Id, MediaRef>, s: &ExportS
         pv.set_source(*id, PreviewSource { path: m.path.clone(), fps: m.fps });
     }
     let rate = s.sample_rate.to_string();
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::tools::command("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", s.width, s.height), "-r", &format!("{}/{}", fps.num(), fps.den()), "-i", "pipe:0"])
         .args(["-f", "f32le", "-ar", &rate, "-ac", "2", "-i"])

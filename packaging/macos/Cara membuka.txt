@@ -1,0 +1,15 @@
+Memasang Alur Studio di Mac (Apple Silicon, macOS 15 atau lebih baru)
+
+1. Seret Alur Studio ke folder Applications.
+2. Buka Alur Studio dari Applications. Mac akan menolak karena aplikasi ini
+   belum terdaftar di Apple. Klik Done (Selesai), jangan Move to Trash.
+3. Buka System Settings, lalu Privacy & Security. Gulir ke bawah, cari tulisan
+   tentang Alur Studio, dan klik Open Anyway (Tetap Buka).
+4. Masukkan kata sandi Mac, lalu klik Open Anyway sekali lagi.
+
+Langkah ini cukup sekali untuk setiap versi yang dipasang.
+
+Kalau tombol Open Anyway tidak muncul, buka Terminal, tempel baris ini, lalu
+tekan Enter. Baris ini hanya berlaku untuk Alur Studio:
+
+xattr -dr com.apple.quarantine "/Applications/Alur Studio.app"

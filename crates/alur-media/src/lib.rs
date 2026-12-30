@@ -16,6 +16,7 @@ pub mod proxy;
 pub mod relink;
 pub mod speech;
 pub mod sync;
+pub mod tools;
 pub mod titles;
 pub mod verify;
 pub mod visuals;
