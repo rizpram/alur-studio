@@ -62,7 +62,8 @@ const go = async (ws) => { await click(`.screen-tab[data-ws="${ws}"]`); await sl
 const seekTo = async (f) => { await b.execute((x) => { stop(); seek(x); document.getElementById('tl').focus(); }, f); await sleep(300); };
 const undo = async () => { await b.execute(() => document.getElementById('tl').focus()); await b.keys(['Control', 'z']); await sleep(400); };
 const choose = (s, v) => b.execute((q, x) => { const e = document.querySelector(q); e.value = x; e.dispatchEvent(new Event('change')); }, s, v);
-const rowsIn = async (s) => (await b.$$(s)).length;
+// counted in the page: a list redrawn between two driver calls would fail
+const rowsIn = (s) => b.execute((q) => document.querySelectorAll(q).length, s);
 const tr = (st, n) => st.tracks.find((t) => t.name.startsWith(n + ' '));
 const overflow = () => b.execute(() => [...document.querySelectorAll('.topbar, .app > section, .status, .transport, .tl-toolbar, .panel-head, .ch, .scroll')].filter((e) => !e.closest('[hidden]') && e.getClientRects().length && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().bottom > innerHeight + 1)).map((e) => `${e.className} ${e.scrollWidth}>${e.clientWidth}`));
 const shots = async (name) => {

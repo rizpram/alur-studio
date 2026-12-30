@@ -77,6 +77,8 @@ const state = () => b.execute(() => window.__TAURI__.core.invoke('get_state'));
 const text = async (s) => (await b.$(s)).getText();
 const click = async (s) => { await (await b.$(s)).scrollIntoView(); await (await b.$(s)).click(); };
 const fill = async (s, v) => { await click(s); await b.execute((x) => document.querySelector(x).select(), s); for (const c of v) await b.keys(c); };
+// counted in the page: a list redrawn between two driver calls would fail
+const rowsIn = (s) => b.execute((q) => document.querySelectorAll(q).length, s);
 const shown = (s) => b.execute((x) => { const e = document.querySelector(x); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; }, s);
 const next = (p) => b.execute((v) => { window.__ALUR_TEST_PICK = v; }, p);
 const shot = (n) => b.saveScreenshot(path.join(OUT, n + '.png'));
@@ -137,12 +139,12 @@ try {
   record('Replacing the key and testing it works', (await text('#conn-list')).includes('gemini-transcribe-1'));
   record('Only file transcription models are offered', (await b.execute(() => [...document.querySelectorAll('#conn-list option')].map((o) => o.value).join())) === 'gemini-transcribe-1,gemini-3.5-transcribe');
   await fill('#conn-name', 'Cadangan'); await fill('#conn-key', GOOD); await click('#conn-form button[type=submit]');
-  await until(async () => (await b.$$('#conn-list li')).length === 2, 8000, 'second'); await sleep(500);
+  await until(async () => (await rowsIn('#conn-list li')) === 2, 8000, 'second'); await sleep(500);
   await choose('#conn-provider', 'other');
   await fill('#conn-name', 'Kunci lain'); await fill('#conn-key', 'abc 123'); await click('#conn-form button[type=submit]'); await sleep(300);
   record('A pasted key with a space is refused', (await text('#conn-msg')).includes('spasi'));
   await fill('#conn-key', 'abc123'); await click('#conn-form button[type=submit]');
-  await until(async () => (await b.$$('#conn-list li')).length === 3, 8000, 'third');
+  await until(async () => (await rowsIn('#conn-list li')) === 3, 8000, 'third');
   record('Another service is kept and not shown as working', (await text('#conn-list li:nth-child(3)')).includes('belum ada fitur') && !(await b.$(button(3, 'Uji')).isExisting()));
   await click(button(2, 'Pakai')); await sleep(300);
   record('Transcripts can go through the second connection', (await text('#conn-list li:nth-child(2)')).includes('Dipakai untuk transkrip'));
@@ -183,7 +185,7 @@ try {
   refuse = null;
 
   await click('#tr-make'); await click('#tr-send');
-  await until(async () => (await b.$$('#quote-list .quote')).length === 2, 30000, 'lines');
+  await until(async () => (await rowsIn('#quote-list .quote')) === 2, 30000, 'lines');
   const ask = seen.filter((r) => r.body).pop(), up = seen.filter((r) => r.url.startsWith('/put')).pop();
   record('Sound went out as FLAC, asked for word times, and was deleted', up.magic === 'fLaC' && ask.body.generationConfig.audioTranscriptionConfig.wordTimestamp === true && live.size === 0, `${up.size} byte`);
   record('Sentences are listed', (await text('#quote-list')).includes('Kita meeting sama nelayan.'), await text('#toast'));

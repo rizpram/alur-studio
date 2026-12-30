@@ -115,7 +115,7 @@ try {
   // import two videos and one non-media file
   await b.execute((p) => { window.__ALUR_TEST_PICK = p; }, [path.join(media, 'camA.mp4'), path.join(media, 'camB.mp4'), path.join(media, 'recorder_master.wav'), path.join(media, 'catatan.txt')]);
   await (await b.$('#import-btn')).click();
-  await waitFor(b, async () => (await b.$$('.bin-item')).length === 3, 20000, 'bin items');
+  await waitFor(b, async () => (await b.execute((q) => document.querySelectorAll(q).length, '.bin-item')) === 3, 20000, 'bin items');
   const toast1 = await text(b, '#toast');
   record('Import: 2 videos and 1 audio file listed, non-media rejected with reason', toast1.includes('catatan.txt') && toast1.includes('Tidak bisa dibaca'), toast1.slice(0, 120));
   await sleep(1500);
@@ -127,7 +127,7 @@ try {
 
   // insert camA at playhead 0
   await fill(b, '#bin-search', 'camb');
-  record('Search narrows the bin to camB', (await b.$$('.bin-item')).length === 1);
+  record('Search narrows the bin to camB', (await b.execute((q) => document.querySelectorAll(q).length, '.bin-item')) === 1);
   await fill(b, '#bin-search', 'zzz');
   record('Search without a match says so', (await text(b, '#bin-nomatch')).includes('zzz'));
   await b.execute(() => { const e = document.getElementById('bin-search'); e.value = ''; e.dispatchEvent(new Event('input')); });
