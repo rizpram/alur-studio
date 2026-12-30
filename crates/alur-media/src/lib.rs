@@ -19,5 +19,6 @@ pub mod sync;
 pub mod titles;
 pub mod verify;
 pub mod visuals;
+pub mod whisper;
 pub mod preview;
 pub mod audio;

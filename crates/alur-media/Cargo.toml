@@ -20,3 +20,13 @@ thiserror.workspace = true
 uuid.workspace = true
 # system TLS (Schannel, Security.framework, OpenSSL 3), no bundled crypto
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "json"] }
+sha2 = "0.11"
+# whisper.cpp, compiled in; needs cmake and libclang to build
+whisper-rs = { version = "0.16", features = ["raw-api"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["raw-api", "metal"] }
+
+[features]
+# transcripts on the graphics card on Windows; needs the Vulkan SDK to build
+vulkan = ["whisper-rs/vulkan"]

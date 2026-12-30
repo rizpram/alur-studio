@@ -1,0 +1,5 @@
+# whisper.cpp: build for every supported processor, not only for the one that
+# compiles it. x86-64 gets AVX2 and FMA, Apple silicon the M1 instructions.
+[env]
+GGML_NATIVE = "OFF"
+GGML_CPU_ARM_ARCH = "armv8.2-a+dotprod+fp16"

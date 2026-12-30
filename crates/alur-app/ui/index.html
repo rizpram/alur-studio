@@ -105,11 +105,15 @@
           <button type="button" id="tr-make">Buat transkrip</button>
           <button type="button" id="tr-import">Impor transkrip .srt atau .vtt</button>
         </div>
-        <div id="tr-ask" class="tr-ask" role="group" aria-label="Persetujuan mengirim suara" hidden>
+        <div id="tr-ask" class="tr-ask" role="group" aria-label="Cara membuat transkrip" hidden>
+          <div class="row">
+            <label class="check"><input type="radio" name="tr-by" value="offline"> Whisper, di komputer ini</label>
+            <label class="check"><input type="radio" name="tr-by" value="gemini"> Gemini, lewat internet</label>
+          </div>
           <p id="tr-what"></p>
           <p id="tr-cost" class="muted"></p>
           <p id="tr-replace">Transkrip yang ada untuk rekaman ini akan diganti.</p>
-          <div class="row"><button type="button" id="tr-send">Kirim suara dan buat transkrip</button><button type="button" id="tr-cancel">Batal</button></div>
+          <div class="row"><button type="button" id="tr-send"></button><button type="button" id="tr-cancel">Batal</button></div>
         </div>
         <div id="tr-state" class="row" hidden><span id="tr-text"></span><button type="button" id="tr-stop">Hentikan</button></div>
       </div>
@@ -436,8 +440,13 @@
     <header><h2 id="conn-title">Koneksi AI</h2><button type="button" id="conn-close">Tutup</button></header>
     <div>
       <p id="conn-kept" class="muted"></p>
-      <p id="conn-empty" hidden>Belum ada koneksi. Tanpa koneksi, semua alat edit tetap bisa dipakai.</p>
+      <p id="conn-empty" hidden>Belum ada koneksi. Tanpa koneksi, semua alat edit dan transkrip offline tetap bisa dipakai.</p>
       <ul id="conn-list" class="plain"></ul>
+      <div id="off-box" class="edge">
+        <h3>Transkrip offline</h3>
+        <p id="off-text"></p>
+        <div class="row"><button type="button" id="off-remove">Hapus model offline</button></div>
+      </div>
       <p id="conn-msg" role="status"></p>
       <form id="conn-form" class="inline-form edge">
         <h3 id="conn-form-title"></h3>

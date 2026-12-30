@@ -29,9 +29,9 @@ and [`docs/PROGRESS.md`](docs/PROGRESS.md) for what was done last.
 
 * Rust 1.97 (pinned by `rust-toolchain.toml`; rustup installs it).
 * FFmpeg ≥ 6 shared libraries + headers, `pkg-config`, `ffmpeg`/`ffprobe` CLI.
-  * Ubuntu 24.04: `sudo apt install libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg`
-  * macOS (unverified): `brew install ffmpeg pkg-config`
-  * Windows (unverified): GPL shared FFmpeg build (e.g. BtbN `win64-gpl-shared`), set `FFMPEG_DIR`, add its `bin` to `PATH`; LLVM/libclang for bindgen.
+  * Ubuntu 24.04: `sudo apt install libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg cmake`
+  * macOS (unverified): `brew install ffmpeg pkg-config cmake`
+  * Windows (unverified): GPL shared FFmpeg build (e.g. BtbN `win64-gpl-shared`), set `FFMPEG_DIR`, add its `bin` to `PATH`; LLVM/libclang for bindgen, CMake for whisper.cpp. Add `--features alur-app/vulkan` for offline transcripts on the graphics card; that needs the Vulkan SDK with `VULKAN_SDK` set.
 * Optional: `melt` (MLT) for the engine comparison.
 * FFmpeg must be a GPL build with `libx264` (Ubuntu, Homebrew and BtbN `gpl` builds are). It is used for H.264 export, H.264 proxies and the test fixtures.
 

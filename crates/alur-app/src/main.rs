@@ -204,7 +204,17 @@ fn clip_json(p: &Project, seq: &Sequence, c: &Clip) -> Value {
     })
 }
 
+/// The state for the page. The answer to a command and the state sent by a
+/// job behind it can arrive in either order; the page keeps the later one.
 fn snapshot(st: &AppState) -> Value {
+    static ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let order = ORDER.fetch_add(1, Ordering::SeqCst);
+    let mut v = read_state(st);
+    v["order"] = json!(order);
+    v
+}
+
+fn read_state(st: &AppState) -> Value {
     let g = st.session.lock().unwrap();
     let jobs = st.jobs.lock().unwrap().clone();
     let Some(s) = g.as_ref() else {
@@ -1696,7 +1706,26 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
     app.exit(if report["ok"] == json!(true) { 0 } else { 1 });
 }
 
+/// The second process that makes offline transcripts.
+fn worker() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) != Some(alur_media::whisper::WORKER) {
+        return;
+    }
+    // linked so that the editor also starts where this file is missing
+    #[cfg(all(windows, feature = "vulkan"))]
+    unsafe {
+        let name: Vec<u16> = "vulkan-1.dll\0".encode_utf16().collect();
+        if windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()).is_null() {
+            println!("{}", json!({ "error": "driver" }));
+            std::process::exit(0);
+        }
+    }
+    std::process::exit(alur_media::whisper::worker(&args[1..]));
+}
+
 fn main() {
+    worker();
     let state = Arc::new(AppState::default());
     let autosave_state = state.clone();
     tauri::Builder::default()
@@ -1859,6 +1888,7 @@ fn main() {
             connections::test_connection,
             connections::transcribe,
             connections::stop_transcribe,
+            connections::remove_model,
             auto_edit::find_pauses,
             auto_edit::cut_pauses,
             auto_edit::auto_mix,
