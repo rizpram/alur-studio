@@ -245,7 +245,7 @@ function renderStrip() {
     b.setAttribute('aria-pressed', String(c.id === gradeClip));
     b.append(thumbCanvas(c.offline ? null : c.thumb), el('span', { className: 'strip-cap' },
       el('b', {}, c.name), el('span', { className: 'muted' }, n >= 0 ? `${n + 1} ${S.story[n].title}` : tc(c.start)),
-      el('span', { className: 'muted' }, c.offline ? 'File pindah' : isNeutral(c.grade) ? 'Belum dikoreksi' : c.grade.enabled ? 'Dikoreksi' : 'Koreksi mati')));
+      el('span', { className: 'muted' }, c.offline ? 'File pindah' : isNeutral(c.grade) ? 'Belum' : c.grade.enabled ? 'Dikoreksi' : 'Koreksi mati')));
     b.addEventListener('click', () => { stop(); selectedClip = c.id; if (playhead < c.start || playhead >= c.start + c.frames) seek(c.start); renderColor(); requestFrame(playhead); });
     ol.append(el('li', {}, b));
     if (focus === c.id) b.focus({ preventScroll: true });
@@ -267,8 +267,12 @@ function density(cv, W, H, plot) {
   cv.width = W; cv.height = H;
   const c = cv.getContext('2d'), out = c.createImageData(W, H), n = new Float32Array(W * H * 3);
   plot((x, y, ch) => { if (x >= 0 && x < W && y >= 0 && y < H) n[((y | 0) * W + (x | 0)) * 3 + ch] += 1; });
+  // brightness follows how full the plot is, so a busy picture keeps its shape
+  let sum = 0, used = 0;
+  for (const v of n) if (v) { sum += v; used += 1; }
+  const top = Math.max(3, Math.sqrt(used ? sum / used : 0) * 2.2);
   for (let i = 0; i < W * H; i += 1) {
-    const v = [0, 1, 2].map((k) => Math.min(1, Math.sqrt(n[i * 3 + k]) / 3));
+    const v = [0, 1, 2].map((k) => Math.min(1, Math.sqrt(n[i * 3 + k]) / top));
     const w = Math.max(...v) * 0.35;
     out.data[i * 4] = 22 + 233 * Math.min(1, v[0] + w * (v[0] ? 0 : 1)); out.data[i * 4 + 1] = 22 + 233 * Math.min(1, v[1] + w * (v[1] ? 0 : 1)); out.data[i * 4 + 2] = 22 + 233 * Math.min(1, v[2] + w * (v[2] ? 0 : 1));
     out.data[i * 4 + 3] = 255;

@@ -66,7 +66,7 @@ Teks panel 13px, menu layar 14px, label klip dan status 12px, angka kecil 11px s
 Logo, ALUR STUDIO, "Dari naskah ke cerita.", bar pemuatan, dan nomor versi dari aplikasi.
 
 - Bar bergerak hanya ketika satu langkah nyata selesai: font, layar video, perangkat audio, proyek, lalu ruang kerja. Tulisan di bawahnya menyebut langkah yang berjalan.
-- Aplikasi tidak pernah ditahan demi animasi. Kalau komputer siap dalam setengah detik, layar pembuka tampil setengah detik.
+- Layar pembuka tampil paling sebentar satu detik, supaya tidak hanya berkedip di komputer cepat. Kalau proses buka lebih lama, tidak ada tambahan waktu.
 - Kalau gagal, alasannya tertulis di tempat yang sama.
 - Setelah itu halaman mulai memakai latar dan logo yang sama, dengan isian proyek menggantikan bar.
 

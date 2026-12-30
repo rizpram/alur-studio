@@ -335,7 +335,7 @@ input[type="range"]:not(.tl-scroll)::-webkit-slider-thumb { appearance: none; wi
 /* ---------- story ---------- */
 .app[data-ws="story"] {
   grid-template-columns: max(352px, 28%) minmax(0, 1fr) max(280px, 22%);
-  grid-template-rows: 44px 20px minmax(0, 52fr) minmax(0, 48fr) 196px 24px;
+  grid-template-rows: 44px 20px minmax(0, 52fr) minmax(0, 48fr) 222px 24px;
   grid-template-areas: "top top top" "title title title" "rd viewer ps" "rd qt ps" "tl tl tl" "status status status";
 }
 .rundown { grid-area: rd; }
@@ -551,8 +551,9 @@ h3.sub { font-size: 13px; margin-top: 6px; }
 .chk b { font-weight: 600; display: flex; align-items: center; gap: 5px; }
 .chk b svg { width: 13px; height: 13px; }
 .lv-ok { color: var(--ok); } .lv-review { color: var(--warn); }
-.q-item { grid-template-columns: 22px minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 1.2fr) auto; padding: 3px 12px; }
+.q-item { grid-template-columns: 22px minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 1.2fr) 84px; padding: 3px 12px; }
 .q-item > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-item > :last-child { text-align: right; }
 .q-cols { font-size: 12px; min-height: 24px; }
 .q-item .bar { height: 14px; background: var(--field); border: 1px solid var(--line); border-radius: 3px; flex: 1; overflow: hidden; }
 .q-item .bar div { height: 100%; background: linear-gradient(var(--accent-top), var(--accent-low)); width: 0; }

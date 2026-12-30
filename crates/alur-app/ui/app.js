@@ -255,8 +255,7 @@ $('ai-mix').addEventListener('click', () => { setWorkspace('mix'); $('mix-auto')
 // ---------- boot ----------
 T.event.listen('state', (ev) => apply(ev.payload));
 T.event.listen('work', (ev) => renderWork(ev.payload));
-// The splash stays exactly as long as starting takes: the bar moves when a
-// step has finished, and nothing waits for it.
+// The bar moves only when a real step has finished.
 async function boot() {
   const t0 = performance.now(), steps = 5;
   let done = 0;
@@ -280,8 +279,11 @@ async function boot() {
     $('boot-text').textContent = `Alur Studio tidak bisa dimulai: ${e}`;
     return;
   }
+  const ms = Math.round(performance.now() - t0);
+  invoke('report_metrics', { m: { kind: 'boot', ms } });
+  // a fast start would only flash the splash: keep it up for a second in all
+  await new Promise((r) => { setTimeout(r, Math.max(0, 1000 - ms)); });
   $('splash').classList.add('gone');
   setTimeout(() => { $('splash').hidden = true; }, 200);
-  invoke('report_metrics', { m: { kind: 'boot', ms: Math.round(performance.now() - t0) } });
 }
 boot();
