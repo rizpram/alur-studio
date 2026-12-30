@@ -3,10 +3,10 @@
 //! inside them at the right place and source offset.
 
 use crate::look::{place_at, Grade, Master, Place, PlaceKey, TrackFx};
-use crate::model::{Clip, Id, Sequence, StreamKind, TextStyle, Track};
+use crate::model::{Asset, Clip, Id, Motion, Sequence, StreamKind, TextStyle, Track};
 use crate::time::{frames_to_time, time_to_frame, Rational, Time};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct VideoSegment {
@@ -153,6 +153,8 @@ pub struct TextCue {
     pub end_frame: i64,
     pub text: String,
     pub style: TextStyle,
+    pub motion: Motion,
+    pub accent: [u8; 3],
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -162,6 +164,8 @@ pub struct RenderPlan {
     pub video: Vec<VideoSegment>,
     pub audio: Vec<AudioSegment>,
     pub texts: Vec<TextCue>,
+    /// sources with transparent parts
+    pub see_through: HashSet<Id>,
     /// audio tracks, first one keys the ducking
     pub tracks: Vec<TrackMix>,
     pub master: Master,
@@ -360,6 +364,15 @@ fn flatten(seq: &Sequence) -> Vec<Flat> {
 }
 
 pub fn plan(seq: &Sequence) -> RenderPlan {
+    plan_with(seq, HashSet::new())
+}
+
+/// The plan for a project: pictures stay visible behind transparent media.
+pub fn plan_in(seq: &Sequence, assets: &BTreeMap<Id, Asset>) -> RenderPlan {
+    plan_with(seq, assets.values().filter(|a| a.see_through()).map(|a| a.id).collect())
+}
+
+fn plan_with(seq: &Sequence, see_through: HashSet<Id>) -> RenderPlan {
     let fps = seq.frame_rate;
     let total = time_to_frame(seq.duration(), fps);
     let flats = flatten(seq);
@@ -409,7 +422,7 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
                     .collect(),
             })
             .collect();
-        if let Some(i) = layers.iter().rposition(|l| l.covers()) {
+        if let Some(i) = layers.iter().rposition(|l| l.covers() && !see_through.contains(&l.asset_id)) {
             layers.drain(..i);
         }
         let seg = VideoSegment {
@@ -481,8 +494,11 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
                 end_frame: time_to_frame(s.range.end(), fps),
                 text: s.text.clone(),
                 style: s.style,
+                motion: s.motion,
+                accent: s.accent,
             })
             .collect(),
+        see_through,
         tracks,
         master: seq.master,
     }

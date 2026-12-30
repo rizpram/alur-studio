@@ -37,6 +37,9 @@ pub struct MediaStream {
     pub rotation_deg: i32,
     #[serde(default)]
     pub color: Option<String>,
+    /// Pictures with transparent parts, which must show what is below.
+    #[serde(default)]
+    pub alpha: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,6 +80,9 @@ impl Asset {
     }
     pub fn duration(&self, kind: StreamKind) -> Option<Time> {
         self.stream(kind).map(|s| s.duration)
+    }
+    pub fn see_through(&self) -> bool {
+        self.stream(StreamKind::Video).is_some_and(|s| s.alpha)
     }
 }
 
@@ -227,6 +233,37 @@ pub enum TextStyle {
     Title,
     /// a name, with what is on the next lines smaller
     LowerThird,
+    /// bars from lines like `Jakarta: 45`; see `motion::chart`
+    Chart,
+    /// a large number, with what it counts on the next lines
+    Counter,
+}
+
+/// How a text comes in; see `motion` for which one suits which style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    #[default]
+    None,
+    Fade,
+    /// line by line from below
+    Rise,
+    /// from the left, the panel first
+    Slide,
+    /// letter by letter
+    Type,
+    /// word by word
+    Words,
+    /// all there, the word being said in the accent colour
+    Highlight,
+    /// bars grow, numbers count up
+    Grow,
+}
+
+pub const ACCENT: [u8; 3] = [0xf2, 0xb2, 0x33];
+
+fn accent() -> [u8; 3] {
+    ACCENT
 }
 
 /// Text on the timeline.
@@ -237,6 +274,18 @@ pub struct Subtitle {
     pub text: String,
     #[serde(default)]
     pub style: TextStyle,
+    #[serde(default)]
+    pub motion: Motion,
+    /// Colour of bars and of the word being said.
+    #[serde(default = "accent")]
+    pub accent: [u8; 3],
+}
+
+impl Subtitle {
+    /// A text that stands still.
+    pub fn still(range: TimeRange, text: String, style: TextStyle) -> Self {
+        Subtitle { id: new_id(), range, text, style, motion: Motion::None, accent: ACCENT }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

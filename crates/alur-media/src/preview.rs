@@ -242,7 +242,7 @@ impl Preview {
     }
 
     /// Blend a picture over `rgba`, moved, scaled and turned by `places`.
-    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[(Place, bool)], opacity: f32) {
+    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[(Place, bool)], opacity: f32, keyed: bool) {
         // from a pixel of the window back to a point of the picture:
         // u = m[0] x + m[1] y + m[2], v = m[3] x + m[4] y + m[5]
         let (cw, ch) = (self.canvas.0 as f64, self.canvas.1 as f64);
@@ -301,11 +301,19 @@ impl Preview {
                             let (x0, y0) = (u as usize, v as usize);
                             let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
                             let (tx, ty) = (u - x0 as f32, v - y0 as f32);
-                            for c in 0..3 {
+                            let mut col = [0.0f32; 4];
+                            for c in 0..if keyed { 4 } else { 3 } {
                                 let g = |x: usize, y: usize| p.data[(y * w + x) * 4 + c] as f32;
                                 let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
                                 let low = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
-                                let mut s = top + (low - top) * ty;
+                                col[c] = top + (low - top) * ty;
+                            }
+                            let a = if keyed { a * col[3] / 255.0 } else { a };
+                            if a <= 0.0 {
+                                continue;
+                            }
+                            for c in 0..3 {
+                                let mut s = col[c];
                                 if mode != Blend::Normal {
                                     s = mode.mix(px[c] as f32 / 255.0, s / 255.0) * 255.0;
                                 }
@@ -329,8 +337,9 @@ impl Preview {
             }
         }
         if self.text {
+            let fps = plan.frame_rate.to_f64();
             for cue in plan.texts.iter().filter(|c| k >= c.start_frame && k < c.end_frame) {
-                self.titles.draw(&mut out.rgba, self.width, self.height, cue);
+                self.titles.draw(&mut out.rgba, self.width, self.height, cue, k, fps);
             }
         }
         Ok(out)
@@ -359,12 +368,13 @@ impl Preview {
                     cube.apply_rgba(&mut p.data, p.size.0 as usize, 0);
                 }
             }
-            if l.covers() {
+            let clear = plan.see_through.contains(&l.asset_id);
+            if l.covers() && !clear {
                 // bars beside a picture of another shape hide what is below
                 out = self.black();
                 self.put(&mut out.rgba, &p);
             } else {
-                self.blend(&mut out.rgba, &p, &places, opacity);
+                self.blend(&mut out.rgba, &p, &places, opacity, clear);
             }
             out.asset = Some(l.asset_id);
             out.source_frame = Some(p.index);

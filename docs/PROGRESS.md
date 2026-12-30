@@ -152,3 +152,23 @@ Belum:
 Belum:
 
 * Kecepatan untuk compound clip, dan kelancaran putar mundur di Mac dan Windows.
+
+## Animasi teks, grafik, dan video transparan (dari main)
+
+* Teks bisa muncul pelan, naik per baris, geser dari kiri, diketik, muncul
+  kata demi kata, atau menyorot kata yang sedang diucapkan.
+* Grafik batang dan angka berjalan dibuat dari angka yang diketik.
+* "Buat animasi" di panel Klip (saat tidak ada klip terpilih) menggerakkan
+  semua teks yang masih diam dan memberi judul pada bagian Alur cerita. Teks
+  yang sudah diatur sendiri tidak diubah. Sekali Urungkan mengembalikan semua.
+* Video transparan ProRes 4444 dan WebM, misalnya hasil Remotion atau
+  HyperFrames, tampil di atas gambar lain. Video ini tidak dibuatkan proxy.
+* Remotion tidak dimasukkan ke aplikasi karena lisensinya; lihat ADR-0005.
+* Tes: 3 di core untuk angka dan grafik, 1 untuk animasi otomatis, 4 gambar
+  teks, 1 preview terhadap ekspor, dan 7 langkah uji klik.
+
+Belum:
+
+* Waktu tiap kata pada subtitle masih dikira-kira dari panjang katanya.
+* Animasi dari perintah teks, font lain, dan template buatan sendiri.
+* Dicoba di Mac dan Windows, dan dengan rekaman asli.

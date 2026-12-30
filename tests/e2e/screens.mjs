@@ -17,6 +17,8 @@ const put = (name, text) => { const p = path.join(OUT, name); fs.writeFileSync(p
 const script = put('naskah.md', '# Pembuka (5 detik)\nSalam dan topik\n# Cerita utama (6 detik)\n# Penutup\n');
 const srt = put('recorder.srt', '1\n00:00:02,000 --> 00:00:05,000\nSelamat pagi dari pelabuhan\n\n2\n00:00:10,000 --> 00:00:14,000\nNelayan berangkat sebelum subuh\n\n3\n00:00:20,000 --> 00:00:23,000\nHarga ikan turun lagi\n');
 const subs = put('subtitle.srt', '1\n00:00:01,000 --> 00:00:03,000\nPelabuhan pagi hari\n');
+const overlayFile = path.join(OUT, 'lapisan.mov');
+execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black@0:s=1280x720:r=25:d=2,format=rgba,drawbox=x=480:y=260:w=320:h=200:color=red@1:t=fill:replace=1', '-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', overlayFile]);
 let cube = 'LUT_3D_SIZE 2\n';
 for (let i = 0; i < 8; i += 1) cube += `${1 - (i & 1)} ${1 - ((i >> 1) & 1)} ${1 - ((i >> 2) & 1)}\n`;
 const lut = put('Balik.cube', cube);
@@ -318,6 +320,45 @@ try {
   record('Delete removes the text, the subtitle stays', (await state()).subtitles.length === 1);
   await b.keys(['Control', 'z']); await sleep(400);
   record('Undo brings it back', (await state()).subtitles.length === 2);
+  // moving texts
+  const picked = async (id, v) => { await b.execute((i, x) => { const e = document.getElementById(i); e.value = x; e.dispatchEvent(new Event('change')); }, id, v); await sleep(500); };
+  const shot = async () => { await until(() => b.execute(() => !inflight && pending === null && !draftBusy), 10000, 'picture'); return b.execute(() => { const c = document.getElementById('screen'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) >>> 0; return h; }); };
+  const strapId = words.id;
+  await b.execute((id) => { showTab('clip'); selectText(id); }, strapId);
+  await picked('text-motion', 'slide');
+  await seekTo(61); const early = await shot(); await seekTo(64); const later = await shot();
+  record('Name slides in: the picture differs from frame to frame', (await state()).subtitles.find((t) => t.id === strapId).motion === 'slide' && early !== later);
+  await picked('text-style', 'chart');
+  words = (await state()).subtitles.find((t) => t.id === strapId);
+  record('Changing to a chart gives rows to type over and lets them grow', words.style === 'chart' && words.motion === 'grow' && words.text.includes('Contoh A: 40'), JSON.stringify(words));
+  await b.execute(() => { const e = document.getElementById('text-body'); e.value = 'Penonton\nJakarta: tiga'; e.dispatchEvent(new Event('change')); }); await sleep(400);
+  record('A row without a number is refused with the line that needs one', (await text('#toast')).includes('Baris 2') && (await state()).subtitles.find((t) => t.id === strapId).text === words.text, await text('#toast'));
+  await b.execute(() => { const e = document.getElementById('text-body'); e.value = 'Penonton per kota\nJakarta: 45%\nBandung: 30%\nSurabaya: 25%'; e.dispatchEvent(new Event('change')); }); await sleep(400);
+  await picked('text-accent', '#5aa9e6'); await seekTo(80);
+  await b.saveScreenshot(path.join(OUT, '6-edit-grafik.png'));
+  await b.execute(() => { stop(); select(null); });
+  // a section with a text at its start gets no second one on top of it
+  const chartText = (await state()).subtitles.find((t) => t.id === strapId);
+  await b.execute((t) => call('set_text', { ...t, start: 100, end: 160 }), chartText); await sleep(400);
+  const beforeAuto = (await state()).subtitles;
+  await click('#auto-btn'); await sleep(600);
+  let autoTexts = (await state()).subtitles;
+  record('Automatic motion: every text moves, sections get titles', autoTexts.every((t) => t.motion !== 'none') && autoTexts.length > beforeAuto.length, `${await text('#toast')} ${JSON.stringify(autoTexts.map((t) => [t.style, t.motion, t.text]))}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-animasi-otomatis.png'));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys(['Control', 'z']); await sleep(400);
+  record('One undo takes all of it back', JSON.stringify((await state()).subtitles) === JSON.stringify(beforeAuto));
+  await b.execute((id) => selectText(id), strapId); await b.execute(() => document.getElementById('tl').focus()); await b.keys('Delete'); await sleep(400);
+  // transparent media, as Remotion and HyperFrames write it
+  await next([overlayFile]); await click('#import-btn');
+  await until(async () => (await state()).assets.some((a) => a.name === 'lapisan'), 10000, 'overlay');
+  const layer = (await state()).assets.find((a) => a.name === 'lapisan');
+  record('Transparent video is recognised and gets no proxy', layer.alpha && layer.proxy.state === 'none', JSON.stringify([layer.video, layer.proxy]));
+  await seekTo(10); const under = await mean('#screen');
+  await b.execute((id, v2) => window.__TAURI__.core.invoke('insert_asset', { assetId: id, atFrame: 0, videoTrack: v2, audioTrack: null, overwrite: true }), layer.id, tr(await state(), 'V2').id); await sleep(800);
+  await seekTo(11); const over = await mean('#screen');
+  record('The picture below stays visible around it', over.every((v, i) => Math.abs(v - under[i]) < 45) && String(over) !== String(under) && over.some((v) => v > 20), `${under} -> ${over}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-transparan.png'));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys(['Control', 'z']); await sleep(400);
   // loop In..Out
   await b.execute(() => { markIn = 40; markOut = 70; updateInOut(); setLoop(true); });
   await seekTo(40); await b.keys(' '); await sleep(3500);
