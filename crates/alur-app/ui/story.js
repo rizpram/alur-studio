@@ -156,6 +156,18 @@ function renderQuotes() {
   });
   renderWaitingThumbs();
 }
+// Recordings that can get a transcript. Left alone when nothing changed, so
+// an open list does not close.
+let recordings = '';
+function fillRecordings() {
+  const tr = $('tr-asset'), was = tr.value;
+  const list = S.assets.filter((x) => x.has_audio).map((a) => [a.id, a.transcript ? `${a.name}, ${a.transcript} baris` : `${a.name}, belum ada transkrip`]);
+  if (recordings === JSON.stringify(list)) return;
+  recordings = JSON.stringify(list);
+  tr.textContent = '';
+  for (const [id, text] of list) tr.append(el('option', { value: id, selected: id === was }, text));
+  $('tr-import').disabled = !list.length;
+}
 function setFinding(on) {
   finding = on;
   $('find-toggle').setAttribute('aria-pressed', String(on));
@@ -164,10 +176,7 @@ function setFinding(on) {
     const keep = $('find-section').value;
     $('find-section').textContent = '';
     sections().forEach((s, i) => $('find-section').append(el('option', { value: s.id, selected: s.id === keep }, `${i + 1} ${s.title}`)));
-    const tr = $('tr-asset'), was = tr.value;
-    tr.textContent = '';
-    for (const a of S.assets.filter((x) => x.has_audio)) tr.append(el('option', { value: a.id, selected: a.id === was }, a.transcript ? `${a.name}, ${a.transcript} baris` : `${a.name}, belum ada transkrip`));
-    $('tr-import').disabled = !tr.options.length;
+    fillRecordings();
     renderTranscribing();
   }
   renderQuotes();
@@ -295,6 +304,7 @@ for (const id of ['pause-min', 'pause-keep', 'pause-quiet']) $(id).addEventListe
 
 let storyHere = -2;
 function renderStory() {
+  if (finding) { fillRecordings(); renderTranscribing(); }
   if (ws !== 'story') return;
   loadTranscripts();
   if (rdEdit && !S.rundown.some((r) => r.id === rdEdit)) { rdEdit = null; $('rd-form').hidden = true; }

@@ -208,10 +208,13 @@ try {
   // offline, with the real model and real speech
   if (MODEL && process.env.SPEECH) {
     model = 'real';
+    await click('.screen-tab[data-ws="edit"]'); await sleep(300);
     await next([path.resolve(process.env.SPEECH)]); await click('#import-btn');
     await until(async () => (await state()).assets.length === 2, 20000, 'import speech');
     const id = (await state()).assets.find((a) => a.path.endsWith(path.basename(process.env.SPEECH)) || a.name.includes(path.basename(process.env.SPEECH, path.extname(process.env.SPEECH)))).id;
     const sent = seen.length;
+    await click('.screen-tab[data-ws="story"]'); await sleep(400);
+    if (!(await shown('#tr-make'))) await click('#find-toggle');
     await choose('#tr-asset', id); await click('#tr-make'); await click('input[name=tr-by][value=offline]'); await sleep(200);
     const t0 = Date.now();
     await click('#tr-send');
@@ -221,7 +224,7 @@ try {
     const end = (await state()).transcribing;
     record('Real speech becomes a transcript offline', end.state === 'done', `${end.message}, ${((Date.now() - t0) / 1000).toFixed(0)} s with the download`);
     await sleep(600);
-    record('The words are the ones spoken', /[a-z]{4}/.test(await text('#quote-list')), (await text('#quote-list')).replace(/\n/g, ' ').slice(0, 300));
+    record('The words are the ones spoken', (await text('#quote-list')).toLowerCase().includes('tumpah di atas tanggul'), (await text('#quote-list')).replace(/\n/g, ' ').slice(0, 300));
     record('Nothing went to Gemini', seen.length === sent);
     await shot('7-offline-selesai');
     await click('#tr-make'); await sleep(400);
