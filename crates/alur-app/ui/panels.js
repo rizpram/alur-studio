@@ -219,7 +219,7 @@ function renderInspector() {
   $('blend-note').hidden = !video;
   if (video) {
     renderPlace(cl, t);
-    const chroma = cl.chroma || { color: [0, 255, 0], similarity: 0.25, smoothness: 0.1 };
+    const chroma = cl.chroma || { color: [60, 160, 70], similarity: 0.15, smoothness: 0.08 };
     $('chroma-block').hidden = !!cl.compound;
     $('chroma-on').checked = !!cl.chroma;
     $('chroma-on').disabled = t.locked;

@@ -1676,6 +1676,62 @@ fn chroma_key_is_per_picture_clip_and_reaches_the_render_plan() {
 }
 
 #[test]
+fn a_key_stays_with_its_own_clip() {
+    use alur_core::look::{ChromaKey, Grade};
+    let mut fx = fixture();
+    let (v, _) = place_main(&mut fx);
+    let q = fx.seq;
+    let go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(q, Origin::User, c)).map(|_| ()).unwrap();
+    let key = Some(ChromaKey::default());
+    let clips = |fx: &Fx| seq(fx).track(fx.v1).unwrap().clips.clone();
+    // copying a correction neither adds nor removes a key, also on a compound
+    go(&mut fx, vec![Command::Blade { track_ids: None, at: s(10) }]);
+    let second = clips(&fx)[1].id;
+    let look = Grade { exposure: 1.0, ..Grade::default() };
+    go(&mut fx, vec![
+        Command::SetChromaKey { clip_id: v, key },
+        Command::SetClipGrade { clip_id: v, grade: Some(look) },
+        Command::CopyAttributes { from: v, to: vec![second] },
+    ]);
+    assert!(clips(&fx)[1].grade.is_some() && clips(&fx)[1].chroma.is_none());
+    go(&mut fx, vec![Command::CopyAttributes { from: second, to: vec![v] }]);
+    assert_eq!(clips(&fx)[0].chroma, key);
+    go(&mut fx, vec![Command::CompoundClip { clip_id: second, compound_id: new_id(), name: "x".into() }]);
+    let compound = clips(&fx)[1].id;
+    go(&mut fx, vec![Command::CopyAttributes { from: v, to: vec![compound] }]);
+    assert_eq!(clips(&fx)[1].chroma, None);
+
+    // switching a keyed part back to the first camera does not spread the key
+    let mut fx = fixture();
+    let (v, _) = place_main(&mut fx);
+    let q = fx.seq;
+    let go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(q, Origin::User, c)).map(|_| ()).unwrap();
+    let angle = |fx: &Fx, cam| Command::SelectAngle {
+        track_id: fx.v1,
+        range: TimeRange::from_bounds(s(5), s(12)),
+        sync_group: fx.group,
+        angle_asset: cam,
+    };
+    let mark = Command::SetMulticam { clip_id: v, sync_group: Some(fx.group) };
+    let to_b = angle(&fx, fx.cam_b);
+    go(&mut fx, vec![mark, to_b]);
+    let mid = clips(&fx)[1].id;
+    let to_a = angle(&fx, fx.cam_a);
+    go(&mut fx, vec![Command::SetChromaKey { clip_id: mid, key }, to_a]);
+    let got: Vec<_> = clips(&fx).iter().map(|c| (c.start, c.duration, c.chroma.is_some())).collect();
+    assert_eq!(got, [(s(0), s(5), false), (s(5), s(7), true), (s(12), s(8), false)]);
+}
+
+#[test]
+fn projects_without_a_key_still_open() {
+    let mut fx = fixture();
+    let (v, _) = place_main(&mut fx);
+    let mut json = serde_json::to_value(seq(&fx).clip(v).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("chroma").is_some());
+    assert_eq!(serde_json::from_value::<Clip>(json).unwrap().chroma, None);
+}
+
+#[test]
 fn speed_keeps_the_source_part_and_ripples_the_rest() {
     let mut fx = fixture();
     let (v, a) = place_main(&mut fx);

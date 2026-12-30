@@ -215,8 +215,11 @@ pub fn copy_attributes(
         let seq = s.editor.sequence(s.seq).ok_or(NO_PROJECT)?;
         let src = seq.clip(from).ok_or("Klip asal sudah tidak ada")?;
         if src.kind == StreamKind::Video {
-            let spot = src.place;
+            let (spot, key) = (src.place, src.chroma);
             for id in &to {
+                if seq.clip(*id).is_some_and(|c| c.nested.is_none()) {
+                    commands.push(Command::SetChromaKey { clip_id: *id, key });
+                }
                 commands.push(Command::SetClipPlace { clip_id: *id, place: spot, at: None });
                 if !src.keys.is_empty() {
                     commands.push(Command::SetPlaceKeys { clip_id: *id, keys: src.keys.clone(), linear: src.keys_linear });
@@ -300,6 +303,7 @@ pub fn freeze_frame(app: tauri::AppHandle, st: S, clip_id: Id, at: i64, frames: 
             Command::ShiftSource { clip_id: id, delta: source },
             Command::SetClipGrade { clip_id: id, grade: c.grade.clone() },
             Command::SetClipPlace { clip_id: id, place, at: None },
+            Command::SetChromaKey { clip_id: id, key: c.chroma },
         ]
     };
     commit(&app, "Tahan gambar", commands)

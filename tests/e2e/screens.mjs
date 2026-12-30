@@ -260,7 +260,7 @@ try {
   const chromaKeyed = (await spot()).chroma;
   record('Chroma key turns on for this picture clip', !!chromaKeyed && tr(await state(), 'A1').clips.every((c) => !c.chroma), JSON.stringify(chromaKeyed));
   await fill('#chroma-similarity', '40'); await b.keys('Tab'); await sleep(400);
-  record('Chroma similarity changes and is remembered', (await spot()).chroma.similarity === 0.4, String((await spot()).chroma.similarity));
+  record('Chroma similarity changes and is remembered', Math.abs((await spot()).chroma.similarity - 0.4) < 1e-6, String((await spot()).chroma.similarity));
   await click('#chroma-on'); await sleep(400);
   record('Chroma key can be removed again', (await spot()).chroma === null);
   await seekTo(cut.start); await click('#key-btn'); await sleep(400);
@@ -381,6 +381,35 @@ try {
   await go('mix');
   const ring = await b.execute(() => { const f = document.querySelector('.fader'); f.focus({ focusVisible: true }); const s = getComputedStyle(f); return s.outlineStyle + s.outlineWidth; });
   record('Custom fader shows its focus ring', ring === 'solid2px', ring);
+
+  // chroma key seen on the picture: a green screen on V2 over the cameras
+  await go('edit');
+  const green = path.join(media, 'hijau.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=0x3ca046:s=1280x720:r=25:d=4,format=gbrp,drawbox=x=480:y=300:w=320:h=420:color=0x808080:t=fill,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', '-colorspace', 'bt709', green]);
+  const had = (await state()).assets.length;
+  await next([green]); await click('#import-btn');
+  await until(async () => (await state()).assets.length === had + 1, 20000, 'green import');
+  const dot = async (x, y) => { await mean('#screen'); return b.execute((u, v) => { const c = document.getElementById('screen'); return [...c.getContext('2d').getImageData(Math.round(c.width * u), Math.round(c.height * v), 1, 1).data].slice(0, 3); }, x, y); };
+  const near = (p, q, tol = 14) => p.every((v, i) => Math.abs(v - q[i]) <= tol);
+  await seekTo(26); await sleep(400);
+  const below = await dot(0.1, 0.8);
+  await b.execute(() => call('insert_asset', { assetId: S.assets.find((x) => x.name === 'hijau').id, atFrame: 0, videoTrack: S.tracks.find((t) => t.name.startsWith('V2')).id, audioTrack: null, overwrite: true }));
+  await sleep(500); await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('V2')).clips[0].id));
+  await seekTo(25); await sleep(400);
+  const unkeyed = await dot(0.1, 0.8);
+  await click('#chroma-on'); await sleep(500); await seekTo(26);
+  const through = await dot(0.1, 0.8), person = await dot(0.5, 0.8);
+  record('Chroma key: the track below shows where the green was, the person stays', near(unkeyed, [60, 160, 70]) && !near(below, unkeyed) && near(through, below) && near(person, [128, 128, 128]), `${unkeyed} -> ${through}, below ${below}, person ${person}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-chroma.png'));
+  await seekTo(50); await click('#freeze-btn'); await sleep(600);
+  const held = tr(await state(), 'V2').clips.find((c) => c.speed === 0);
+  record('A held picture keeps the key', !!held && !!held.chroma, JSON.stringify(held && held.chroma));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys(['Control', 'z']); await sleep(400);
+  await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('V2')).clips[0].id));
+  await seekTo(10); await go('color'); await click('#copy-all'); await sleep(600);
+  st = await state();
+  record('Copying a correction to all clips leaves keys alone', !!tr(st, 'V2').clips[0].chroma && tr(st, 'V1').clips.every((c) => !c.chroma), await text('#toast'));
+  await go('mix');
   const errs = await errors();
   record('No script errors', errs.length === 0, JSON.stringify(errs));
 

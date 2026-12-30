@@ -532,6 +532,7 @@ fn join_multicam(seq: &mut Sequence, track_id: Id, group: Id) {
             && a.gain_db == b.gain_db
             && a.grade == b.grade
             && a.place == b.place
+            && a.chroma == b.chroma
             && a.keys.len() == b.keys.len()
             && a.keys.iter().zip(&b.keys).all(|(x, y)| x.place == y.place && x.time == y.time + a.duration)
             && a.keys_linear == b.keys_linear
@@ -1335,7 +1336,6 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 }
                 if c.kind == StreamKind::Video {
                     c.grade = src.grade.clone();
-                    c.chroma = src.chroma;
                 } else {
                     c.gain_db = src.gain_db;
                     // a shorter clip keeps its fades from overlapping

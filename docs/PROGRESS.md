@@ -170,6 +170,17 @@ Selesai:
   media `chroma_key_removes_the_key_colour_the_same_way_in_preview_and_export`;
   tiga langkah uji klik di `tests/e2e/screens.mjs`.
 
+Perbaikan setelah ditinjau (30 Desember 2026):
+
+* Matte dihitung dari warna asli sebelum koreksi warna, jadi saturasi 0 tidak
+  memunculkan lagi layar hijaunya.
+* Menyalin koreksi di Color tidak ikut membawa atau menghapus key.
+  Tempel setelan di Edit tetap menyalin key.
+* Gambar yang ditahan membawa key klipnya. Di multicam, key tidak menyebar ke
+  potongan sebelahnya.
+* Setelan awal menjadi hijau studio `#3ca046`, kemiripan 15, tepi halus 8.
+* Uji klik memeriksa piksel: latar menjadi gambar track bawah, orangnya tetap.
+
 Belum:
 
 * Spill suppression, key pada compound clip, footage layar hijau nyata,

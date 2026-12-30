@@ -86,6 +86,22 @@ struct Picture {
     index: i64,
 }
 
+/// Put the matte of `key` in the alpha of the picture.
+fn write_matte(p: &mut Picture, key: ChromaKey) {
+    let row = p.size.0 as usize * 4;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let part = (p.size.1 as usize).div_ceil(threads).max(1) * row;
+    std::thread::scope(|s| {
+        for chunk in p.data.chunks_mut(part) {
+            s.spawn(move || {
+                for px in chunk.chunks_mut(4) {
+                    px[3] = (chroma_matte(key, [px[0] as f32, px[1] as f32, px[2] as f32]) * 255.0 + 0.5) as u8;
+                }
+            });
+        }
+    });
+}
+
 /// Crop and mask of one place, tested per pixel of the window.
 struct Cut {
     /// window pixel to a point counted from the middle of the picture
@@ -266,7 +282,7 @@ impl Preview {
     }
 
     /// Blend a picture over `rgba`, moved, scaled and turned by `places`.
-    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[(Place, bool)], opacity: f32, key: Option<ChromaKey>) {
+    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[(Place, bool)], opacity: f32, keyed: bool) {
         // from a pixel of the window back to a point of the picture:
         // u = m[0] x + m[1] y + m[2], v = m[3] x + m[4] y + m[5]
         let (cw, ch) = (self.canvas.0 as f64, self.canvas.1 as f64);
@@ -325,14 +341,14 @@ impl Preview {
                             let (x0, y0) = (u as usize, v as usize);
                             let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
                             let (tx, ty) = (u - x0 as f32, v - y0 as f32);
-                            let mut col = [0.0f32; 3];
-                            for c in 0..3 {
+                            let mut col = [0.0f32; 4];
+                            for c in 0..if keyed { 4 } else { 3 } {
                                 let g = |x: usize, y: usize| p.data[(y * w + x) * 4 + c] as f32;
                                 let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
                                 let low = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
                                 col[c] = top + (low - top) * ty;
                             }
-                            let a = key.map_or(a, |k| a * chroma_matte(k, col));
+                            let a = if keyed { a * col[3] / 255.0 } else { a };
                             if a <= 0.0 {
                                 continue;
                             }
@@ -386,6 +402,10 @@ impl Preview {
             let zoom: f64 = l.places.iter().map(|p| p.keys.iter().map(|k| k.place.scale).fold(0.0, f32::max) as f64).product();
             let t = l.source_time(k - seg.start_frame, plan.frame_rate);
             let Some(mut p) = self.picture((l.asset_id, nth), t, zoom)? else { continue };
+            if let Some(key) = l.chroma {
+                // from the colours as filmed, so a correction cannot undo the key
+                write_matte(&mut p, key);
+            }
             if graded {
                 if let Some(cube) = self.grader.bake(&l.grades)? {
                     cube.apply_rgba(&mut p.data, p.size.0 as usize, 0);
@@ -396,7 +416,7 @@ impl Preview {
                 out = self.black();
                 self.put(&mut out.rgba, &p);
             } else {
-                self.blend(&mut out.rgba, &p, &places, opacity, l.chroma);
+                self.blend(&mut out.rgba, &p, &places, opacity, l.chroma.is_some());
             }
             out.asset = Some(l.asset_id);
             out.source_frame = Some(p.index);

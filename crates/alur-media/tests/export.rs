@@ -183,6 +183,36 @@ fn chroma_key_removes_the_key_colour_the_same_way_in_preview_and_export() {
 }
 
 #[test]
+fn a_correction_does_not_bring_the_key_colour_back() {
+    use alur_media::preview::{Preview, PreviewSource};
+    let fx = setup("keygrade");
+    let key = ChromaKey { color: [200, 60, 40], similarity: 0.3, smoothness: 0.1 };
+    let looks = [Grade { saturation: 0.0, ..Grade::default() }, Grade { exposure: -1.5, ..Grade::default() }];
+    let full = plan(fx.id).video[0].layers[0].clone();
+    let mut p = plan(fx.id);
+    p.video = looks
+        .into_iter()
+        .enumerate()
+        .map(|(i, g)| VideoSegment { start_frame: i as i64 * 10, frames: 10, layers: vec![Layer { chroma: Some(key), grades: vec![g], ..full.clone() }] })
+        .collect();
+    p.total_frames = 20;
+    p.audio.clear();
+    let out = fx.dir.join("keygrade.mp4");
+    let mut yes = |_| true;
+    export_with(&p, &fx.media, &settings(640, 360), &out, opt(&mut yes)).unwrap();
+    let mut pv = Preview::new(640, 360);
+    pv.set_source(fx.id, PreviewSource { path: fx.media[&fx.id].path.clone(), fps: Rational::int(25) });
+    for k in [5, 15] {
+        let f = pv.frame(&p, k).unwrap();
+        let at = |x: usize| { let i = (180 * 640 + x) * 4; [f.rgba[i] as i32, f.rgba[i + 1] as i32, f.rgba[i + 2] as i32] };
+        close(at(160), [0, 0, 0], 2);
+        assert!(at(480)[2] > 25, "the rest stays: {:?}", at(480));
+        close(colour(&out, k, 0.25), at(160), 6);
+        close(colour(&out, k, 0.75), at(480), 6);
+    }
+}
+
+#[test]
 fn placed_pictures_and_dissolves_blend() {
     use alur_core::look::{Blend, Mask, MaskShape, Place};
     use alur_core::render::Placed;

@@ -151,7 +151,7 @@ pub struct ChromaKey {
 
 impl Default for ChromaKey {
     fn default() -> Self {
-        ChromaKey { color: [0, 255, 0], similarity: 0.25, smoothness: 0.10 }
+        ChromaKey { color: [60, 160, 70], similarity: 0.15, smoothness: 0.08 }
     }
 }
 

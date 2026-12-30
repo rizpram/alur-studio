@@ -127,7 +127,7 @@ html.native .screen canvas { display: none; }
 .field.two { grid-template-columns: 94px 1fr 1fr; gap: 0 4px; }
 #clip-pane .field { margin-bottom: 4px; }
 #pl-reset { width: 100%; }
-#place-block > .field { grid-template-columns: 126px 1fr; }
+#place-block > .field, #chroma-block .field { grid-template-columns: 126px 1fr; }
 #place-block .field.two { grid-template-columns: 126px 1fr 1fr; }
 #mask-block { margin-bottom: 4px; }
 .keys-row { display: grid; grid-template-columns: auto 1fr auto; gap: 4px; margin: 8px 0 4px; }
