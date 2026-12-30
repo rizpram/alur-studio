@@ -578,6 +578,8 @@ function renderWork(w) {
   if (w && w.kind === 'relink') $('status-work').textContent = `Mencari: ${w.files.toLocaleString('id-ID')} file diperiksa`;
   if (w && w.kind === 'archive') $('status-work').textContent = `Membuat arsip: ${w.name}, ${bytes(w.done)} dari ${bytes(w.total)}`;
   if (w && w.kind === 'loudness') $('status-work').textContent = `Mengukur loudness, ${Math.floor(w.progress * 100)}%`;
+  if (w && w.kind === 'listen') $('status-work').textContent = `Mendengarkan ${w.name}, ${Math.floor(w.progress * 100)}%`;
+  if (w && w.kind === 'automix') $('status-work').textContent = `Menghitung mix, ${Math.floor(w.progress * 100)}%`;
   if (w && w.kind === 'sync') $('status-work').textContent = `Mencocokkan suara ${w.name}`;
   if (S && S.open) renderStatus();
 }

@@ -242,3 +242,27 @@ Belum:
 * Waktu tiap kata pada subtitle masih dikira-kira dari panjang katanya.
 * Animasi dari perintah teks, font lain, dan template buatan sendiri.
 * Dicoba di Mac dan Windows, dan dengan rekaman asli.
+
+## Potong dan mix otomatis
+
+* Potong otomatis (Story): ucapan dikenali di komputer pengguna dengan
+  `earshot` (MIT/Apache-2.0, tanpa file model). Bagian tanpa ucapan masuk
+  daftar dan digaris putus di timeline; tidak ada yang dipotong sebelum
+  pengguna memilih. Potong atau hanya belah, satu langkah Urungkan. Musik
+  latar bisa jalan terus.
+* Tepuk tangan, musik, dan suara lain hanya disebut, tidak pernah terpilih.
+  Ucapan di track lain, misalnya pertanyaan dari luar kamera, ikut dijaga.
+* Mix otomatis (Mix): volume klip diratakan, dialog diberi potong nada rendah
+  dan compressor, musik dan suasana turun di bawahnya, lalu master diukur
+  ulang sampai kena target. Isi musik hanya diatur loudness-nya.
+* Musik kini turun saat ada ucapan di semua track dialog, bukan hanya track
+  audio pertama.
+* Tes: 4 dengan ucapan Indonesia asli (FLEURS), 1 di core, 22 langkah uji klik.
+
+Belum:
+
+* Rekaman wawancara asli, Mac, dan Windows.
+* Dua pembicara di satu klip yang belum dibelah hanya diratakan compressor.
+* Musik keras tanpa ucapan di track bernama Dialog bisa dianggap ucapan. Musik
+  itu tetap aman, tapi bagian sunyi di dalamnya ikut terpilih di daftar.
+* Memotong kata pengisi dan pengulangan butuh waktu per kata dari transkrip.

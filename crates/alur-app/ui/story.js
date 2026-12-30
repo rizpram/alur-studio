@@ -234,46 +234,64 @@ $('tr-import').addEventListener('click', async () => {
   if (path && await call('import_transcript', { assetId: id, path })) { await loadTranscripts(); setFinding(true); }
 });
 
-// ---------- pauses ----------
+// ---------- stretches without speech ----------
 let pauses = null, pausesFor = null;
 function renderPauses() {
   const ul = $('pause-list');
   if (pauses && pausesFor !== S.revision) pauses = null;
   ul.textContent = '';
-  $('pause-cut').hidden = !pauses || !pauses.length;
+  $('pause-do').hidden = !pauses || !pauses.slices.length;
+  $('pause-music').hidden = $('pause-do').hidden || !pauses.music.length;
   $('pause-sum').textContent = '';
+  drawTimeline();
   if (!pauses) return;
-  if (!pauses.length) { $('pause-sum').textContent = 'Tidak ada jeda sepanjang itu.'; return; }
-  for (const p of pauses) {
+  if (!pauses.slices.length) { $('pause-sum').textContent = 'Tidak ada bagian tanpa ucapan sepanjang itu.'; return; }
+  for (const p of pauses.slices) {
     const c = el('input', { type: 'checkbox', checked: p.on });
     c.addEventListener('change', () => { p.on = c.checked; sumPauses(); });
     const n = beatAt(p.start);
     const go = el('button', { type: 'button', className: 'link', title: 'Lihat di timeline' }, `${n >= 0 ? `Bagian ${n + 1}, ` : ''}${tc(p.start)}`);
     go.addEventListener('click', (e) => { e.preventDefault(); stop(); seek(Math.max(0, p.start - Math.round(fpsNum()))); });
-    ul.append(el('li', {}, el('label', {}, c, go, el('span', { className: 'tnum muted' }, `${comma((p.end - p.start) / fpsNum())} dtk`))));
+    const row = el('label', {}, c, go, el('span', { className: 'tnum muted' }, `${comma((p.end - p.start) / fpsNum())} dtk`));
+    if (p.kind === 'sound') row.append(el('span', { className: 'kind' }, 'Ada suara: tepuk tangan, musik, atau suara lain'));
+    ul.append(el('li', {}, row));
   }
   sumPauses();
 }
 function sumPauses() {
-  const on = pauses.filter((p) => p.on), d = on.reduce((a, p) => a + p.end - p.start, 0);
-  $('pause-sum').textContent = on.length ? `${tc(S.duration_frames)} jadi ${tc(S.duration_frames - d)}.` : 'Pilih minimal satu jeda.';
-  $('pause-cut').disabled = !on.length;
+  const on = pauses.slices.filter((p) => p.on), d = on.reduce((a, p) => a + p.end - p.start, 0);
+  $('pause-sum').textContent = (pauses.no_speech ? 'Tidak terdengar ucapan di timeline ini, jadi tidak ada yang dipilih otomatis. ' : '')
+    + (on.length ? `${tc(S.duration_frames)} jadi ${tc(S.duration_frames - d)}.` : 'Pilih minimal satu bagian.');
+  $('pause-cut').disabled = $('pause-split').disabled = !on.length;
+  drawTimeline();
 }
 $('pause-find').addEventListener('click', async () => {
-  const min = parseFloat($('pause-min').value);
-  if (!(min >= 0.6)) { toast('Isi minimal 0,6 detik.'); return; }
+  const min = parseFloat($('pause-min').value), keep = parseFloat($('pause-keep').value);
+  if (!(min >= 0.6)) { toast('Isi jeda minimal 0,6 detik atau lebih.'); return; }
+  if (!(keep >= 0 && keep < min)) { toast('Sisa jeda harus lebih pendek dari jeda minimal.'); return; }
   $('pause-find').disabled = true;
-  const rev = S.revision;
-  const r = await call('find_pauses', { minS: min });
+  const r = await call('find_pauses', { options: { min_s: min, keep_s: keep, quiet_db: +$('pause-quiet').value } });
   $('pause-find').disabled = false;
   if (!r) return;
-  pauses = r.map((p) => ({ ...p, on: true })); pausesFor = rev;
+  // sounds are only shown: whether applause goes is up to the editor
+  for (const p of r.slices) p.on = p.kind === 'pause' && !r.no_speech;
+  pauses = r; pausesFor = r.revision;
   renderPauses();
 });
-$('pause-cut').addEventListener('click', async () => {
-  const n = pauses.filter((p) => p.on);
-  if (await call('cut_pauses', { ranges: n.map((p) => [p.start, p.end]) })) { toast(`${n.length} jeda dipotong. Urungkan mengembalikan semuanya.`, true); seek(playhead); }
-});
+async function applyPauses(split) {
+  const on = pauses.slices.filter((p) => p.on);
+  const steady = $('pause-steady').checked ? pauses.music : [];
+  if (!await call('cut_pauses', { ranges: on.map((p) => [p.start, p.end]), steady, split })) return;
+  toast(split ? `Klip dibelah di ${on.length} bagian. Urungkan untuk menyatukannya lagi.` : `${on.length} bagian dipotong. Urungkan mengembalikan semuanya.`, true);
+  seek(playhead);
+}
+$('pause-cut').addEventListener('click', () => applyPauses(false));
+$('pause-split').addEventListener('click', () => applyPauses(true));
+layoutParts.pauses = {
+  get: () => ({ min: $('pause-min').value, keep: $('pause-keep').value, quiet: $('pause-quiet').value }),
+  set: (v) => { if (v.min) $('pause-min').value = v.min; if (v.keep) $('pause-keep').value = v.keep; if ([...$('pause-quiet').options].some((o) => o.value === v.quiet)) $('pause-quiet').value = v.quiet; },
+};
+for (const id of ['pause-min', 'pause-keep', 'pause-quiet']) $(id).addEventListener('change', saveLayout);
 
 let storyHere = -2;
 function renderStory() {

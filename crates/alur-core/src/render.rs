@@ -144,6 +144,13 @@ pub struct AudioSegment {
     pub joined_out: bool,
 }
 
+impl AudioSegment {
+    /// Source time played `t` after the segment starts.
+    pub fn source_at(&self, t: Time) -> Time {
+        self.source_in + ramp_offset(&self.speed_keys, self.speed, t)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct TrackMix {
     pub index: usize,
@@ -172,7 +179,7 @@ pub struct RenderPlan {
     pub texts: Vec<TextCue>,
     /// sources with transparent parts
     pub see_through: HashSet<Id>,
-    /// audio tracks, first one keys the ducking
+    /// audio tracks
     pub tracks: Vec<TrackMix>,
     pub master: Master,
 }

@@ -9,8 +9,8 @@ shows only values it has measured.
 * **Story**: rundown typed or imported from TXT, MD or CSV, with a target per
   part; the timeline read back as quotes per part; word search in imported
   transcripts and "Tambahkan" puts the spoken part in its section; list of
-  parts without footage saved as a text file; long pauses found in the dialog
-  track and cut on all tracks as one undo step.
+  parts without footage saved as a text file; stretches without speech found on
+  this computer, listed for review and cut on all tracks as one undo step.
 * **Multicam**: up to four cameras matched to a master recording by sound, with
   the drift at start, middle and end; manual offset; one clip on the timeline
   whose camera is switched by click or 1 to 4, also during playback. The
@@ -21,7 +21,8 @@ shows only values it has measured.
   copy to the same camera or to every clip.
 * **Mix**: fader, pan, mute, solo and stereo meter per track and master; low
   cut, three-band EQ, compressor, ducking under the dialog track, limiter;
-  loudness (LUFS, range, true peak) measured on the finished mix.
+  loudness (LUFS, range, true peak) measured on the finished mix; one button
+  that levels speakers, puts music under them and reaches the target.
 * **Deliver**: several versions at once (H.264, H.265, ProRes, WAV per track,
   SRT), frame per aspect ratio, loudness target, checks before export with a
   link to the place to fix it, queue with progress and cancel. Export and

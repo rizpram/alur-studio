@@ -11,12 +11,14 @@ let mixTrack = null; // track id, or 'master'
 const meterCh = new Map(); // track index or 'master' -> { db, hold }
 
 function audioTracks() { return S.tracks.map((t, index) => ({ t, index })).filter((x) => x.t.kind === 'audio'); }
-function fxSummary(fx, first) {
+// tracks where someone speaks; the others drop under them
+function speaks(t) { const l = audioTracks(); return l.some((x) => x.t.fx.speech) ? t.fx.speech : l[0].t.id === t.id; }
+function fxSummary(fx, speech) {
   const out = [];
   if (fx.low_cut != null) out.push('Potong nada rendah');
   if (fx.eq) out.push('EQ');
   if (fx.compressor) out.push('Compressor');
-  if (fx.duck_db != null && !first) out.push('Turun saat dialog');
+  if (fx.duck_db != null && !speech) out.push('Turun saat dialog');
   return (out.join(', ') || 'Belum ada efek') + (fx.bypass && out.length ? ' (dilewati)' : '');
 }
 function fader(name, value, input, change) {
@@ -70,7 +72,7 @@ function renderStrips() {
     b.addEventListener('click', () => call('set_track', { trackId: t.id, [key]: !on }));
     return b;
   };
-  audioTracks().forEach(({ t, index }, i) => {
+  audioTracks().forEach(({ t, index }) => {
     const sp = t.name.indexOf(' ');
     const pan = el('input', { type: 'range', min: '-1', max: '1', step: '0.05', value: String(t.pan) });
     const panText = (v) => (Math.abs(v) < 0.025 ? 'Tengah' : `${v < 0 ? 'Kiri' : 'Kanan'} ${Math.round(Math.abs(v) * 100)}`);
@@ -81,7 +83,7 @@ function renderStrips() {
     pan.addEventListener('change', () => call('set_track_mix', { trackId: t.id, pan: +pan.value }));
     pan.addEventListener('dblclick', () => call('set_track_mix', { trackId: t.id, pan: 0 }));
     box.append(strip({
-      id: t.id, name: sp < 0 ? t.name : t.name.slice(sp + 1), short: sp < 0 ? '' : t.name.slice(0, sp), meter: index, gain: Math.max(FADER_MIN, Math.min(FADER_MAX, t.gain_db)), fx: fxSummary(t.fx, i === 0),
+      id: t.id, name: sp < 0 ? t.name : t.name.slice(sp + 1), short: sp < 0 ? '' : t.name.slice(0, sp), meter: index, gain: Math.max(FADER_MIN, Math.min(FADER_MAX, t.gain_db)), fx: fxSummary(t.fx, speaks(t)),
       pan: el('div', { className: 'ch-pan' }, side, pan),
       buttons: [flag(t, 'muted', 'M', t.muted, 'Bisukan'), flag(t, 'solo', 'S', t.solo, 'Dengar track ini saja')],
       input: (v) => setDraft({ op: 'set_track_mix', track_id: t.id, gain_db: v <= FADER_MIN ? -96 : v, pan: null, fx: null }),
@@ -175,7 +177,7 @@ function renderFx() {
       field('fx-thr', 'Ambang', -48, 0, 1, -18, c.threshold_db, (v) => `${v} dB`, (v) => ({ compressor: { ...c, threshold_db: v } })),
       field('fx-ratio', 'Rasio', 1, 12, 0.5, 3, c.ratio, (v) => `${comma(v)}:1`, (v) => ({ compressor: { ...c, ratio: v } })),
       field('fx-make', 'Tambah', 0, 18, 0.5, 0, c.makeup_db, db, (v) => ({ compressor: { ...c, makeup_db: v } }))));
-    if (i > 0) body.append(fxCheck(`Turun saat ${list[0].t.name} bersuara`, fx.duck_db != null, (on) => put({ duck_db: on ? 12 : null }),
+    if (!speaks(t)) body.append(fxCheck(`Turun saat ${list.filter((x) => speaks(x.t)).map((x) => x.t.name).join(', ')} bersuara`, fx.duck_db != null, (on) => put({ duck_db: on ? 12 : null }),
       field('fx-duck', 'Turun', 1, 30, 1, 12, fx.duck_db ?? 12, (v) => `${v} dB`, (v) => ({ duck_db: v }))));
   }
   if (focus >= 0) { const e = body.querySelectorAll('input')[focus]; if (e) e.focus({ preventScroll: true }); }
@@ -211,11 +213,54 @@ async function measureLoudness() {
 }
 $('loud-btn').addEventListener('click', measureLoudness);
 $('loud-target').addEventListener('change', () => { renderLoudness(); saveLayout(); });
-layoutParts.mix = { get: () => ({ target: $('loud-target').value }), set: (v) => { if ([...$('loud-target').options].some((o) => o.value === v.target)) $('loud-target').value = v.target; } };
+
+// ---------- automatic mix ----------
+const ROLES = [['speech', 'Dialog'], ['music', 'Musik'], ['ambience', 'Suasana'], ['off', 'Jangan ubah']];
+let mixRoles = {}, mixReport = null, mixing = false; // roles the user chose, by track id
+function renderAuto() {
+  const ul = $('mix-report');
+  if (mixReport && (mixReport.path !== S.path || !mixReport.tracks.every((r) => S.tracks.some((t) => t.id === r.track)))) mixReport = null;
+  const old = mixReport && mixReport.revision !== S.revision;
+  $('mix-auto').textContent = mixReport ? 'Mix ulang' : 'Mix otomatis';
+  $('mix-auto').disabled = mixing || !S.duration_frames;
+  $('mix-note').textContent = mixReport ? (mixReport.changed ? 'Isi track diganti. Tekan Mix ulang untuk memakainya.' : old ? 'Mix sudah diubah sejak dihitung.' : 'Semua angka bisa diubah di mixer. Urungkan mengembalikan mix sebelumnya.')
+    : $('mix-kind').value === 'music' ? 'Hanya menyamakan loudness ke target. Suara musiknya tidak diolah.'
+      : 'Menyamakan volume dialog, menurunkan musik saat ada yang bicara, lalu menuju target. EQ dan pan tetap.';
+  ul.textContent = '';
+  for (const r of mixReport ? mixReport.tracks : []) {
+    const t = S.tracks.find((x) => x.id === r.track);
+    const pickRole = el('select', { disabled: t.locked }, ...ROLES.map(([v, n]) => el('option', { value: v, selected: v === (mixRoles[t.id] || r.role) }, n)));
+    pickRole.setAttribute('aria-label', `Isi ${t.name}`);
+    pickRole.addEventListener('change', () => { mixRoles[t.id] = pickRole.value; mixReport.changed = true; renderAuto(); saveLayout(); });
+    const did = [];
+    if (r.clips) did.push(Math.abs(r.clips[0] - r.clips[1]) < 0.1 ? `Klip ${signed(r.clips[0], 1)} dB` : `Klip ${signed(r.clips[0], 1)} sampai ${signed(r.clips[1], 1)} dB`);
+    if (r.role !== 'off' && r.gain_db) did.push(`fader ${signed(r.gain_db, 1)} dB`);
+    if (r.role !== 'off' && r.duck_db != null) did.push(`turun ${r.duck_db} dB saat ada yang bicara`);
+    ul.append(el('li', {}, el('b', {}, t.name), pickRole, el('p', { className: 'muted' }, t.locked ? 'Terkunci, tidak diubah' : r.role === 'off' ? 'Tidak diubah' : did.join(', '))));
+  }
+}
+$('mix-auto').addEventListener('click', async () => {
+  mixing = true; renderAuto();
+  const r = await call('auto_mix', { kind: $('mix-kind').value, target: +$('loud-target').value, roles: mixRoles });
+  mixing = false;
+  if (r) {
+    mixReport = { tracks: r.auto_mix, revision: r.revision, path: r.path };
+    toast(`Mix selesai, ${lufs(r.loudness.result.integrated)}. Urungkan mengembalikan mix sebelumnya.`, true);
+  }
+  renderAuto();
+});
+$('mix-kind').addEventListener('change', () => { if (mixReport) mixReport.changed = true; renderAuto(); saveLayout(); });
+layoutParts.mix = {
+  get: () => ({ target: $('loud-target').value, kind: $('mix-kind').value, roles: mixRoles }),
+  set: (v) => {
+    for (const [id, x] of [['loud-target', v.target], ['mix-kind', v.kind]]) if ([...$(id).options].some((o) => o.value === x)) $(id).value = x;
+    mixRoles = v.roles || {};
+  },
+};
 
 function renderMix() {
   const ids = audioTracks().map((x) => x.t.id);
   if (mixTrack !== 'master' && !ids.includes(mixTrack)) mixTrack = ids[0] || 'master';
-  renderStrips(); renderFx(); renderLoudness();
+  renderStrips(); renderFx(); renderLoudness(); renderAuto();
 }
 screens.mix.render = renderMix;

@@ -96,6 +96,14 @@ pub enum Command {
     RippleDelete {
         range: TimeRange,
     },
+    /// Ripple out several ranges at once. On the `steady` tracks a clip that
+    /// plays through a whole range is not cut there: it plays on and ends
+    /// earlier, so music does not jump at every pause taken out.
+    CutRanges {
+        ranges: Vec<TimeRange>,
+        #[serde(default)]
+        steady: Vec<Id>,
+    },
     DeleteClip {
         clip_id: Id,
         ripple: bool,
@@ -271,6 +279,7 @@ impl Command {
             Command::Slide { .. } => "slide",
             Command::Replace { .. } => "replace",
             Command::RippleDelete { .. } => "ripple_delete",
+            Command::CutRanges { .. } => "cut_ranges",
             Command::DeleteClip { .. } => "delete_clip",
             Command::SetClipGain { .. } => "set_clip_gain",
             Command::SetClipFades { .. } => "set_clip_fades",
@@ -731,6 +740,37 @@ fn ripple_delete_metadata(seq: &mut Sequence, r: &TimeRange) {
         .collect();
 }
 
+fn ripple_delete(seq: &mut Sequence, r: TimeRange, steady: &[Id], ai: bool) -> EditResult {
+    check_frame(r.start, seq)?;
+    check_frame(r.duration, seq)?;
+    if r.duration <= Rational::ZERO {
+        return Err(EditError::InvalidDuration);
+    }
+    if ai {
+        check_locks(seq, r)?;
+    }
+    check_ripple_locked(seq, r.start)?;
+    let mut lm = HashMap::new();
+    for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+        let over = t
+            .clips
+            .iter_mut()
+            .find(|c| c.start <= r.start && r.end() <= c.end() && r.duration < c.duration)
+            .filter(|c| c.link.is_none() && steady.contains(&t.id));
+        match over {
+            Some(c) => {
+                c.duration = c.duration - r.duration;
+                c.fade_in = c.fade_in.min(c.duration);
+                c.fade_out = c.fade_out.min(c.duration - c.fade_in);
+            }
+            None => remove_range_on_track(t, r, &mut lm),
+        }
+        shift_track(t, r.end(), -r.duration, &[]);
+    }
+    ripple_delete_metadata(seq, &r);
+    Ok(())
+}
+
 /// Every unlocked track will be rippled from `from`; a locked track with
 /// material at/after `from` would drift out of sync, so refuse.
 fn check_ripple_locked(seq: &Sequence, from: Time) -> EditResult {
@@ -1161,22 +1201,17 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             check_clips(seq, ctx, &touched)?;
         }
-        Command::RippleDelete { range } => {
-            check_frame(range.start, seq)?;
-            check_frame(range.duration, seq)?;
-            if range.duration <= Rational::ZERO {
+        Command::RippleDelete { range } => ripple_delete(seq, *range, &[], ai)?,
+        Command::CutRanges { ranges, steady } => {
+            let mut ranges = ranges.clone();
+            ranges.sort_by_key(|r| r.start);
+            if ranges.is_empty() || ranges.windows(2).any(|w| w[0].end() > w[1].start) {
                 return Err(EditError::InvalidDuration);
             }
-            if ai {
-                check_locks(seq, *range)?;
+            // from the back, so earlier positions stay valid
+            for r in ranges.iter().rev() {
+                ripple_delete(seq, *r, steady, ai)?;
             }
-            check_ripple_locked(seq, range.start)?;
-            let mut lm = HashMap::new();
-            for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
-                remove_range_on_track(t, *range, &mut lm);
-                shift_track(t, range.end(), -range.duration, &[]);
-            }
-            ripple_delete_metadata(seq, range);
         }
         Command::DeleteClip { clip_id, ripple } => {
             let group = link_group(seq, *clip_id)?;

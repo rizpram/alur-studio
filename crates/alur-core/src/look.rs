@@ -327,8 +327,11 @@ pub struct TrackFx {
     pub low_cut: Option<f32>,
     pub eq: Option<Eq>,
     pub compressor: Option<Compressor>,
-    /// dB this track drops while the first audio track is speaking
+    /// dB this track drops while someone speaks
     pub duck_db: Option<f32>,
+    /// someone speaks on this track, so others drop under it; without any
+    /// such track the first audio track counts
+    pub speech: bool,
 }
 
 /// Low shelf 120 Hz, bell 2.5 kHz, high shelf 8 kHz; gains in dB.

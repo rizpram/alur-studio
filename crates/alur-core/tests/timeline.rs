@@ -1740,7 +1740,7 @@ fn speed_keeps_the_source_part_and_ripples_the_rest() {
     let (v, a) = place_main(&mut fx);
     let id = |fx: &Fx| fx.ed.sequence(fx.seq).unwrap().clone();
     let seq = fx.seq;
-    let mut go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(seq, Origin::User, c)).map(|_| ());
+    let go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(seq, Origin::User, c)).map(|_| ());
     let whole = id(&fx).clip(v).unwrap().clone();
     go(&mut fx, vec![Command::Blade { at: whole.start + s(4), track_ids: None }]).unwrap();
     let part = id(&fx).clip(v).unwrap().source_range();
@@ -1898,4 +1898,46 @@ fn automatic_motion_moves_still_texts_and_titles_the_sections_in_one_step() {
     assert_eq!((again.moved, again.titles), (0, 0));
     fx.ed.undo().unwrap();
     assert_eq!(fx.ed.sequence(fx.seq).unwrap().subtitles, before);
+}
+
+#[test]
+fn pauses_come_out_together_and_music_plays_on() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let (music, before_len) = (new_id(), seq(&fx).duration());
+    let clip = new_id();
+    let song = *fx.ed.project.assets.keys().next().unwrap();
+    fx.ed
+        .commit(tx(
+            fx.seq,
+            Origin::User,
+            vec![
+                Command::AddTrack { track_id: music, name: "A3 Musik".into(), kind: StreamKind::Audio },
+                Command::PlaceClips {
+                    clips: vec![ClipSpec { clip_id: clip, track_id: music, asset_id: song, kind: StreamKind::Audio, source_in: s(0) }],
+                    at: s(0),
+                    duration: s(10),
+                    mode: PlaceMode::Overwrite,
+                },
+                Command::SetClipFades { clip_id: clip, fade_in: s(0), fade_out: s(2) },
+            ],
+        ))
+        .unwrap();
+    let before = seq(&fx).clone();
+    let ranges = vec![TimeRange::new(s(5), s(1)), TimeRange::new(s(2), s(1))];
+    let cut = |ranges, steady| Command::CutRanges { ranges, steady };
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![cut(ranges.clone(), vec![music])])).unwrap();
+    let after = seq(&fx);
+    let m = &after.track(music).unwrap().clips;
+    assert_eq!((m.len(), m[0].source_in, m[0].duration, m[0].fade_out), (1, s(0), s(8), s(2)));
+    let spoken = after.tracks.iter().find(|t| t.id != music && !t.clips.is_empty()).unwrap();
+    assert!(spoken.clips.len() >= 3, "the speech itself is cut");
+    assert_eq!(after.duration(), before_len.max(s(10)) - s(2));
+    fx.ed.undo().unwrap();
+    assert!(same_content(seq(&fx), &before));
+    // without it the music is cut like everything else
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![cut(ranges, vec![])])).unwrap();
+    assert_eq!(seq(&fx).track(music).unwrap().clips.len(), 3);
+    let overlapping = vec![TimeRange::new(s(1), s(2)), TimeRange::new(s(2), s(2))];
+    assert!(fx.ed.commit(tx(fx.seq, Origin::User, vec![cut(overlapping, vec![])])).is_err());
 }
