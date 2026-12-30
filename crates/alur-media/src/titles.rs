@@ -8,6 +8,7 @@ use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont};
 use alur_core::model::{Motion, TextStyle};
 use alur_core::motion::{chart, spoken, Number};
 use alur_core::render::TextCue;
+use alur_core::safe;
 use std::collections::HashMap;
 
 const SEMI: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-SemiBold.ttf");
@@ -103,14 +104,17 @@ fn draw(cue: &TextCue, fw: u32, fh: u32) -> Option<Overlay> {
     let bold = FontRef::try_from_slice(BOLD).expect("bundled font");
     let (w, h) = (fw as f32, fh as f32);
     let unit = w.min(h);
+    let phone = safe::applies(fw, fh);
     let base = match cue.style {
-        TextStyle::Caption => unit * 0.052,
+        // read at arm's length, from a screen a few centimetres wide
+        TextStyle::Caption => unit * if phone { 0.062 } else { 0.052 },
         TextStyle::Title => unit * 0.11,
         TextStyle::LowerThird => unit * 0.06,
         TextStyle::Chart => return None,
         TextStyle::Counter => unit * 0.2,
     };
-    let max = w * if cue.style == TextStyle::LowerThird { 0.7 } else { 0.84 };
+    // the panel around the text has to fit in as well
+    let max = if phone { w * safe::TEXT_WIDTH - base * 0.64 } else { w * if cue.style == TextStyle::LowerThird { 0.7 } else { 0.84 } };
     let mut lines: Vec<Line> = vec![];
     for (i, part) in cue.text.trim().lines().enumerate() {
         // a name is bold, what is under it smaller
@@ -135,11 +139,12 @@ fn draw(cue: &TextCue, fw: u32, fh: u32) -> Option<Overlay> {
     let (bw, bh) = (bw.min(fw as usize), bh.min(fh as usize));
     // clear of the buttons phones draw at the bottom; a name stays above two
     // lines of subtitle
-    let bottom = if h > w { 0.78 } else { 0.93 };
+    let bottom = if phone { safe::TEXT_BOTTOM } else { 0.93 };
+    let middle = if phone { safe::TEXT_MIDDLE } else { 0.5 };
     let (x, y) = match cue.style {
-        TextStyle::Title | TextStyle::Counter | TextStyle::Chart => ((w - bw as f32) / 2.0, (h - bh as f32) / 2.0),
+        TextStyle::Title | TextStyle::Counter | TextStyle::Chart => ((w - bw as f32) / 2.0, h * middle - bh as f32 / 2.0),
         TextStyle::Caption => ((w - bw as f32) / 2.0, h * bottom - bh as f32),
-        TextStyle::LowerThird => (w * 0.07, h * if h > w { 0.66 } else { 0.75 } - bh as f32),
+        TextStyle::LowerThird => (w * if phone { (1.0 - safe::TEXT_WIDTH) / 2.0 } else { 0.07 }, h * if phone { bottom - 0.155 } else { 0.75 } - bh as f32),
     };
     let mut o = Overlay { x: x.max(0.0) as usize, y: y.max(0.0) as usize, w: bw, ink: vec![0; bw * bh], shade: vec![0; bw * bh], cells: vec![] };
     let mut top = pad;
@@ -433,9 +438,11 @@ fn draw_chart(rgba: &mut [u8], w: u32, h: u32, cue: &TextCue, k: i64, fps: f64) 
     // heights in units of the letter size, so many rows shrink together
     let (pad, head, row) = (0.9, if c.heading.is_some() { 2.1 } else { 0.0 }, 2.25);
     let tall = pad * 2.0 + head + row * rows - 0.4;
-    let size = (unit * 0.05).min(hf * 0.8 / tall);
-    let wide = (unit * 1.2).min(wf * 0.86);
-    let (x0, y0) = ((wf - wide) / 2.0, (hf - tall * size) / 2.0);
+    let size = (unit * 0.05).min(hf * if safe::applies(w, h) { 0.48 } else { 0.8 } / tall);
+    let phone = safe::applies(w, h);
+    let wide = (unit * 1.2).min(wf * if phone { safe::TEXT_WIDTH } else { 0.86 });
+    let middle = if phone { safe::TEXT_MIDDLE } else { 0.5 };
+    let (x0, y0) = ((wf - wide) / 2.0, (hf * middle - tall * size / 2.0).max(0.0));
     let left = if grow { clock.leaving(fps) } else { 1.0 };
     let show = if grow { clock.way(0.0, 0.3) * left } else { 1.0 };
     let to = (w as usize, h as usize);
@@ -537,6 +544,24 @@ mod tests {
             }
         }
         assert!(draw(&cue("  ", TextStyle::Title), 640, 360).is_none());
+    }
+
+    #[test]
+    fn text_on_a_phone_is_clear_of_the_buttons_of_every_app() {
+        let long = "Nelayan berangkat sebelum subuh dan pulang ketika pasar";
+        for style in [TextStyle::Caption, TextStyle::Title, TextStyle::LowerThird, TextStyle::Counter] {
+            let text = if style == TextStyle::Counter { "1.250.000\nliter solar" } else { long };
+            let o = draw(&cue(text, style), 1080, 1920).unwrap();
+            let (r, b) = (o.x + o.w, o.y + o.ink.len() / o.w);
+            for a in safe::AREAS {
+                let right = a.right.max(a.column.map_or(0.0, |c| c.0));
+                assert!(o.x as f32 >= a.left * 1080.0 - 1.0 && r as f32 <= (1.0 - right) * 1080.0 + 1.0, "{style:?} {}: {} to {r}", a.id, o.x);
+                assert!(o.y as f32 >= a.top * 1920.0 && b as f32 <= (1.0 - a.bottom) * 1920.0 + 1.0, "{style:?} {}: {} to {b}", a.id, o.y);
+            }
+        }
+        // three lines of subtitle stay below a name
+        let (name, said) = (draw(&cue("Rina\nNelayan", TextStyle::LowerThird), 1080, 1920).unwrap(), draw(&cue(long, TextStyle::Caption), 1080, 1920).unwrap());
+        assert!(name.y + name.ink.len() / name.w <= said.y);
     }
 
     #[test]

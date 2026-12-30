@@ -1,6 +1,7 @@
 //! Transactions, revisions and undo/redo.
 
 use crate::edit::{apply, check_invariants, Command, Ctx, EditError, Origin};
+use crate::look::Fit;
 use crate::model::{new_id, Id, Project, Sequence, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +24,8 @@ pub enum TxError {
         name: &'static str,
         source: EditError,
     },
+    #[error("a project needs at least one sequence")]
+    LastSequence,
     #[error("nothing to undo")]
     NothingToUndo,
     #[error("nothing to redo")]
@@ -44,8 +47,9 @@ pub enum SnapshotError {
 struct Entry {
     sequence_id: Id,
     label: String,
-    before: Sequence,
-    after: Sequence,
+    /// `None`: the sequence did not exist
+    before: Option<Sequence>,
+    after: Option<Sequence>,
 }
 
 /// Owns the project and its edit history. All sequence changes go through
@@ -54,6 +58,7 @@ pub struct Editor {
     pub project: Project,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    touched: Option<Id>,
     /// Committed transactions not yet in a saved manifest (for the journal).
     pub pending_journal: Vec<Transaction>,
 }
@@ -64,6 +69,7 @@ impl Editor {
             project,
             undo: vec![],
             redo: vec![],
+            touched: None,
             pending_journal: vec![],
         }
     }
@@ -108,8 +114,8 @@ impl Editor {
         self.undo.push(Entry {
             sequence_id: tx.sequence_id,
             label: tx.label.clone(),
-            before,
-            after: next.clone(),
+            before: Some(before),
+            after: Some(next.clone()),
         });
         self.redo.clear();
         self.pending_journal.push(tx);
@@ -120,10 +126,7 @@ impl Editor {
     /// so that proposals computed against any earlier state become stale.
     pub fn undo(&mut self) -> Result<String, TxError> {
         let e = self.undo.pop().ok_or(TxError::NothingToUndo)?;
-        let seq = self.project.sequences.get_mut(&e.sequence_id).unwrap();
-        let rev = seq.revision + 1;
-        *seq = e.before.clone();
-        seq.revision = rev;
+        self.put(e.sequence_id, e.before.clone());
         let label = e.label.clone();
         self.redo.push(e);
         Ok(label)
@@ -131,13 +134,61 @@ impl Editor {
 
     pub fn redo(&mut self) -> Result<String, TxError> {
         let e = self.redo.pop().ok_or(TxError::NothingToRedo)?;
-        let seq = self.project.sequences.get_mut(&e.sequence_id).unwrap();
-        let rev = seq.revision + 1;
-        *seq = e.after.clone();
-        seq.revision = rev;
+        self.put(e.sequence_id, e.after.clone());
         let label = e.label.clone();
         self.undo.push(e);
         Ok(label)
+    }
+
+    fn put(&mut self, id: Id, content: Option<Sequence>) {
+        let now = self.project.sequences.remove(&id).map_or(0, |s| s.revision);
+        if let Some(mut s) = content {
+            s.revision = s.revision.max(now) + 1;
+            self.project.sequences.insert(id, s);
+        }
+        self.touched = Some(id);
+    }
+
+    /// The sequence the last undo or redo changed; it may be gone now.
+    pub fn touched(&self) -> Option<Id> {
+        self.touched
+    }
+
+    /// A copy of a sequence in another shape; the original stays as it is.
+    /// Undoing takes the copy away. Like a restored snapshot this is not a
+    /// journaled transaction: the caller must save the whole manifest.
+    pub fn copy_in_shape(&mut self, from: Id, name: &str, (width, height): (u32, u32), fit: Fit) -> Result<Id, TxError> {
+        let command = Command::SetFrame { width, height, fit };
+        let tx = Transaction { sequence_id: from, label: String::new(), origin: Origin::User, commands: vec![command] };
+        let mut seq = self.check(&tx)?;
+        seq.id = new_id();
+        seq.name = self.free_name(name);
+        seq.revision += 1;
+        let id = seq.id;
+        self.project.sequences.insert(id, seq.clone());
+        self.undo.push(Entry { sequence_id: id, label: format!("Buat {}", seq.name), before: None, after: Some(seq) });
+        self.redo.clear();
+        Ok(id)
+    }
+
+    fn free_name(&self, name: &str) -> String {
+        let taken = |n: &str| self.project.sequences.values().any(|s| s.name == n);
+        let more = (2..).map(|i| format!("{name} ({i})"));
+        std::iter::once(name.to_string()).chain(more).find(|n| !taken(n)).unwrap()
+    }
+
+    /// Undoable; the caller must save the whole manifest.
+    pub fn remove_sequence(&mut self, id: Id) -> Result<(), TxError> {
+        if !self.project.sequences.contains_key(&id) {
+            return Err(TxError::SequenceNotFound(id));
+        }
+        if self.project.sequences.len() == 1 {
+            return Err(TxError::LastSequence);
+        }
+        let seq = self.project.sequences.remove(&id);
+        self.undo.push(Entry { sequence_id: id, label: "Hapus sequence".into(), before: seq, after: None });
+        self.redo.clear();
+        Ok(())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -233,8 +284,8 @@ impl Editor {
         self.undo.push(Entry {
             sequence_id: snap.sequence_id,
             label: format!("Pulihkan snapshot \"{}\"", snap.name),
-            before,
-            after: next,
+            before: Some(before),
+            after: Some(next),
         });
         self.redo.clear();
         Ok(self.project.sequences[&snap.sequence_id].revision)

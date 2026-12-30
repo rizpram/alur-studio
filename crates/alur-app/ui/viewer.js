@@ -56,7 +56,7 @@ function requestFrame(k) {
     const w = +r.headers.get('X-Width'), h = +r.headers.get('X-Height');
     const buf = await r.arrayBuffer();
     if (w && h && buf.byteLength === w * h * 4) {
-      if (screenCanvas.width !== w) { screenCanvas.width = w; screenCanvas.height = h; }
+      if (screenCanvas.width !== w || screenCanvas.height !== h) { screenCanvas.width = w; screenCanvas.height = h; }
       sctx.putImageData(new ImageData(new Uint8ClampedArray(buf), w, h), 0, 0);
     }
     fetchMs.push(performance.now() - t0);
@@ -146,7 +146,8 @@ function stop() {
   playheadMoved();
   drawTimeline(); // film strips load only while stopped
   const pq = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.round((s.length - 1) * p))] : null; };
-  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? 1280 : screenCanvas.width, height: nativeViewer ? 720 : screenCanvas.height, fetch_ms_p50: pq(fetchMs, 0.5), fetch_ms_p95: pq(fetchMs, 0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95), audio_clock: audioClock, audio_underruns: audioPos ? audioPos.underruns : null, meter_peak_db: ((h) => (Number.isFinite(h) ? h : null))(Math.max(-Infinity, ...((meterCh.get('master') || {}).hold || []))) } });
+  const px = 720 / Math.min(...S.size);
+  invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? Math.round(S.size[0] * px) : screenCanvas.width, height: nativeViewer ? Math.round(S.size[1] * px) : screenCanvas.height, fetch_ms_p50: pq(fetchMs, 0.5), fetch_ms_p95: pq(fetchMs, 0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95), audio_clock: audioClock, audio_underruns: audioPos ? audioPos.underruns : null, meter_peak_db: ((h) => (Number.isFinite(h) ? h : null))(Math.max(-Infinity, ...((meterCh.get('master') || {}).hold || []))) } });
 }
 function tick() {
   if (!playing) return;

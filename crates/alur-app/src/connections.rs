@@ -1,9 +1,12 @@
 //! AI connections: names and choices in a small file of the app, secrets in
 //! the credential store of the system (Keychain, Credential Manager). They
 //! belong to the person, not to a project, and never reach the page or a log.
+//! Transcripts are also made here: through a connection, or offline with
+//! Whisper, whose model file is fetched the first time.
 
 use crate::*;
 use alur_media::speech::{Fail, Gemini, DEFAULT_MODEL, GEMINI};
+use alur_media::whisper::{self, TURBO};
 use serde::Deserialize;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -33,6 +36,9 @@ pub struct Book {
     /// connection each task uses
     #[serde(default)]
     pub transcribe: Option<Id>,
+    /// the last transcript was made on this computer
+    #[serde(default)]
+    pub offline: Option<bool>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -101,8 +107,26 @@ fn write(app: &tauri::AppHandle, b: &Book) -> Result<(), String> {
     std::fs::rename(&tmp, &f).map_err(err)
 }
 
-fn listing(b: &Book) -> Value {
+/// Where the model lives: large, and useless on another computer, so not in
+/// the settings folder that Windows may carry along.
+fn models(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(err)?.join("models"))
+}
+
+/// The address of the model file; tests may point it at this computer only.
+fn model_url() -> String {
+    std::env::var("ALUR_WHISPER_URL").ok().filter(|u| u.starts_with("http://127.0.0.1:")).unwrap_or_else(|| TURBO.url.into())
+}
+
+fn listing(app: &tauri::AppHandle, b: &Book) -> Value {
+    let dir = models(app).ok();
     json!({
+        "offline": {
+            "last": b.offline,
+            "ready": dir.as_ref().is_some_and(|d| TURBO.at(d).is_some()),
+            "begun": dir.as_ref().map_or(0, |d| TURBO.begun(d)),
+            "bytes": TURBO.bytes,
+        },
         "kept": secrets::KEPT,
         "transcribe": b.transcribe,
         "list": b.list.iter().map(|c| json!({
@@ -130,7 +154,7 @@ pub fn for_transcripts(app: &tauri::AppHandle) -> Result<(Gemini, String), Strin
 
 #[tauri::command(async)]
 pub fn connections(app: tauri::AppHandle) -> Result<Value, String> {
-    Ok(listing(&book(&app)?))
+    Ok(listing(&app, &book(&app)?))
 }
 
 #[tauri::command(async)]
@@ -175,7 +199,7 @@ pub fn save_connection(app: tauri::AppHandle, id: Option<Id>, name: String, prov
         b.transcribe = Some(id);
     }
     write(&app, &b)?;
-    Ok(listing(&b))
+    Ok(listing(&app, &b))
 }
 
 #[tauri::command(async)]
@@ -188,7 +212,7 @@ pub fn remove_connection(app: tauri::AppHandle, id: Id) -> Result<Value, String>
         b.transcribe = b.list.iter().find(|c| c.provider == "gemini").map(|c| c.id);
     }
     write(&app, &b)?;
-    Ok(listing(&b))
+    Ok(listing(&app, &b))
 }
 
 /// Which connection, and optionally which model, transcripts go through.
@@ -205,7 +229,7 @@ pub fn use_connection(app: tauri::AppHandle, id: Id, model: Option<String>) -> R
     }
     b.transcribe = Some(id);
     write(&app, &b)?;
-    Ok(listing(&b))
+    Ok(listing(&app, &b))
 }
 
 /// Reads the model list with the stored key: proves the key works and costs
@@ -230,7 +254,7 @@ pub fn test_connection(app: tauri::AppHandle, id: Id) -> Result<Value, String> {
         c.models = models;
     }
     write(&app, &b)?;
-    Ok(listing(&b))
+    Ok(listing(&app, &b))
 }
 
 // ---------- transcription ----------
@@ -239,7 +263,8 @@ pub fn test_connection(app: tauri::AppHandle, id: Id) -> Result<Value, String> {
 pub struct Task {
     pub asset_id: Id,
     pub name: String,
-    pub state: &'static str, // sound | upload | wait | done | failed | cancelled
+    /// download | sound | upload | wait | listen | done | failed | cancelled
+    pub state: &'static str,
     pub progress: f64,
     pub message: Option<String>,
     #[serde(skip)]
@@ -248,7 +273,7 @@ pub struct Task {
 
 impl Task {
     pub fn running(&self) -> bool {
-        ["sound", "upload", "wait"].contains(&self.state)
+        ["download", "sound", "upload", "wait", "listen"].contains(&self.state)
     }
 }
 
@@ -267,11 +292,45 @@ impl Drop for Temp {
     }
 }
 
-/// Start turning the sound of a recording into words. The page has shown
-/// what is sent, where, and an estimate of the cost before calling this.
+/// Takes the model off this computer, a half fetched one too.
 #[tauri::command(async)]
-pub fn transcribe(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<Value, String> {
-    let (client, model) = for_transcripts(&app)?;
+pub fn remove_model(app: tauri::AppHandle, st: S) -> Result<Value, String> {
+    if st.transcribing.lock().unwrap().as_ref().is_some_and(Task::running) {
+        return Err("Masih ada transkrip yang dibuat. Tunggu selesai atau hentikan dulu.".into());
+    }
+    TURBO.remove(&models(&app)?).map_err(|e| format!("Model tidak bisa dihapus: {e}"))?;
+    Ok(listing(&app, &book(&app)?))
+}
+
+/// What turns sound into words.
+enum Engine {
+    Gemini(Gemini, String),
+    Whisper(PathBuf),
+}
+
+fn offline(app: &tauri::AppHandle) -> Result<Engine, String> {
+    let dir = models(app)?;
+    if TURBO.at(&dir).is_none() {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Folder model tidak bisa dibuat: {e}"))?;
+        let need = TURBO.bytes - TURBO.begun(&dir) + 200_000_000;
+        if fs4::available_space(&dir).is_ok_and(|free| free < need) {
+            return Err(format!("Ruang disk kurang. Kosongkan {} MB dulu untuk model offline.", need / 1_000_000));
+        }
+    }
+    Ok(Engine::Whisper(dir))
+}
+
+/// Start turning the sound of a recording into words. The page has shown
+/// what is sent or downloaded, where, and an estimate of the cost before
+/// calling this.
+#[tauri::command(async)]
+pub fn transcribe(app: tauri::AppHandle, st: S, asset_id: Id, offline: bool) -> Result<Value, String> {
+    let engine = if offline {
+        self::offline(&app)?
+    } else {
+        let (client, model) = for_transcripts(&app)?;
+        Engine::Gemini(client, model)
+    };
     let (asset, project) = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
@@ -282,13 +341,28 @@ pub fn transcribe(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<Value, S
     if is_offline(&asset) {
         return Err("File rekaman ini pindah. Cari filenya dulu.".into());
     }
+    let first = match &engine {
+        Engine::Whisper(dir) if TURBO.at(dir).is_none() => "download",
+        _ => "sound",
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut t = st.transcribing.lock().unwrap();
         if t.as_ref().is_some_and(Task::running) {
             return Err("Masih ada transkrip yang dibuat. Tunggu selesai atau hentikan dulu.".into());
         }
-        *t = Some(Task { asset_id, name: asset.name.clone(), state: "sound", progress: 0.0, message: None, cancel: cancel.clone() });
+        *t = Some(Task { asset_id, name: asset.name.clone(), state: first, progress: 0.0, message: None, cancel: cancel.clone() });
+    }
+    {
+        // remembered for next time; a file that cannot be written is no
+        // reason to stop
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut b) = book(&app) {
+            if b.offline != Some(offline) {
+                b.offline = Some(offline);
+                let _ = write(&app, &b);
+            }
+        }
     }
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -318,17 +392,35 @@ pub fn transcribe(app: tauri::AppHandle, st: S, asset_id: Id) -> Result<Value, S
             }
         };
         let sound = Temp(std::env::temp_dir().join(format!("alur-{}.flac", new_id())));
-        let words = alur_media::speech::extract(Path::new(&asset.path), &sound.0, end.to_f64(), |p| {
-            step("sound", p);
-            !cancel.load(Ordering::SeqCst)
-        })
-        .map_err(|e| if cancel.load(Ordering::SeqCst) { Fail::Cancelled } else { Fail::Other(format!("suara tidak bisa dibaca, {e}")) })
-        .and_then(|()| {
-            step("upload", 0.0);
-            let mut up = |p: f64| step(if p >= 1.0 { "wait" } else { "upload" }, p);
-            client.transcribe(&model, &sound.0, &["id-ID", "en-US"], &mut up, &cancel)
-        });
-        let done = words.map_err(|e| (e == Fail::Cancelled, messages::speech(&e))).and_then(|w| {
+        let words = (|| {
+            let stopped = |text: String| (cancel.load(Ordering::SeqCst), text);
+            let whisper = |e: whisper::Fail| (e == whisper::Fail::Cancelled, messages::whisper(&e));
+            let model = match &engine {
+                Engine::Whisper(dir) if TURBO.at(dir).is_none() => Some(TURBO.download(&model_url(), dir, &mut |p| step("download", p), &cancel).map_err(whisper)?),
+                Engine::Whisper(dir) => TURBO.at(dir),
+                Engine::Gemini(..) => None,
+            };
+            step("sound", 0.0);
+            alur_media::speech::extract(Path::new(&asset.path), &sound.0, end.to_f64(), |p| {
+                step("sound", p);
+                !cancel.load(Ordering::SeqCst)
+            })
+            .map_err(|e| stopped(messages::speech(&Fail::Other(format!("suara tidak bisa dibaca, {e}")))))?;
+            match (&engine, model) {
+                (Engine::Gemini(client, model), _) => {
+                    step("upload", 0.0);
+                    let mut up = |p: f64| step(if p >= 1.0 { "wait" } else { "upload" }, p);
+                    client.transcribe(model, &sound.0, &["id-ID", "en-US"], &mut up, &cancel).map_err(|e| (e == Fail::Cancelled, messages::speech(&e)))
+                }
+                (_, Some(model)) => {
+                    step("listen", 0.0);
+                    let exe = std::env::current_exe().map_err(|e| stopped(e.to_string()))?;
+                    whisper::transcribe(&exe, &model, &sound.0, &mut |p| step("listen", p), &cancel).map_err(whisper)
+                }
+                _ => Err(whisper(whisper::Fail::Model)),
+            }
+        })();
+        let done = words.and_then(|w| {
             let lines = alur_core::text::lines_from_words(w, end);
             let mut g = st.session.lock().unwrap();
             let s = g.as_mut().filter(|s| s.path == project && !cancel.load(Ordering::SeqCst));

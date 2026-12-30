@@ -1,6 +1,6 @@
 //! Project data model. Identity is always a stable UUID, never a file name.
 
-use crate::look::{ChromaKey, Grade, Master, TrackFx, Place, PlaceKey};
+use crate::look::{ChromaKey, Fit, Framing, Grade, Master, Place, PlaceKey, TrackFx};
 use crate::time::{FrameRate, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -74,6 +74,15 @@ pub struct Asset {
     pub transcript: Vec<TranscriptLine>,
 }
 
+impl MediaStream {
+    /// Width and height as shown: phones store upright video lying down with
+    /// a note to turn it.
+    pub fn shown_size(&self) -> (u32, u32) {
+        let (w, h) = (self.width.unwrap_or(0), self.height.unwrap_or(0));
+        if self.rotation_deg.rem_euclid(180) == 90 { (h, w) } else { (w, h) }
+    }
+}
+
 impl Asset {
     pub fn stream(&self, kind: StreamKind) -> Option<&MediaStream> {
         self.streams.iter().find(|s| s.kind == kind)
@@ -127,6 +136,9 @@ pub struct Clip {
     /// Where the picture sits on the frame; `None` fills it.
     #[serde(default)]
     pub place: Option<Place>,
+    /// How the picture fills the frame; `None` does as the sequence says.
+    #[serde(default)]
+    pub framing: Option<Framing>,
     /// Colour removed from the picture; `None` keeps every pixel.
     #[serde(default)]
     pub chroma: Option<ChromaKey>,
@@ -532,6 +544,9 @@ pub struct Sequence {
     pub frame_rate: FrameRate,
     pub width: u32,
     pub height: u32,
+    /// For clips without a framing of their own.
+    #[serde(default)]
+    pub fit: Fit,
     pub sample_rate: u32,
     pub revision: u64,
     pub tracks: Vec<Track>,
@@ -567,6 +582,7 @@ impl Sequence {
             frame_rate,
             width,
             height,
+            fit: Fit::Whole,
             sample_rate,
             revision: 0,
             tracks: vec![],
@@ -623,6 +639,9 @@ pub struct Project {
     pub name: String,
     pub assets: BTreeMap<Id, Asset>,
     pub sequences: BTreeMap<Id, Sequence>,
+    /// The sequence that was open last.
+    #[serde(default)]
+    pub open_sequence: Option<Id>,
     pub sync_groups: BTreeMap<Id, SyncGroup>,
     /// Named snapshots of whole sequences (a sequence's content at a point in
     /// time, kept for the user to return to later).
@@ -654,6 +673,7 @@ impl Project {
             name: name.into(),
             assets: BTreeMap::new(),
             sequences: BTreeMap::new(),
+            open_sequence: None,
             sync_groups: BTreeMap::new(),
             snapshots: BTreeMap::new(),
         }

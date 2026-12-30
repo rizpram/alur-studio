@@ -204,7 +204,7 @@ pub fn deliver_checks(st: S, from: i64, to: i64, specs: Vec<Spec>) -> Result<Val
         add("review", "Tidak ada suara di rentang ini".into(), Some("edit"), None);
     } else {
         let m = st.loudness.lock().unwrap().clone();
-        match m.filter(|m| m.revision == seq.revision && m.from <= from && m.to >= to) {
+        match m.filter(|m| m.sequence == seq.id && m.revision == seq.revision && m.from <= from && m.to >= to) {
             None => add("review", "Loudness belum diukur untuk susunan ini".into(), Some("measure"), None),
             Some(m) => {
                 if m.result.clipped > 0 {
@@ -305,6 +305,41 @@ pub fn queue_exports(app: tauri::AppHandle, st: S, specs: Vec<Spec>) -> Result<V
     }
     notify(&app);
     Ok(snapshot(&st))
+}
+
+/// Part of the native self-test: export two seconds in every codec through
+/// the queue and count the pictures in each file.
+pub fn selftest(app: &tauri::AppHandle, folder: &Path) -> Result<Value, String> {
+    const FRAMES: i64 = 50;
+    let specs = ["h264", "hevc", "prores"].map(|codec| {
+        json!({
+            "kind": "video", "label": codec, "name": format!("selftest-{codec}"), "folder": folder,
+            "from": 0, "to": FRAMES, "width": 1280, "height": 720, "codec": codec, "mbps": 8.0,
+        })
+    });
+    let specs: Vec<Spec> = serde_json::from_value(json!(specs)).map_err(err)?;
+    queue_exports(app.clone(), app.state(), specs)?;
+    let st: S = app.state();
+    let t = Instant::now();
+    while st.exports.lock().unwrap().working {
+        if t.elapsed() > Duration::from_secs(300) {
+            return Err("ekspor tidak selesai".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let q = st.exports.lock().unwrap();
+    let files: Vec<Value> = q
+        .jobs
+        .iter()
+        .map(|j| {
+            let frames = j.path.as_ref().and_then(|p| proxy::count_video_packets(p).ok());
+            json!({ "codec": j.spec.codec, "state": j.state, "error": j.error, "frames": frames, "took_s": j.took_s })
+        })
+        .collect();
+    if files.len() != 3 || files.iter().any(|f| f["frames"] != json!(FRAMES)) {
+        return Err(format!("ekspor gagal: {}", json!(files)));
+    }
+    Ok(json!(files))
 }
 
 fn work(app: tauri::AppHandle) {

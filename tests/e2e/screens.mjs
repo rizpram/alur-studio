@@ -42,6 +42,8 @@ const text = async (s) => (await b.$(s)).getText();
 const click = async (s) => (await b.$(s)).click();
 // as a person does it: go to the field, select what is there, type over it
 const fill = async (s, v) => { await (await b.$(s)).scrollIntoView(); await click(s); await b.execute((x) => document.querySelector(x).select(), s); for (const c of String(v)) await b.keys(c); };
+// counted in the page: a list redrawn between two driver calls would fail
+const rowsIn = (s) => b.execute((q) => document.querySelectorAll(q).length, s);
 const shown = (s) => b.execute((x) => { const e = document.querySelector(x); return !!e && !e.closest('[hidden]') && e.getClientRects().length > 0; }, s);
 const next = (p) => b.execute((v) => { window.__ALUR_TEST_PICK = v; }, p);
 const go = async (ws) => { await click(`.screen-tab[data-ws="${ws}"]`); await sleep(400); };
@@ -87,7 +89,7 @@ try {
   await fill('#bin-name', 'Hari 1'); await b.keys('Tab'); await sleep(400);
   await click('[data-bin="fav"]');
   let a = (await state()).assets.find((x) => x.name === 'camB');
-  record('Bin: favourite and folder saved, filter shows only favourites', a.favorite && a.bin === 'Hari 1' && (await b.$$('.bin-item')).length === 1, `${a.bin}`);
+  record('Bin: favourite and folder saved, filter shows only favourites', a.favorite && a.bin === 'Hari 1' && (await rowsIn('.bin-item')) === 1, `${a.bin}`);
   await click('[data-bin="all"]');
 
   // ---------- Story ----------
@@ -99,9 +101,9 @@ try {
   await click('#find-toggle');
   await b.execute(() => { const e = document.getElementById('tr-asset'); e.value = S.assets.find((x) => x.name === 'recorder_master').id; });
   await next(srt); await click('#tr-import');
-  await until(async () => (await b.$$('#quote-list .quote')).length === 3, 5000, 'transcript');
+  await until(async () => (await rowsIn('#quote-list .quote')) === 3, 5000, 'transcript');
   await fill('#find-text', 'nelayan'); await sleep(300);
-  record('Transcript search finds the spoken word', (await b.$$('#quote-list .quote')).length === 1 && (await text('#quote-list')).includes('Nelayan berangkat'));
+  record('Transcript search finds the spoken word', (await rowsIn('#quote-list .quote')) === 1 && (await text('#quote-list')).includes('Nelayan berangkat'));
   await fill('#find-text', 'selamat'); await sleep(200);
   await click('#quote-list .quote .acts button'); await sleep(500);
   await fill('#find-text', 'nelayan');
@@ -123,7 +125,7 @@ try {
   // ---------- Multicam ----------
   await b.execute(() => invoke('ripple_delete', { inFrame: 0, outFrame: S.duration_frames })); await sleep(400);
   await go('multicam');
-  record('Sync form lists both cameras', (await b.$$('#group-cams input')).length === 2, await text('#group-cams'));
+  record('Sync form lists both cameras', (await rowsIn('#group-cams input')) === 2, await text('#group-cams'));
   await click('#group-go');
   await until(async () => (await state()).sync_groups.length === 1, 60000, 'sync');
   st = await state();
@@ -151,8 +153,8 @@ try {
   await go('story');
   const len = st.duration_frames;
   await click('#pause-find');
-  await until(async () => (await b.$$('#pause-list li')).length > 0, 20000, 'pauses');
-  const found = (await b.$$('#pause-list li')).length;
+  await until(async () => (await rowsIn('#pause-list li')) > 0, 20000, 'pauses');
+  const found = (await rowsIn('#pause-list li'));
   // the fixture's made-up voice: no chosen cut may touch it
   const fps = await b.execute(() => fpsNum()), said = JSON.parse(fs.readFileSync(path.join(FIX, 'fixture.json'), 'utf8')).speech;
   const chosen = await b.execute(() => pauses.slices.filter((p) => p.on).map((p) => [p.start, p.end]));
@@ -398,7 +400,7 @@ try {
   record('9:16 frame moved by keyboard, kept in the project', st.reframes.length === 1 && st.reframes[0].x > 0.5, JSON.stringify(st.reframes));
   await sleep(500);
   const checks = await text('#chk-list');
-  record('Checks list what was looked at', (await b.$$('#chk-list .chk')).length > 2, checks.replace(/\n/g, ' | ').slice(0, 300));
+  record('Checks list what was looked at', (await rowsIn('#chk-list .chk')) > 2, checks.replace(/\n/g, ' | ').slice(0, 300));
   await shots('5-deliver');
   record('Queue button is ready', await (await b.$('#queue-btn')).isEnabled(), `${await text('#queue-btn')} ${await text('#queue-why')}`);
   await click('#queue-btn');
@@ -411,7 +413,7 @@ try {
   record('Files are the right size and length', yt.startsWith('h264,1920,1080,100') && reels.startsWith('h264,1080,1920,100'), `${yt} | ${reels}`);
   // brightness of a strip where the subtitle panel goes, while it shows (2 s) and after (3.6 s)
   const strip = (p, t, crop) => [...execFileSync('ffmpeg', ['-v', 'error', '-ss', String(t), '-i', p, '-frames:v', '1', '-vf', `crop=${crop},scale=1:1:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])][0];
-  const [r0, r1] = [2, 3.6].map((t) => strip(pathOf('Reels'), t, '300:16:390:1396')), [y0, y1] = [2, 3.6].map((t) => strip(pathOf('YouTube'), t, '100:30:910:968'));
+  const [r0, r1] = [2, 3.6].map((t) => strip(pathOf('Reels'), t, '300:16:390:1147')), [y0, y1] = [2, 3.6].map((t) => strip(pathOf('YouTube'), t, '100:30:910:968'));
   record('Subtitle is in the 9:16 picture and not in the 16:9 one', r1 - r0 > 15 && Math.abs(y1 - y0) < 6, `9:16 ${r0} -> ${r1}, 16:9 ${y0} -> ${y1}`);
   record('Subtitle file holds the text', fs.readFileSync(pathOf('Subtitle'), 'utf8').includes('Pelabuhan pagi hari'));
   await sleep(300);

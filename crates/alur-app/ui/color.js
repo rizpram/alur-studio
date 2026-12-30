@@ -284,9 +284,9 @@ function drawParade(im) {
   const box = $('parade').getBoundingClientRect(), col = Math.max(40, Math.floor(box.width / 3)), W = col * 3, H = Math.max(60, Math.round(box.height)), k = (H - 1) / 255;
   const c = density($('parade'), W, H, (put) => {
     if (!im) return;
-    for (let y = 0; y < SMALL_H; y += 1) for (let x = 0; x < SMALL_W; x += 1) {
-      const i = (y * SMALL_W + x) * 4;
-      for (let ch = 0; ch < 3; ch += 1) put(ch * col + 4 + x * (col - 8) / SMALL_W, H - 1 - im.data[i + ch] * k, ch);
+    for (let y = 0; y < im.height; y += 1) for (let x = 0; x < im.width; x += 1) {
+      const i = (y * im.width + x) * 4;
+      for (let ch = 0; ch < 3; ch += 1) put(ch * col + 4 + x * (col - 8) / im.width, H - 1 - im.data[i + ch] * k, ch);
     }
   });
   c.fillStyle = COL.muted; c.font = FONT;

@@ -9,7 +9,7 @@ $('new-form').addEventListener('submit', async (ev) => {
   if (!name) { err.textContent = 'Isi nama proyek dulu.'; err.hidden = false; return; }
   const folder = await pick({ directory: true, multiple: false, title: 'Folder untuk proyek baru' });
   if (!folder) return;
-  try { apply(await invoke('create_project', { folder, name })); }
+  try { apply(await invoke('create_project', { folder, name, size: sizeFor(chosenRatio('new-shape'), 1080) })); }
   catch (e) { err.textContent = String(e); err.hidden = false; }
 });
 $('open-btn').addEventListener('click', async () => {
@@ -32,6 +32,7 @@ $('open-btn').addEventListener('click', async () => {
 // ---------- state ----------
 let shownState = null;
 function apply(snap) {
+  if (S && snap.order < S.order) return;
   S = snap;
   $('start').hidden = !!snap.open;
   $('app').hidden = !snap.open;
@@ -46,10 +47,12 @@ function apply(snap) {
     forgetMedia();
     fresh = true;
   }
+  sequenceChanged(fresh);
   for (const kind of ['video', 'audio']) if (!snap.tracks.some((t) => t.id === target[kind])) target[kind] = null;
   $('project-name').textContent = snap.project;
   $('ver-btn').textContent = snap.snapshots.length ? `${snap.snapshots.length} versi tersimpan` : 'Simpan versi';
   $('seq-name').textContent = snap.sequence;
+  renderSequences();
   const ss = $('save-state');
   ss.classList.toggle('error', !!snap.save_error);
   ss.title = snap.save_error || '';

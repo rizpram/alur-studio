@@ -3,7 +3,6 @@
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -63,7 +62,7 @@ pub struct ProxyResult {
 }
 
 pub fn count_video_packets(path: &Path) -> Result<u64> {
-    let out = Command::new("ffprobe")
+    let out = crate::tools::command("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"])
         .arg(path)
         .output()?;
@@ -74,6 +73,7 @@ pub fn make_proxy(src: &Path, out_dir: &Path, codec: ProxyCodec, height: u32, du
     make_proxy_with_progress(src, out_dir, codec, height, duration_s, |_| {})
 }
 
+/// `height` is the short side, so upright video keeps as much detail.
 /// Same as `make_proxy`, reporting measured progress (0..1) from ffmpeg's
 /// `-progress` output, never an estimate.
 pub fn make_proxy_with_progress(src: &Path, out_dir: &Path, codec: ProxyCodec, height: u32, duration_s: f64, mut on_progress: impl FnMut(f64)) -> Result<ProxyResult> {
@@ -83,12 +83,12 @@ pub fn make_proxy_with_progress(src: &Path, out_dir: &Path, codec: ProxyCodec, h
     let out = out_dir.join(format!("{stem}.{}.{}p.{}", codec.slug(), height, codec.ext()));
     let tmp = out_dir.join(format!("{stem}.{}.{}p.partial.{}", codec.slug(), height, codec.ext()));
     let t = Instant::now();
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::tools::command("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i"])
         .arg(src)
         // JPEG frames are always read back as BT.601 full range, so convert to
         // it here; other codecs keep the source's matrix
-        .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &format!("scale=-2:{height}:flags=bilinear{}", if codec == ProxyCodec::Mjpeg { ":out_color_matrix=bt601:out_range=pc" } else { "" })])
+        .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &format!("scale=w='if(gte(iw,ih),-2,{height})':h='if(gte(iw,ih),{height},-2)':flags=bilinear{}", if codec == ProxyCodec::Mjpeg { ":out_color_matrix=bt601:out_range=pc" } else { "" })])
         // keep every source frame and its timestamp: no fps conversion
         .args(["-fps_mode", "passthrough"])
         .args(codec.args())

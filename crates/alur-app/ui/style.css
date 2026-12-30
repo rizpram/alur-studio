@@ -608,3 +608,19 @@ h3.sub { font-size: 13px; margin-top: 6px; }
 #conn-list .row { margin-top: 4px; }
 #conn-msg:empty { display: none; }
 #conn-form { padding-top: 12px; }
+/* ---------- shape of the picture ---------- */
+/* an upright picture needs height more than width */
+.app.tall[data-ws="edit"] { grid-template-rows: 44px 20px minmax(0, 58fr) minmax(0, 42fr) 24px; }
+.safe { position: absolute; pointer-events: none; }
+#safe-shade { stroke: none; fill: var(--gap); opacity: 0.55; }
+#safe-line { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 6 4; }
+#seq-pick { max-width: 200px; font-weight: 600; }
+#safe-pick { width: auto; max-width: 150px; min-height: 24px; font-size: 12px; }
+#shape-block .field { margin-bottom: 4px; }
+#shape-block .field select, #frame-block select, #fr-pos { width: 100%; min-width: 0; }
+@container (max-width: 560px) { #safe-pick { width: 84px; } #safe-pick:not([hidden]) { max-width: 84px; } }
+@media (max-width: 1240px) { .transport:has(#safe-pick:not([hidden])) #duration { display: none; } }
+#off-box { display: grid; gap: 4px; padding: 10px 0; }
+#off-box .row:has([hidden]) { display: none; }
+.tr-ask .row:first-child { gap: 6px 18px; }
+input[type="radio"] { accent-color: var(--accent); }
