@@ -299,6 +299,8 @@ pub struct Mixed {
     pub loudness: Loudness,
 }
 
+/// Most times the finished mix is measured.
+const PASSES: usize = 8;
 /// How far music stays under speech while nobody speaks, dB.
 const UNDER: f32 = -7.0;
 
@@ -430,7 +432,7 @@ pub fn mix(
         commands.extend(clips.into_iter().map(|(clip_id, gain_db)| Command::SetClipGain { clip_id, gain_db }));
     }
     let full = (0, plan.total_frames);
-    let passes = speech.len() as f64 + 3.0;
+    let passes = speech.len() as f64 + PASSES as f64;
     let mut done = 0.0;
     // give back what the compressor took, so speech is where it should be
     for (i, sound) in &speech {
@@ -443,17 +445,24 @@ pub fn mix(
     }
     seq.master = Master { gain_db: 0.0, limiter_db: Some(-1.0) };
     let mut loudness = Loudness::default();
-    // the limiter answers a change of volume with less than that change
-    for pass in 0..3 {
+    // A limiter gives back less than it is asked for, both in loudness and in
+    // peaks between samples, so measure again until both are right.
+    for pass in 0..PASSES {
         loudness = export::measure(&render::plan(&seq), media, full, |p| progress((done + p) / passes))?;
         done += 1.0;
         let off = loudness.integrated.map_or(0.0, |l| target - l) as f32;
         let over = loudness.true_peak.map_or(0.0, |p| p + 1.0) as f32;
-        let gain = ((seq.master.gain_db + off).clamp(-24.0, 6.0) * 10.0).round() / 10.0;
-        let ceiling = seq.master.limiter_db.unwrap_or(-1.0);
-        let ceiling = if over > 0.05 { ((ceiling - over - 0.05) * 10.0).floor() / 10.0 } else { ceiling };
-        let next = Master { gain_db: if off.abs() > 0.2 { gain } else { seq.master.gain_db }, limiter_db: Some(ceiling.max(-4.0)) };
-        if next == seq.master || pass == 2 {
+        let now = seq.master;
+        let mut next = now;
+        // the peak limit has the last word: late passes only make it quieter
+        if off.abs() > 0.2 && (off < 0.0 || pass < PASSES / 2) {
+            next.gain_db = ((now.gain_db + off).clamp(-24.0, 6.0) * 10.0).round() / 10.0;
+        }
+        if over > 0.0 {
+            let ceiling = now.limiter_db.unwrap_or(-1.0);
+            next.limiter_db = Some((((ceiling - over * 1.5 - 0.1) * 10.0).floor() / 10.0).max(-12.0));
+        }
+        if next == now || pass + 1 == PASSES {
             break;
         }
         seq.master = next;

@@ -251,3 +251,19 @@ fn mixing_levels_speakers_puts_music_under_and_reaches_the_target() {
     assert!(own.low_cut.is_none() && own.compressor.is_none() && own.duck_db.is_none() && own.eq.is_none());
     assert!(!set.commands.iter().any(|c| matches!(c, Command::SetTrackMix { track_id, .. } if *track_id == a1)));
 }
+
+#[test]
+fn sharp_applause_does_not_push_the_mix_over_the_peak_limit() {
+    let mut fx = Fx::new("peak");
+    let x = [speech("ucapan-a.ogg", 0.1), vec![0f32; RATE], speech("ucapan-b.ogg", 0.02), claps(3)].concat();
+    let (talk, music) = (fx.media(&x), fx.media(&song(20, 0.2)));
+    let (a1, a3) = (fx.track("A1 Dialog"), fx.track("A3 Musik"));
+    fx.clip(a1, talk, 0, frames(x.len()));
+    fx.clip(a3, music, 0, 500);
+    let m = mix(fx.seq(), &fx.heard, &fx.media, Kind::Talk, -14.0, &HashMap::new(), |_| true).unwrap();
+    fx.run(m.commands);
+    let l = alur_media::export::measure(&alur_core::render::plan(fx.seq()), &fx.media, (0, 500), |_| true).unwrap();
+    assert!(l.true_peak.unwrap() <= -0.9, "{l:?}");
+    // the peak limit wins where both cannot be had
+    assert!((l.integrated.unwrap() + 14.0).abs() < 1.5, "{l:?}");
+}

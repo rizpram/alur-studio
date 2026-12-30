@@ -14,24 +14,28 @@ fs.mkdirSync(BASE, { recursive: true });
 const OUT = fs.mkdtempSync(path.join(BASE, 'run-'));
 const talk = path.join(OUT, 'Wawancara.mp4'), music = path.join(OUT, 'Musik latar.wav');
 const ffmpeg = (...a) => execFileSync('ffmpeg', ['-y', '-v', 'error', ...a]);
-// 60 claps a second at random moments, the same every run
-const claps = path.join(OUT, 'tepuk.f32');
-{
-  let seed = 77;
-  const noise = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 31 - 1; };
-  const v = new Float32Array(3 * 48000);
-  for (let c = 0; c < 180; c += 1) {
-    const at = Math.floor((noise() + 1) / 2 * (v.length - 900)), loud = 0.05 + 0.1 * Math.abs(noise());
-    for (let i = 0; i < 900; i += 1) v[at + i] += noise() * loud * Math.exp(-i / 180);
-  }
-  fs.writeFileSync(claps, v);
+// speaker, pause, a much softer speaker, pause, applause, pause, first speaker,
+// with room noise under it. Put together here so every run gets the same sound.
+const RATE = 48000;
+let seed = 77;
+const noise = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 31 - 1; };
+const voice = (name, gain) => {
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', path.join(VOICE, name), '-ac', '1', '-ar', String(RATE), '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
+  return Float32Array.from({ length: raw.length >> 2 }, (_, i) => raw.readFloatLE(i * 4) * gain);
+};
+const claps = new Float32Array(3 * RATE);
+for (let c = 0; c < 180; c += 1) {
+  const at = Math.floor((noise() + 1) / 2 * (claps.length - 900)), loud = 0.05 + 0.1 * Math.abs(noise());
+  for (let i = 0; i < 900; i += 1) claps[at + i] += noise() * loud * Math.exp(-i / 180);
 }
-// speaker, pause, a much softer speaker, pause, applause, pause, first speaker
-const mono = 'aresample=48000,aformat=channel_layouts=mono:sample_fmts=fltp';
-ffmpeg('-i', path.join(VOICE, 'ucapan-a.ogg'), '-i', path.join(VOICE, 'ucapan-b.ogg'), '-f', 'f32le', '-ar', '48000', '-ac', '1', '-i', claps, '-filter_complex',
-  `[0:a]${mono},asplit[a][d];[1:a]${mono},volume=-16dB[b];aevalsrc=0:s=48000:d=2.5,${mono},asplit=3[p][q][r];[2:a]${mono}[c];`
-  + `[a][p][b][q][c][r][d]concat=n=7:v=0:a=1[s];anoisesrc=r=48000:d=40:a=0.001:c=white,${mono}[n];[s][n]amix=2:duration=first:normalize=0,asplit[aout][y];[y]showwaves=s=640x360:r=25,format=yuv420p[v]`,
-  '-map', '[v]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-b:a', '160k', talk);
+const first = voice('ucapan-a.ogg', 1), rest = new Float32Array(2.5 * RATE);
+const parts = [first, rest, voice('ucapan-b.ogg', 0.16), rest, claps, rest, first];
+const mix = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+parts.reduce((at, p) => { mix.set(p, at); return at + p.length; }, 0);
+const raw = path.join(OUT, 'wawancara.f32');
+fs.writeFileSync(raw, mix.map((v) => v + noise() * 0.001));
+ffmpeg('-f', 'f32le', '-ar', String(RATE), '-ac', '1', '-i', raw, '-filter_complex', '[0:a]showwaves=s=640x360:r=25,format=yuv420p[v]',
+  '-map', '[v]', '-map', '0:a', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-b:a', '160k', talk);
 ffmpeg('-f', 'lavfi', '-i', "aevalsrc='0.2*(sin(2*PI*220*t)+sin(2*PI*277*t)+sin(2*PI*330*t))*exp(-3*mod(t,0.5))':s=48000:d=40", music);
 
 let failures = 0, count = 0;
@@ -91,7 +95,7 @@ try {
   await b.execute(() => { target.video = null; target.audio = S.tracks.find((t) => t.name.startsWith('A3')).id; });
   await click('.bin-item[title="Musik latar"]'); await click('#overwrite-btn'); await sleep(500);
   const st = await state();
-  record('Speech on A1, music on A3', tr(st, 'A1').clips.length === 1 && tr(st, 'A3').clips.length === 1, `${st.duration_frames} frames`);
+  record('Speech on A1, music on A3', tr(st, 'A1').clips.length === 1 && tr(st, 'A3').clips.length === 1 && Math.abs(tr(st, 'A1').clips[0].frames - mix.length / RATE * 25) < 3, `${tr(st, 'A1').clips[0].frames} of ${st.duration_frames} frames`);
 
   // ---------- cutting ----------
   await go('story');
