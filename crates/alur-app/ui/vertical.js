@@ -29,6 +29,7 @@ function sequenceChanged(fresh) {
   }
   if (!fresh && versions && ratio !== shownRatio) matchVersions();
   shownSeq = S.sequence_id;
+  $('app').classList.toggle('tall', S.size[0] < S.size[1]);
   if (other || ratio !== shownRatio) { shownRatio = ratio; resetShapeForm(); placeSafe(); }
 }
 function renderSequences() {
