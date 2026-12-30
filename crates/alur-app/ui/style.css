@@ -430,6 +430,7 @@ button.rd-row:focus-visible { outline-offset: -2px; }
 #conn-form { padding-top: 12px; }
 #off-box { display: grid; gap: 4px; padding: 10px 0; }
 #off-box .row:has([hidden]) { display: none; }
+.tr-ask .row:first-child { gap: 6px 18px; }
 .tr-ask { display: grid; gap: 6px; padding: 8px; background: var(--bg); }
 .quote .picks { font-size: 16px; line-height: 1.6; }
 .quote button.say[aria-pressed="true"] { background: var(--story-active); }

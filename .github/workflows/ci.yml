@@ -94,8 +94,15 @@ jobs:
       # bindgen in ffmpeg-sys-next's build script overflowed the default 1 MB
       # main-thread stack on windows-latest; give build scripts 8 MB
       - if: runner.os == 'Windows'
-        run: cargo build --release -p alur-app -p alur-spike --features alur-app/vulkan --locked
+        # whisper.cpp's shader build nests folders past the 260 characters
+        # Windows allows, so the build happens in a short folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory C:\t | Out-Null
+          New-Item -ItemType Junction -Path target -Target C:\t | Out-Null
+          cargo build --release -p alur-app -p alur-spike --features alur-app/vulkan --locked
         env:
+          CARGO_TARGET_DIR: C:\t
           RUSTFLAGS: "-C link-arg=/STACK:8388608"
       - if: runner.os != 'Windows'
         run: cargo build --release -p alur-app -p alur-spike --locked

@@ -97,6 +97,7 @@ fn stopping_keeps_what_was_fetched_and_wrong_contents_are_refused() {
     // a page instead of the file
     let r = SMALL.download(&server(b"<html>".to_vec(), 0, true).0, &d, &mut |_| {}, &AtomicBool::new(false));
     assert_eq!(r, Err(Fail::Damaged));
+    assert_eq!(SMALL.begun(&d), 0);
     // nobody there
     let r = SMALL.download("http://127.0.0.1:9/m", &d, &mut |_| {}, &AtomicBool::new(true));
     assert_eq!(r, Err(Fail::Cancelled));
@@ -137,4 +138,16 @@ fn indonesian_speech_becomes_words_with_times() {
     for w in &words {
         println!("{:7.2} {:7.2}  {}", w.range.start.to_f64(), w.range.end().to_f64(), w.text);
     }
+    let text = words.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" ");
+    for part in ["tumpah di atas tanggul", "kaki", "hutan besar di tanah", "harga kayu sangat mahal"] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(words.windows(2).all(|p| p[0].range.end() <= p[1].range.start));
+    // the sentences lie at 2 to 7.7 s and 13.7 to 19.7 s; nothing is made up
+    // for the silence around them
+    let inside = |w: &alur_core::model::Word| {
+        let (a, b) = (w.range.start.to_f64(), w.range.end().to_f64());
+        (a >= 2.0 && b <= 7.8) || (a >= 13.6 && b <= 19.7)
+    };
+    assert!(words.iter().all(inside));
 }

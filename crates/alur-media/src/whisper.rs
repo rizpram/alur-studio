@@ -116,9 +116,11 @@ impl Model {
                 progress(have as f64 / self.bytes as f64);
                 Ok(())
             });
+            // the server had less than the whole file
+            let r = if r.is_ok() && have == before { Err(Fail::Damaged) } else { r };
             match r {
                 Ok(()) | Err(Fail::Network) if have > before => tries = 0,
-                Ok(()) => return Err(Fail::Damaged),
+                Ok(()) => {}
                 Err(Fail::Network) if tries < 3 => {
                     tries += 1;
                     for _ in 0..20 * tries {
@@ -439,6 +441,9 @@ fn voices(audio: &Path) -> anyhow::Result<Vec<f32>> {
 }
 
 const SPEECH: f32 = 0.3;
+/// The model's attention reaches a word this much after it begins, in ms:
+/// 0.26 s in made speech with known times, 0.1 to 0.25 s in recordings.
+const LATE: i64 = 200;
 
 /// Stretches with speech of at most `WINDOW` blocks, cut where it is
 /// quietest. Whisper invents text for silence, so it does not get any.
@@ -498,8 +503,8 @@ fn pieces(state: &WhisperState, end: i32) -> Vec<Piece> {
         }
         for t in tokens {
             let d = t.token_data();
-            let from = if d.t_dtw >= 0 { d.t_dtw } else { d.t0 };
-            out.push(Piece { bytes: t.to_bytes().unwrap_or_default().to_vec(), from: from * 10, to: d.t1 * 10 });
+            let from = if d.t_dtw >= 0 { d.t_dtw * 10 - LATE } else { d.t0 * 10 };
+            out.push(Piece { bytes: t.to_bytes().unwrap_or_default().to_vec(), from, to: d.t1 * 10 });
         }
     }
     out
@@ -537,11 +542,24 @@ fn join(p: &[Piece]) -> Vec<Heard> {
 /// lasts until the next one or until the voice stops, whichever is first.
 fn place(words: &[Heard], from: i64, to: i64, voices: &[f32]) -> Vec<Heard> {
     let block = |ms: i64| (ms.max(0) as usize * RATE / 1000 / BLOCK).min(voices.len());
+    let time = |block: usize| (block * BLOCK * 1000 / RATE) as i64;
+    // where the voice sets in within 0.3 s of a word, the word begins there
+    let near = 300 * RATE / 1000 / BLOCK;
+    let onset = |ms: i64| {
+        let b = block(ms);
+        let voiced = |i: usize| voices.get(i).is_some_and(|v| *v >= SPEECH);
+        let at = if voiced(b) { (b.saturating_sub(near)..b).rev().find(|i| !voiced(*i)).map(|i| i + 1) } else { (b..b + near).find(|i| voiced(*i)) };
+        at.map_or(ms, time)
+    };
+    let mut starts: Vec<i64> = vec![];
+    for w in words {
+        let least = starts.last().map_or(from, |s| s + 40);
+        starts.push(onset(from + w.from).max(least).min(to));
+    }
     let mut out: Vec<Heard> = vec![];
     for (i, w) in words.iter().enumerate() {
-        let least = out.last().map_or(from, |o| o.to);
-        let a = (from + w.from).clamp(least, to);
-        let next = words.get(i + 1).map_or(to, |n| (from + n.from).clamp(a, to));
+        let a = starts[i];
+        let next = starts.get(i + 1).copied().unwrap_or(to);
         // 0.2 s without voice ends a word; it lasts at least 0.1 s
         let still = voices[block(a)..block(next)].iter().enumerate();
         let (mut last, mut quiet) = (block(a), 0);
@@ -556,7 +574,7 @@ fn place(words: &[Heard], from: i64, to: i64, voices: &[f32]) -> Vec<Heard> {
             }
         }
         // still speaking when the next word begins
-        let end = if quiet == 0 && last > block(a) { next } else { (last * BLOCK * 1000 / RATE) as i64 };
+        let end = if quiet == 0 && last > block(a) { next } else { time(last) };
         let b = end.clamp((a + 100).min(next), next);
         out.push(Heard { from: a, to: b, text: w.text.clone() });
     }
