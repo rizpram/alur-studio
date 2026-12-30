@@ -81,6 +81,8 @@ jobs:
           # crt-static also links the C++ runtime of whisper.cpp into the app,
           # because a user's PC may not have it
           RUSTFLAGS: "-C link-arg=/STACK:8388608 -C target-feature=+crt-static"
+          # the same choice for the parts of whisper.cpp where CMake decides
+          CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
         run: |
           "{ `"version`": `"$env:VERSION`" }" | Out-File -Encoding utf8NoBOM ..\..\work\version.json
           npx --yes $env:TAURI_CLI build --config ../../packaging/windows/tauri.json --config ../../work/version.json $env:TAURI_FEATURES -- --locked
