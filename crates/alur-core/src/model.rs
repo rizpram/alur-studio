@@ -283,6 +283,15 @@ pub struct RundownItem {
 pub struct TranscriptLine {
     pub range: TimeRange,
     pub text: String,
+    /// Each word with its own time; empty when the source had only lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Word>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Word {
+    pub range: TimeRange,
+    pub text: String,
 }
 
 /// Crop position for one output ratio, 0..1 along each axis (0.5 = centre).

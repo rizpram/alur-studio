@@ -30,8 +30,7 @@ shows only values it has measured.
 
 ## Not there, and absent on screen
 
-* Automatic transcription and anything that calls an AI model: no provider is
-  connected (AI-01). Transcripts come in as SRT or VTT.
+* Anything that calls an AI model, except transcripts (ADR-0004).
 * DOCX and XLSX scripts; suggested camera per speaker; drift correction (drift
   is measured and flagged only).
 * Hue curves, qualifiers, power windows, HDR.

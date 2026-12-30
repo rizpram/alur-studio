@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
 mod audio;
+mod connections;
 mod deliver;
 mod media_files;
 mod messages;
@@ -69,6 +70,7 @@ struct AppState {
     /// LUT files beside the project, with the reason when one is unreadable
     luts: Mutex<Vec<(String, Option<String>)>>,
     exports: Mutex<deliver::Queue>,
+    transcribing: Mutex<Option<connections::Task>>,
     draft: Mutex<Option<Command>>,
     jobs: Mutex<Vec<Job>>,
     metrics: Mutex<Vec<Value>>,
@@ -369,6 +371,7 @@ fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result
 }
 
 fn install_session(st: &AppState, mut editor: Editor, path: PathBuf) -> Result<(), String> {
+    connections::stop(st);
     let moved = media_files::settle_paths(&mut editor.project, &path);
     let seq = *editor
         .project
@@ -1840,6 +1843,13 @@ fn main() {
             screens::import_transcript,
             screens::get_transcript,
             screens::add_quote,
+            connections::connections,
+            connections::save_connection,
+            connections::remove_connection,
+            connections::use_connection,
+            connections::test_connection,
+            connections::transcribe,
+            connections::stop_transcribe,
             screens::find_pauses,
             screens::cut_pauses,
             screens::save_gaps,

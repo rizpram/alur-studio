@@ -16,6 +16,7 @@
       <button type="submit">Pilih folder lalu buat proyek</button>
     </form>
     <button type="button" id="open-btn">Buka proyek .alur</button>
+    <button type="button" id="conn-open-start">Koneksi AI</button>
     <p id="start-error" class="error" role="alert" hidden></p>
   </main>
 
@@ -33,6 +34,7 @@
         <button type="button" class="screen-tab" data-ws="deliver" title="Buat file jadi (Ctrl+6)">Deliver</button>
       </nav>
       <span class="save-state" id="save-state" aria-live="polite"></span>
+      <button type="button" id="conn-open" title="Kunci API untuk layanan AI">Koneksi AI</button>
     </header>
 
     <section class="bin" data-only="edit" aria-labelledby="bin-title">
@@ -100,8 +102,16 @@
         </div>
         <div class="row">
           <select id="tr-asset" aria-label="Rekaman untuk transkrip"></select>
+          <button type="button" id="tr-make">Buat transkrip</button>
           <button type="button" id="tr-import">Impor transkrip .srt atau .vtt</button>
         </div>
+        <div id="tr-ask" class="tr-ask" role="group" aria-label="Persetujuan mengirim suara" hidden>
+          <p id="tr-what"></p>
+          <p id="tr-cost" class="muted"></p>
+          <p id="tr-replace">Transkrip yang ada untuk rekaman ini akan diganti.</p>
+          <div class="row"><button type="button" id="tr-send">Kirim suara dan buat transkrip</button><button type="button" id="tr-cancel">Batal</button></div>
+        </div>
+        <div id="tr-state" class="row" hidden><span id="tr-text"></span><button type="button" id="tr-stop">Hentikan</button></div>
       </div>
       <div class="scroll" id="quotes-scroll"><ul id="quote-list" class="plain"></ul><p id="quotes-empty" class="empty"></p></div>
     </section>
@@ -382,6 +392,7 @@
 
     <footer class="status">
       <span id="status-proxy"></span>
+      <span id="status-tr" hidden></span>
       <span id="status-missing" class="error" hidden></span>
       <button type="button" id="relink-btn" class="link" hidden>Cari file</button>
       <span id="status-work" hidden></span>
@@ -391,6 +402,25 @@
 
     <p id="toast" class="toast" role="alert" hidden></p>
   </div>
+
+  <dialog id="conn-dialog" class="dialog" aria-labelledby="conn-title">
+    <header><h2 id="conn-title">Koneksi AI</h2><button type="button" id="conn-close">Tutup</button></header>
+    <div>
+      <p id="conn-kept" class="muted"></p>
+      <p id="conn-empty" hidden>Belum ada koneksi. Tanpa koneksi, semua alat edit tetap bisa dipakai.</p>
+      <ul id="conn-list" class="plain"></ul>
+      <p id="conn-msg" role="status"></p>
+      <form id="conn-form" class="inline-form edge">
+        <h3 id="conn-form-title"></h3>
+        <label for="conn-name">Nama</label><input id="conn-name" autocomplete="off" maxlength="60" placeholder="Misalnya: Gemini kantor" required>
+        <label for="conn-provider">Layanan</label>
+        <select id="conn-provider"><option value="gemini">Google Gemini</option><option value="other">Layanan lain (disimpan saja)</option></select>
+        <p id="conn-provider-note" class="muted"></p>
+        <label for="conn-key">Kunci API</label><input id="conn-key" type="password" autocomplete="off" spellcheck="false">
+        <div class="row"><button type="submit">Simpan koneksi</button><button type="button" id="conn-cancel" hidden>Batal mengubah</button></div>
+      </form>
+    </div>
+  </dialog>
 
   <script src="selftest.js"></script>
   <script src="state.js"></script>
@@ -403,6 +433,7 @@
   <script src="deliver.js"></script>
   <script src="multicam.js"></script>
   <script src="story.js"></script>
+  <script src="connections.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -12,6 +12,7 @@ pub mod lut;
 pub mod probe;
 pub mod proxy;
 pub mod relink;
+pub mod speech;
 pub mod sync;
 pub mod titles;
 pub mod verify;
