@@ -127,7 +127,11 @@ function drawBars(cv, m, scale = faderPos) {
     if (!m) continue;
     const pos = (db) => Math.max(0, Math.min(1, scale(Math.max(FADER_MIN, db))));
     const y = pos(m.db[i]) * h;
-    c.fillStyle = COL.wave; c.fillRect(x, h - y, bw, y);
+    // green up to -12 dB, yellow up to -3, red above
+    for (const [from, to, color] of [[-Infinity, -12, 'ok'], [-12, -3, 'warn'], [-3, Infinity, 'danger']]) {
+      const a = from === -Infinity ? 0 : pos(from) * h, b = Math.min(y, to === Infinity ? h : pos(to) * h);
+      if (b > a) { c.fillStyle = COL[color]; c.fillRect(x, h - b, bw, b - a); }
+    }
     if (m.hold[i] > FADER_MIN) { c.fillStyle = m.hold[i] >= 0 ? COL.danger : COL.text; c.fillRect(x, Math.max(0, h - pos(m.hold[i]) * h), bw, 2); }
   }
 }
@@ -135,9 +139,39 @@ function drawStripMeters() {
   if (ws !== 'mix') return;
   for (const cv of document.querySelectorAll('#strips canvas')) drawBars(cv, meterCh.get(cv.dataset.meter === 'master' ? 'master' : +cv.dataset.meter));
 }
-onResize($('strips'), drawStripMeters);
+onResize($('strips'), () => { drawStripMeters(); const t = S && ws === 'mix' && S.tracks.find((x) => x.id === mixTrack); if (t) drawEq(t.fx); });
 
 // ---------- effects ----------
+// What the low cut and EQ do to each frequency: the filters of fx.rs.
+function eqCurve(fx) {
+  const rate = 48000, pow = 10, q = Math.SQRT1_2, bands = [];
+  const w0 = (hz) => 2 * Math.PI * hz / rate;
+  if (fx.low_cut != null) { const c = Math.cos(w0(fx.low_cut)), al = Math.sin(w0(fx.low_cut)) / (2 * q); bands.push([[(1 + c) / 2, -(1 + c), (1 + c) / 2], [1 + al, -2 * c, 1 - al]]); }
+  if (fx.eq) {
+    const A = (db) => pow ** (db / 40);
+    const shelf = (hz, db, s) => { const a = A(db), c = Math.cos(w0(hz)) * s, k = 2 * Math.sqrt(a) * Math.sin(w0(hz)) * q; return [[a * (a + 1 + (a - 1) * c + k), -2 * s * a * (a - 1 + (a + 1) * c), a * (a + 1 + (a - 1) * c - k)], [a + 1 - (a - 1) * c + k, 2 * s * (a - 1 - (a + 1) * c), a + 1 - (a - 1) * c - k]]; };
+    const a = A(fx.eq.mid), c = Math.cos(w0(2500)), al = Math.sin(w0(2500)) / 1.6;
+    bands.push(shelf(120, fx.eq.low, -1), [[1 + al * a, -2 * c, 1 - al * a], [1 + al / a, -2 * c, 1 - al / a]], shelf(8000, fx.eq.high, 1));
+  }
+  const size = (k, w) => Math.hypot(k[0] + k[1] * Math.cos(w) + k[2] * Math.cos(2 * w), k[1] * Math.sin(w) + k[2] * Math.sin(2 * w));
+  return (hz) => bands.reduce((db, [b, a]) => db + 20 * Math.log10(Math.max(1e-6, size(b, w0(hz)) / size(a, w0(hz)))), 0);
+}
+function drawEq(fx) {
+  const cv = $('eq');
+  if (!cv.clientWidth) return;
+  const { c, w, h } = sized(cv), at = eqCurve(fx), x = (hz) => Math.log(hz / 20) / Math.log(1000) * w, y = (db) => h / 2 - db / 15 * (h / 2);
+  c.fillStyle = COL.lane; c.fillRect(0, 0, w, h);
+  c.strokeStyle = COL.line; c.lineWidth = 1; c.beginPath();
+  for (const hz of [100, 1000, 10000]) { c.moveTo(x(hz), 0); c.lineTo(x(hz), h); }
+  for (const db of [-12, 0, 12]) { c.moveTo(0, y(db)); c.lineTo(w, y(db)); }
+  c.stroke();
+  c.beginPath();
+  for (let i = 0; i <= w; i += 2) c.lineTo(i, Math.min(h + 4, y(at(20 * 1000 ** (i / w)))));
+  c.strokeStyle = fx.bypass ? COL.muted : COL['accent-text']; c.lineWidth = 2; c.stroke();
+  c.lineTo(w + 4, h + 4); c.lineTo(0, h + 4); c.fillStyle = COL['accent-text']; c.globalAlpha = 0.15; c.fill(); c.globalAlpha = 1;
+  c.font = FONT; c.fillStyle = COL.muted;
+  for (const [hz, n] of [[100, '100 Hz'], [1000, '1 kHz'], [10000, '10 kHz']]) { c.textAlign = hz > 5000 ? 'right' : 'left'; c.fillText(n, x(hz) + (hz > 5000 ? -4 : 4), h - 5); }
+}
 function fxCheck(name, on, toggle, ...rows) {
   const c = el('input', { type: 'checkbox', checked: on });
   c.addEventListener('change', () => toggle(c.checked));
@@ -151,7 +185,7 @@ function renderFx() {
   const focus = body.contains(document.activeElement) ? [...body.querySelectorAll('input')].indexOf(document.activeElement) : -1;
   body.textContent = '';
   const master = mixTrack === 'master';
-  $('fx-bypass').hidden = master;
+  $('fx-bypass').hidden = $('eq').hidden = master;
   const row = (id, name, o, v) => { const r = rangeRow(id, name, o); r.set(v); return r; };
   if (master) {
     $('fx-title').textContent = 'Efek master';
@@ -164,7 +198,7 @@ function renderFx() {
     $('fx-title').textContent = `Efek ${t.name}`;
     $('fx-bypass').setAttribute('aria-pressed', String(fx.bypass));
     const put = (p) => call('set_track_mix', { trackId: t.id, fx: { ...fx, ...p } });
-    const draft = (p) => setDraft({ op: 'set_track_mix', track_id: t.id, gain_db: null, pan: null, fx: { ...fx, ...p } });
+    const draft = (p) => { setDraft({ op: 'set_track_mix', track_id: t.id, gain_db: null, pan: null, fx: { ...fx, ...p } }); drawEq({ ...fx, ...p }); };
     const field = (id, name, min, max, step, rest, value, format, make) => row(id, name, { min, max, step, rest, format, input: (v) => draft(make(v)), change: (v) => put(make(v)) }, value);
     const db = (v) => `${signed(v, 1)} dB`;
     body.append(fxCheck('Potong nada rendah', fx.low_cut != null, (on) => put({ low_cut: on ? 90 : null }),
@@ -180,6 +214,7 @@ function renderFx() {
     if (!speaks(t)) body.append(fxCheck(`Turun saat ${list.filter((x) => speaks(x.t)).map((x) => x.t.name).join(', ')} bersuara`, fx.duck_db != null, (on) => put({ duck_db: on ? 12 : null }),
       field('fx-duck', 'Turun', 1, 30, 1, 12, fx.duck_db ?? 12, (v) => `${v} dB`, (v) => ({ duck_db: v }))));
   }
+  if (!master) drawEq(S.tracks.find((x) => x.id === mixTrack).fx);
   if (focus >= 0) { const e = body.querySelectorAll('input')[focus]; if (e) e.focus({ preventScroll: true }); }
 }
 $('fx-bypass').addEventListener('click', () => { const t = S.tracks.find((x) => x.id === mixTrack); call('set_track_mix', { trackId: t.id, fx: { ...t.fx, bypass: !t.fx.bypass } }); });

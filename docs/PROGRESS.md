@@ -266,3 +266,18 @@ Belum:
 * Musik keras tanpa ucapan di track bernama Dialog bisa dianggap ucapan. Musik
   itu tetap aman, tapi bagian sunyi di dalamnya ikut terpilih di daftar.
 * Memotong kata pengisi dan pengulangan butuh waktu per kata dari transkrip.
+
+## 30 Desember 2026: tampilan target dari pemilik produk
+
+* Keenam layar, halaman mulai, logo, ikon, dan layar pembuka mengikuti dua
+  gambar yang dikirim pemilik produk. Aturannya ditulis ulang di DESIGN.md.
+* Layar video dan perangkat audio kini dibuka setelah layar pembuka tampil,
+  jadi bar pemuatannya menunjukkan langkah yang benar-benar selesai.
+* Baru: folder media dengan jumlah isi, kartu gambar, galeri judul, gambar
+  berurutan di klip video, warna track suara menurut isinya, penggeser
+  perbesaran, pratinjau LUT dari klip yang sedang dikoreksi, grafik EQ, daftar
+  kamera, dan potong jeda di Multicam.
+* Perangkat audio yang terputus saat aplikasi terbuka disambung lagi sendiri.
+  Sebelumnya video tidak bisa diputar lagi sampai aplikasi dibuka ulang.
+* Yang ada di target tetapi belum punya mesin tidak diberi tombol; daftarnya di
+  DESIGN.md.

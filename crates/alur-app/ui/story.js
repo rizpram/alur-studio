@@ -27,7 +27,6 @@ function renderRundown() {
   const focus = ol.contains(document.activeElement) ? document.activeElement.dataset.id : null;
   ol.textContent = '';
   $('rd-empty').hidden = S.rundown.length > 0;
-  $('rd-gaps').hidden = !list.some((s) => s.missing);
   let want = 0, have = 0;
   list.forEach((s, i) => {
     const secs = s.missing ? 0 : Math.round((s.end - s.start) / fpsNum());
@@ -36,17 +35,43 @@ function renderRundown() {
     const here = !s.missing && playhead >= s.start && playhead < s.end;
     const lock = !s.missing && lockOver(s.start, s.end);
     const b = el('button', { type: 'button', className: `rd-row${here ? ' here' : ''}${rdEdit === s.id ? ' current' : ''}` },
-      s.missing ? el('span', { className: 'muted' }, String(i + 1)) : el('b', {}, String(i + 1)), el('span', {}, s.title), el('span', { className: 'muted' }, s.plan && s.plan.target_s ? String(s.plan.target_s) : ''), el('span', {}, String(secs)),
-      el('span', { className: s.missing ? 'error' : 'muted' }, s.missing ? 'Belum ada rekaman' : lock ? 'Ada, terkunci' : 'Ada'));
+      s.missing ? el('span', { className: 'muted' }, String(i + 1)) : el('b', {}, String(i + 1)), el('span', {}, s.title),
+      el('span', { className: 'muted' }, s.missing ? s.plan.target_s ? `Target ${s.plan.target_s} dtk` : '' : `${shortTime(s.start)} - ${shortTime(s.end)}`), el('span', { title: s.plan && s.plan.target_s ? `Target ${s.plan.target_s} detik` : '' }, s.missing ? '' : `${secs} dtk`),
+      el('span', { className: s.missing ? 'st-warn' : 'st-ok', role: 'img', title: s.missing ? 'Belum ada rekaman' : lock ? 'Sudah ada rekaman, terkunci' : 'Sudah ada rekaman' }, icon(s.missing ? 'warn' : 'ok'), ...(lock ? [icon('lock')] : [])));
+    b.lastChild.setAttribute('aria-label', b.lastChild.title);
     b.dataset.id = s.id;
     b.addEventListener('click', () => { if (!s.missing) { stop(); seek(s.start); } openRundown(s.plan ? s.id : null); });
     ol.append(el('li', {}, b));
     if (focus === s.id) b.focus({ preventScroll: true });
   });
   const n = S.rundown.length, gone = list.filter((s) => s.missing).length;
-  $('rd-note').textContent = n ? `Target dan isi dalam detik. ${n} bagian, ${gone ? `${gone} belum punya rekaman` : 'semua sudah punya rekaman'}.` : '';
-  $('quotes-total').textContent = want ? `${have} dari target ${want} detik` : have ? `${have} detik` : '';
+  $('rd-note').textContent = n ? `${n} bagian, ${gone ? `${gone} belum punya rekaman` : 'semua sudah punya rekaman'}.` : '';
+  const holes = list.map((s, i) => s.missing && `${i + 1} ${s.title}`).filter(Boolean);
+  $('gap-box').hidden = !holes.length;
+  $('gap-text').textContent = `${holes.length} bagian belum punya rekaman: ${holes.join(', ')}.`;
+  renderPaper(list);
+  $('quotes-total').textContent = want ? `${have} dari ${want} dtk` : have ? `${have} dtk` : '';
+  $('quotes-total').title = want ? 'Isi dari target seluruh rundown' : '';
 }
+// The script of the part under the playhead, and whether AI may touch it.
+let paperFor = null;
+function renderPaper(list) {
+  const s = list.find((x) => !x.missing && playhead >= x.start && playhead < x.end);
+  paperFor = s && s.plan ? s.id : null;
+  $('rd-paper').hidden = !paperFor || !$('rd-form').hidden;
+  if (paperFor) {
+    $('paper-title').textContent = s.title;
+    $('paper-text').textContent = s.plan.note || 'Belum ada naskah untuk bagian ini. Tekan Ubah untuk menulisnya.';
+    $('paper-text').classList.toggle('blank', !s.plan.note);
+  }
+  const lock = s && lockOver(s.start, s.end);
+  $('story-lock').hidden = !s;
+  if (!s) return;
+  $('story-lock-text').textContent = `Bagian ${s.n}: ${lock ? 'terkunci dari Alur AI' : 'boleh diubah Alur AI'}`;
+  $('story-lock-btn').textContent = lock ? 'Buka kunci' : 'Kunci';
+  $('story-lock-btn').onclick = () => call('story_lock', { lockId: lock ? lock.id : null, inFrame: s.start, outFrame: s.end, label: s.title });
+}
+$('paper-edit').addEventListener('click', () => { openRundown(paperFor); $('rd-text').focus(); });
 function openRundown(id) {
   rdEdit = id;
   const r = S.rundown.find((x) => x.id === id);

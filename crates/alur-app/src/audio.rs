@@ -30,7 +30,13 @@ struct Shared {
     underruns: AtomicU64,
     /// bumps on every play/stop so a stale feeder stops writing
     generation: AtomicU64,
+    /// device errors since the device last asked for sound
+    errors: AtomicU64,
 }
+
+/// This many errors in a row, without sound in between, mean the device is
+/// gone: headphones pulled out, the sound server restarted.
+const DEAD: u64 = 20;
 
 pub struct AudioOut {
     shared: Arc<Shared>,
@@ -41,6 +47,7 @@ pub struct AudioOut {
 }
 
 fn write<T: SizedSample + FromSample<f32>>(out: &mut [T], channels: usize, sh: &Shared) {
+    sh.errors.store(0, Ordering::Relaxed);
     let mut q = sh.queue.lock().unwrap();
     let playing = sh.playing.load(Ordering::Relaxed);
     let mut taken = 0u64;
@@ -76,6 +83,72 @@ fn write<T: SizedSample + FromSample<f32>>(out: &mut [T], channels: usize, sh: &
     }
 }
 
+/// Open the default output and start it. `keep_rate` is the rate the mix is
+/// already made at, when a lost device is replaced.
+fn connect(
+    sh: &Arc<Shared>,
+    keep_rate: Option<u32>,
+) -> Result<(cpal::Stream, u32, u16, String), String> {
+    let host = cpal::default_host();
+    let dev = host
+        .default_output_device()
+        .ok_or("tidak ada perangkat output audio")?;
+    let name = dev
+        .description()
+        .map(|d| d.to_string())
+        .unwrap_or_else(|_| "default".into());
+    let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+    let (rate, ch) = (keep_rate.unwrap_or(cfg.sample_rate()), cfg.channels());
+    let mut sc: cpal::StreamConfig = cfg.config();
+    sc.sample_rate = rate;
+    let chn = ch as usize;
+    let s3 = sh.clone();
+    let err = move |e: cpal::Error| {
+        let gone = matches!(
+            e.kind(),
+            cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
+        );
+        if s3
+            .errors
+            .fetch_add(if gone { DEAD } else { 1 }, Ordering::Relaxed)
+            == 0
+        {
+            eprintln!("audio stream: {e}");
+        }
+    };
+    let s2 = sh.clone();
+    let stream = match cfg.sample_format() {
+        cpal::SampleFormat::F32 => dev.build_output_stream(
+            sc,
+            move |d: &mut [f32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+            err,
+            None,
+        ),
+        cpal::SampleFormat::I16 => dev.build_output_stream(
+            sc,
+            move |d: &mut [i16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+            err,
+            None,
+        ),
+        cpal::SampleFormat::I32 => dev.build_output_stream(
+            sc,
+            move |d: &mut [i32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+            err,
+            None,
+        ),
+        cpal::SampleFormat::U16 => dev.build_output_stream(
+            sc,
+            move |d: &mut [u16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
+            err,
+            None,
+        ),
+        f => return Err(format!("format sampel {f} belum didukung")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok((stream, rate, ch, name))
+}
+
 impl AudioOut {
     /// Open the default output device. Errors are returned as text for the
     /// UI (no device on a CI runner, device busy, ...).
@@ -86,59 +159,27 @@ impl AudioOut {
         std::thread::Builder::new()
             .name("alur-audio-device".into())
             .spawn(move || {
-                let r = (|| -> Result<(cpal::Stream, u32, u16, String), String> {
-                    let host = cpal::default_host();
-                    let dev = host
-                        .default_output_device()
-                        .ok_or("tidak ada perangkat output audio")?;
-                    let name = dev
-                        .description()
-                        .map(|d| d.to_string())
-                        .unwrap_or_else(|_| "default".into());
-                    let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
-                    let (rate, ch) = (cfg.sample_rate(), cfg.channels());
-                    let sc: cpal::StreamConfig = cfg.config();
-                    let chn = ch as usize;
-                    let err = |e: cpal::Error| eprintln!("audio stream: {e}");
-                    let s2 = sh.clone();
-                    let stream = match cfg.sample_format() {
-                        cpal::SampleFormat::F32 => dev.build_output_stream(
-                            sc,
-                            move |d: &mut [f32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
-                            err,
-                            None,
-                        ),
-                        cpal::SampleFormat::I16 => dev.build_output_stream(
-                            sc,
-                            move |d: &mut [i16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
-                            err,
-                            None,
-                        ),
-                        cpal::SampleFormat::I32 => dev.build_output_stream(
-                            sc,
-                            move |d: &mut [i32], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
-                            err,
-                            None,
-                        ),
-                        cpal::SampleFormat::U16 => dev.build_output_stream(
-                            sc,
-                            move |d: &mut [u16], _: &cpal::OutputCallbackInfo| write(d, chn, &s2),
-                            err,
-                            None,
-                        ),
-                        f => return Err(format!("format sampel {f} belum didukung")),
-                    }
-                    .map_err(|e| e.to_string())?;
-                    stream.play().map_err(|e| e.to_string())?;
-                    Ok((stream, rate, ch, name))
-                })();
+                let r = connect(&sh, None);
                 match r {
                     Ok((stream, rate, ch, name)) => {
                         let _ = tx.send(Ok((rate, ch, name)));
-                        // keep the stream alive for the life of the app
-                        let _keep = stream;
+                        // Holds the stream for the life of the app, and
+                        // opens the then default device when this one is gone.
+                        let mut held = Some(stream);
                         loop {
-                            std::thread::park();
+                            std::thread::sleep(Duration::from_millis(250));
+                            if held.is_some() && sh.errors.load(Ordering::Relaxed) < DEAD {
+                                continue;
+                            }
+                            held = None;
+                            sh.errors.store(0, Ordering::Relaxed);
+                            match connect(&sh, Some(rate)) {
+                                Ok((stream, ..)) => held = Some(stream),
+                                Err(e) => {
+                                    eprintln!("audio device: {e}");
+                                    std::thread::sleep(Duration::from_secs(1));
+                                }
+                            }
                         }
                     }
                     Err(e) => {

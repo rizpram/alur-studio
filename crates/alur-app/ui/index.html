@@ -7,24 +7,34 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Shown until the engine behind the page is ready; see boot() in app.js -->
+  <div id="splash" class="cover" role="status">
+    <svg class="lines" viewBox="0 0 1672 941" preserveAspectRatio="xMaxYMax slice" aria-hidden="true"><path class="l1" d="M300 925 C640 860 880 830 1160 818 1240 812 1260 700 1350 697 L1672 679"/><path class="l2" d="M560 941 C860 870 1080 850 1290 838 1370 832 1360 754 1440 750 L1672 733"/><path class="l3" d="M800 941 C1000 900 1200 880 1370 870 1440 864 1430 806 1500 803 L1672 788"/><path class="l4" d="M1500 690 1552 610 Q1580 566 1630 566 L1672 566"/></svg>
+    <div class="lockup"><img src="logo.svg" alt="" width="350" height="328"><p class="wordmark">ALUR STUDIO</p><p class="tagline">Dari naskah ke cerita.</p></div>
+    <div class="boot"><div class="boot-bar" id="boot-bar" role="progressbar" aria-label="Memuat aplikasi" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="boot-fill"></div></div><p id="boot-text">Menyiapkan ruang kerja</p></div>
+    <p class="corner left">Edit video dengan bantuan AI</p><p class="corner right" id="boot-version"></p>
+  </div>
+
   <!-- Start: no project open -->
-  <main id="start" class="start" hidden>
-    <h1 class="start-title">Alur Studio</h1>
-    <form id="new-form" class="start-form">
-      <label for="new-name">Nama proyek</label>
-      <input id="new-name" name="name" autocomplete="off" required>
-      <button type="submit">Pilih folder lalu buat proyek</button>
-    </form>
-    <button type="button" id="open-btn">Buka proyek .alur</button>
-    <button type="button" id="conn-open-start">Koneksi AI</button>
-    <p id="start-error" class="error" role="alert" hidden></p>
+  <main id="start" class="cover start" hidden>
+    <svg class="lines" viewBox="0 0 1672 941" preserveAspectRatio="xMaxYMax slice" aria-hidden="true"><path class="l1" d="M300 925 C640 860 880 830 1160 818 1240 812 1260 700 1350 697 L1672 679"/><path class="l2" d="M560 941 C860 870 1080 850 1290 838 1370 832 1360 754 1440 750 L1672 733"/><path class="l3" d="M800 941 C1000 900 1200 880 1370 870 1440 864 1430 806 1500 803 L1672 788"/><path class="l4" d="M1500 690 1552 610 Q1580 566 1630 566 L1672 566"/></svg>
+    <div class="lockup"><img src="logo.svg" alt="" width="350" height="328"><h1 class="wordmark">ALUR STUDIO</h1><p class="tagline">Dari naskah ke cerita.</p></div>
+    <div class="start-box">
+      <form id="new-form" class="start-form">
+        <label for="new-name">Nama proyek</label>
+        <input id="new-name" name="name" autocomplete="off" required>
+        <button type="submit" class="primary">Pilih folder lalu buat proyek</button>
+      </form>
+      <div class="start-more"><button type="button" id="open-btn">Buka proyek .alur</button><button type="button" id="conn-open-start">Koneksi AI</button></div>
+      <p id="start-error" class="error" role="alert" hidden></p>
+    </div>
+    <p class="corner left">Edit video dengan bantuan AI</p><p class="corner right" id="start-version"></p>
   </main>
 
   <!-- Edit workspace -->
   <div id="app" class="app" data-ws="edit" hidden>
     <header class="topbar">
-      <span class="brand">Alur Studio</span>
-      <span class="project" id="project-name"></span>
+      <span class="brand"><svg class="mark" viewBox="0 0 32 28" aria-hidden="true"><path class="mark-a" d="M12.6 1h6.8L31 27h-6.6L16 8.6 7.6 27H1z"/><path class="mark-b" d="M16 14.5 21.6 27h-5.2L13.4 20z"/></svg>ALUR STUDIO</span>
       <nav class="screens" aria-label="Layar kerja">
         <button type="button" class="screen-tab" data-ws="story" title="Susun cerita (Ctrl+1)">Story</button>
         <button type="button" class="screen-tab" data-ws="edit" title="Potong dan susun klip (Ctrl+2)">Edit</button>
@@ -33,58 +43,69 @@
         <button type="button" class="screen-tab" data-ws="mix" title="Seimbangkan suara (Ctrl+5)">Mix</button>
         <button type="button" class="screen-tab" data-ws="deliver" title="Buat file jadi (Ctrl+6)">Deliver</button>
       </nav>
-      <span class="save-state" id="save-state" aria-live="polite"></span>
+      <span class="saved"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 12.5a3 3 0 0 1-.3-6 4 4 0 0 1 7.7-.6 3.3 3.3 0 0 1-.4 6.6z"/></svg><span class="save-state" id="save-state" aria-live="polite"></span></span>
       <button type="button" id="conn-open" title="Kunci API untuk layanan AI">Koneksi AI</button>
     </header>
+    <div class="titlebar"><span class="project" id="project-name"></span><button type="button" id="ver-btn" title="Simpan atau pulihkan versi timeline"></button></div>
 
-    <section class="bin" data-only="edit" aria-labelledby="bin-title">
-      <div class="panel-head"><h2 id="bin-title">Media</h2></div>
+    <section class="bin" data-only="edit" aria-label="Media dan judul">
+      <div class="panel-head tabs" role="tablist" aria-label="Media dan judul">
+        <button type="button" role="tab" id="tab-media" aria-controls="pane-media" aria-selected="true">Media</button>
+        <button type="button" role="tab" id="tab-titles" aria-controls="pane-titles" aria-selected="false" tabindex="-1">Judul</button>
+      </div>
+      <div id="pane-media" class="bin-pane" role="tabpanel" aria-labelledby="tab-media">
       <div class="bin-tools">
-        <input type="search" id="bin-search" placeholder="Cari nama" aria-label="Cari media menurut nama">
-        <select id="bin-filter" aria-label="Tampilkan media dari"></select>
+        <input type="search" id="bin-search" class="search" placeholder="Cari nama" aria-label="Cari media menurut nama">
         <button type="button" id="import-btn">Impor</button>
       </div>
-      <div class="bin-cols" id="bin-cols" aria-hidden="true"><span>Nama</span><span>Durasi</span><span>Status</span></div>
-      <ul id="bin-list" class="bin-list"></ul>
-      <p id="bin-empty" class="empty">Belum ada media di proyek ini. Impor rekaman kamera, recorder, atau B-roll untuk mulai menyusun.</p>
-      <p id="bin-nomatch" class="empty" hidden></p>
+      <div class="bin-body">
+        <ul id="bin-folders" class="bin-folders" aria-label="Tampilkan media dari"></ul>
+        <div class="bin-scroll">
+          <ul id="bin-list" class="bin-list"></ul>
+          <p id="bin-empty" class="empty">Belum ada media di proyek ini. Impor rekaman kamera, recorder, atau B-roll untuk mulai menyusun.</p>
+          <p id="bin-nomatch" class="empty" hidden></p>
+        </div>
+      </div>
       <div class="bin-detail" id="bin-detail" hidden>
         <p id="bin-meta" class="muted"></p>
         <p id="bin-problem" class="error" hidden></p>
         <div class="row">
-          <button type="button" id="insert-btn" title="Sisipkan di playhead dan geser materi setelahnya">Sisipkan</button>
+          <button type="button" id="insert-btn" class="primary" title="Sisipkan di playhead dan geser materi setelahnya">Sisipkan</button>
           <button type="button" id="overwrite-btn" title="Taruh di playhead dan timpa isi track tujuan">Timpa</button>
           <button type="button" id="retry-btn" hidden>Coba buat proxy lagi</button>
           <button type="button" id="relink-file-btn" hidden>Pilih file</button>
-        </div>
-        <p id="target-note" class="muted"></p>
-        <div class="row">
           <button type="button" id="fav-btn" aria-pressed="false">Favorit</button>
-          <label class="bin-folder">Folder <input id="bin-name" list="bin-names" autocomplete="off" maxlength="60" placeholder="Tanpa folder"></label>
+          <input id="bin-name" list="bin-names" autocomplete="off" maxlength="60" placeholder="Tanpa folder" aria-label="Folder">
           <datalist id="bin-names"></datalist>
         </div>
+        <p id="target-note" class="muted"></p>
+      </div>
+      </div>
+      <div id="pane-titles" class="pane" role="tabpanel" aria-labelledby="tab-titles" hidden>
+        <p class="muted">Pilih gaya. Teksnya masuk di playhead selama tiga detik.</p>
+        <ul id="title-list" class="title-list"></ul>
       </div>
     </section>
 
     <section class="rundown" data-only="story" aria-labelledby="rundown-title">
-      <div class="panel-head"><h2 id="rundown-title">Rundown</h2></div>
+      <div class="panel-head"><h2 id="rundown-title">Naskah &amp; rundown</h2>
+        <span class="head-end"><button type="button" id="rd-import">Impor naskah</button><button type="button" id="rd-add">Tambah bagian</button></span></div>
       <div class="scroll">
-        <div class="rd-row rd-cols muted" aria-hidden="true"><span></span><span>Bagian</span><span>Target</span><span>Isi</span><span>Rekaman</span></div>
+        <div class="rd-row rd-cols muted" aria-hidden="true"><span>#</span><span>Bagian</span><span>In sampai Out</span><span>Durasi</span><span>Status</span></div>
         <ol id="rd-list" class="plain"></ol>
         <p id="rd-empty" class="empty">Belum ada rundown. Impor naskah .txt, .md, atau .csv, atau tambahkan bagian satu per satu.</p>
         <p id="rd-note" class="muted pad"></p>
-        <div class="row pad">
-          <button type="button" id="rd-import">Impor naskah</button>
-          <button type="button" id="rd-add">Tambah bagian</button>
-          <button type="button" id="rd-gaps">Simpan daftar rekaman kurang</button>
-        </div>
+      </div>
+      <div id="rd-paper" class="script pad edge" hidden>
+        <div class="script-head"><h3 id="paper-title"></h3><button type="button" id="paper-edit">Ubah</button></div>
+        <p id="paper-text" class="paper"></p>
       </div>
       <form id="rd-form" class="inline-form pad edge" hidden>
         <label for="rd-title">Nama bagian</label><input id="rd-title" autocomplete="off" maxlength="120" required>
         <label for="rd-target">Target (detik)</label><input id="rd-target" type="number" min="0" max="86400" step="1">
-        <label for="rd-text">Naskah atau catatan</label><textarea id="rd-text" rows="4"></textarea>
+        <label for="rd-text">Naskah atau catatan</label><textarea id="rd-text" class="paper" rows="4"></textarea>
         <div class="row">
-          <button type="submit">Simpan bagian</button>
+          <button type="submit" class="primary">Simpan bagian</button>
           <button type="button" id="rd-up" title="Pindah ke atas di rundown">Naikkan</button>
           <button type="button" id="rd-down" title="Pindah ke bawah di rundown">Turunkan</button>
           <button type="button" id="rd-remove">Hapus</button>
@@ -93,7 +114,7 @@
       </form>
     </section>
     <section class="quotes" data-only="story" aria-labelledby="quotes-title">
-      <div class="panel-head"><h2 id="quotes-title">Susunan kutipan</h2>
+      <div class="panel-head"><h2 id="quotes-title">Transkrip per bagian</h2>
         <span class="head-end"><span id="quotes-total" class="muted tnum"></span><button type="button" id="find-toggle" aria-pressed="false">Cari di transkrip</button></span></div>
       <div id="find-box" class="find-box pad edge-b" hidden>
         <div class="row">
@@ -115,24 +136,35 @@
       </div>
       <div class="scroll" id="quotes-scroll"><ul id="quote-list" class="plain"></ul><p id="quotes-empty" class="empty"></p></div>
     </section>
-    <section class="pauses" data-only="story" aria-labelledby="pauses-title">
-      <div class="panel-head"><h2 id="pauses-title">Potong otomatis</h2></div>
+    <section class="pauses" data-only="story multicam" aria-labelledby="pauses-title">
+      <div class="panel-head"><h2 id="pauses-title" class="ai"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M7 1l1.6 4.4L13 7 8.6 8.6 7 13 5.4 8.6 1 7l4.4-1.6zM13 10l.8 2.2L16 13l-2.2.8L13 16l-.8-2.2L10 13l2.2-.8z"/></svg>Alur AI</h2></div>
       <div class="scroll pad stack">
+        <div id="story-lock" class="ai-row"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M4 7V5a4 4 0 0 1 8 0v2h1v7H3V7zm2 0h4V5a2 2 0 0 0-4 0z"/></svg><span id="story-lock-text"></span><button type="button" id="story-lock-btn"></button></div>
+        <div id="gap-box" class="gap-box" hidden>
+          <h3><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 15 14H1zM8 6.5v3.5M8 11.6v.9"/></svg>Rekaman belum lengkap</h3>
+          <p id="gap-text"></p>
+          <button type="button" id="rd-gaps">Simpan daftar rekaman kurang</button>
+        </div>
+        <h3 class="sub">Potong jeda otomatis</h3>
         <p id="pause-help" class="muted">Mencari bagian tanpa ucapan di track dialog, dihitung di komputer ini. Tidak ada yang dipotong sebelum kamu memilih.</p>
         <div class="field"><label for="pause-min">Jeda minimal (dtk)</label><input id="pause-min" type="number" min="0.6" max="10" step="0.1" value="1.5"></div>
         <div class="field"><label for="pause-keep">Sisakan (dtk)</label><input id="pause-keep" type="number" min="0" max="5" step="0.1" value="0.4"></div>
         <div class="field"><label for="pause-quiet">Batas sunyi</label><select id="pause-quiet"><option value="6">Hati-hati</option><option value="10" selected>Biasa</option><option value="16">Longgar, ruangan berisik</option></select></div>
-        <button type="button" id="pause-find">Cari bagian tanpa ucapan</button>
+        <button type="button" id="pause-find" class="primary">Cari bagian tanpa ucapan</button>
         <ul id="pause-list" class="plain"></ul>
         <p id="pause-sum" class="muted" aria-live="polite"></p>
         <label id="pause-music" class="check" hidden><input type="checkbox" id="pause-steady" checked> Musik tetap menyambung</label>
-        <div id="pause-do" class="row" hidden><button type="button" id="pause-cut">Potong yang dipilih</button><button type="button" id="pause-split" title="Belah klip di batas tiap bagian tanpa menghapus apa pun">Belah saja</button></div>
+        <div id="pause-do" class="row" hidden><button type="button" id="pause-cut" class="primary">Potong yang dipilih</button><button type="button" id="pause-split" title="Belah klip di batas tiap bagian tanpa menghapus apa pun">Belah saja</button></div>
       </div>
     </section>
 
     <section class="cams" data-only="multicam" aria-labelledby="cams-title">
       <div class="panel-head"><h2 id="cams-title">Kamera</h2><span class="head-note muted">Klik atau tekan 1 sampai 4, juga saat diputar</span></div>
       <div id="cam-grid" class="cam-grid"></div>
+    </section>
+    <section class="camlist" data-only="multicam" aria-labelledby="camlist-title">
+      <div class="panel-head"><h2 id="camlist-title">Daftar kamera</h2></div>
+      <ul id="cam-list" class="plain scroll"></ul>
     </section>
     <section class="sync" data-only="multicam" aria-labelledby="sync-title">
       <div class="panel-head"><h2 id="sync-title">Sinkronisasi</h2></div>
@@ -141,53 +173,60 @@
           <label id="group-pick" class="field">Grup <select id="group-select"></select></label>
           <p><span class="muted">Acuan suara</span><br><strong id="sync-master"></strong></p>
           <ul id="sync-list" class="plain"></ul>
-          <button type="button" id="mc-place">Taruh di timeline</button>
+          <button type="button" id="mc-place" class="primary">Taruh di timeline</button>
           <div class="row"><button type="button" id="group-new">Grup baru</button><button type="button" id="group-remove">Hapus grup</button></div>
         </div>
         <form id="group-form" class="stack" hidden>
           <p class="muted">Pilih rekaman suara utama dan kamera yang merekam acara yang sama. Posisinya dicocokkan dari suara.</p>
           <label class="inline-form">Acuan suara <select id="group-master"></select></label>
           <fieldset id="group-cams"><legend>Kamera, paling banyak 4</legend></fieldset>
-          <div class="row"><button type="submit" id="group-go">Sinkronkan lewat suara</button><button type="button" id="group-cancel">Batal</button></div>
+          <div class="row"><button type="submit" id="group-go" class="primary">Sinkronkan lewat suara</button><button type="button" id="group-cancel">Batal</button></div>
         </form>
         <p id="group-empty" class="muted"></p>
       </div>
     </section>
 
-    <section class="strip" data-only="color" aria-labelledby="strip-title">
-      <div class="panel-head"><h2 id="strip-title">Alur cerita</h2>
-        <span class="head-end"><button type="button" id="copy-same"></button><button type="button" id="copy-all">Salin ke semua klip</button></span></div>
-      <ol id="strip-list" class="plain strip-list"></ol>
+    <section class="luts" data-only="color" aria-labelledby="lut-title">
+      <div class="panel-head"><h2 id="lut-title">LUT</h2><button type="button" id="lut-import" class="head-end">Impor LUT</button></div>
+      <div class="bin-tools"><input type="search" id="lut-search" class="search" placeholder="Cari LUT" aria-label="Cari LUT menurut nama"></div>
+      <div class="scroll pad"><ul id="lut-list" class="lut-list"></ul></div>
     </section>
-    <section class="scopes" data-only="color" aria-labelledby="scope-title">
-      <div class="panel-head"><h2 id="scope-title">Scope</h2><span class="head-note muted">RGB parade</span></div>
-      <div class="scope-body">
-        <div class="parade-box"><canvas id="parade" role="img" aria-label="RGB parade frame ini"></canvas></div>
-        <div class="vector-row"><canvas id="vector" width="256" height="256" role="img" aria-label="Vectorscope frame ini"></canvas>
-          <p><strong>Vectorscope</strong><br><span class="muted">Garis terang menandai arah warna kulit.</span></p></div>
+    <section class="tune" data-only="color" aria-label="Setelan warna">
+      <div class="panel-head tabs" role="tablist" aria-label="Setelan warna">
+        <button type="button" role="tab" id="tab-basic" aria-controls="pane-basic" aria-selected="true">Dasar</button>
+        <button type="button" role="tab" id="tab-curve" aria-controls="pane-curve" aria-selected="false" tabindex="-1">Kurva</button>
+      </div>
+      <div id="pane-basic" class="scroll" role="tabpanel" aria-labelledby="tab-basic"><div id="basic" class="basic"></div></div>
+      <div id="pane-curve" class="curve-pane" role="tabpanel" aria-labelledby="tab-curve" hidden>
+        <canvas id="curve" tabindex="0" width="300" height="180" aria-label="Kurva terang. Panah kiri dan kanan memilih titik, panah atas dan bawah menggesernya."></canvas>
+        <button type="button" id="curve-reset">Luruskan</button></div>
+      <div class="match pad edge">
+        <h3>Samakan antar klip</h3>
+        <p class="muted">Salin koreksi klip ini, termasuk LUT-nya.</p>
+        <div class="stack"><button type="button" id="copy-all" class="primary">Salin ke semua klip</button><button type="button" id="copy-same"></button></div>
       </div>
     </section>
-    <section class="grade" data-only="color" aria-label="Alat warna">
-      <div class="g-wheels"><div class="panel-head"><h2>Koreksi utama</h2>
+    <section class="wheels-box" data-only="color" aria-labelledby="wheels-title">
+      <div class="panel-head"><h2 id="wheels-title">Roda warna</h2>
         <span class="head-end"><button type="button" id="compare-btn" aria-pressed="false">Bandingkan</button><button type="button" id="grade-on" aria-pressed="true">Aktif</button><button type="button" id="grade-reset">Atur ulang</button></span></div>
-        <div id="wheels" class="wheels"></div></div>
-      <div class="g-basic"><div class="panel-head"><h2>Dasar</h2></div><div id="basic" class="basic"></div></div>
-      <div class="g-curve"><div class="panel-head"><h2>Kurva</h2><button type="button" id="curve-reset" class="head-end">Luruskan</button></div>
-        <canvas id="curve" tabindex="0" width="300" height="180" aria-label="Kurva terang. Panah kiri dan kanan memilih titik, panah atas dan bawah menggesernya."></canvas></div>
-      <div class="g-lut"><div class="panel-head"><h2>LUT</h2></div><div class="scroll pad"><ul id="lut-list" class="plain"></ul><button type="button" id="lut-import">Impor LUT</button></div></div>
-      <p id="grade-none" class="grade-none muted"></p>
+      <div class="wheels-in"><div id="wheels" class="wheels"></div><p id="grade-none" class="grade-none muted"></p></div>
     </section>
+    <section class="scopes" data-only="color" aria-label="Scope">
+      <div class="scope"><h3>RGB parade</h3><div class="parade-box"><canvas id="parade" role="img" aria-label="RGB parade frame ini"></canvas></div></div>
+      <div class="scope"><h3 title="Garis terang menandai arah warna kulit.">Vectorscope</h3><canvas id="vector" width="256" height="256" role="img" aria-label="Vectorscope frame ini. Garis terang menandai arah warna kulit."></canvas></div>
+    </section>
+    <nav class="strip" data-only="color" aria-label="Klip"><ol id="strip-list" class="plain strip-list"></ol></nav>
 
     <section class="mixer" data-only="mix" aria-label="Mixer"><div id="strips" class="strips"></div></section>
     <section class="loud" data-only="mix" aria-labelledby="loud-title">
-      <div class="panel-head"><h2 id="loud-title">Loudness</h2><button type="button" id="loud-btn" class="head-end">Ukur</button></div>
+      <div class="panel-head"><h2 id="loud-title">Mastering</h2><button type="button" id="loud-btn" class="head-end">Ukur</button></div>
       <div class="scroll pad">
         <dl class="facts wide" id="loud-facts"></dl>
         <label class="field">Target <select id="loud-target"><option value="-14">Web, -14 LUFS</option><option value="-16">Podcast, -16 LUFS</option><option value="-23">Siaran, -23 LUFS</option></select></label>
         <p id="loud-note" class="muted"></p>
         <div class="auto-mix">
           <label class="field">Isi <select id="mix-kind"><option value="talk">Ucapan: podcast, wawancara</option><option value="event">Acara: seminar, panggung</option><option value="music">Musik: konser, DJ set</option></select></label>
-          <button type="button" id="mix-auto">Mix otomatis</button>
+          <button type="button" id="mix-auto" class="primary">Mix otomatis</button>
           <p id="mix-note" class="muted"></p>
           <ul id="mix-report" class="plain"></ul>
         </div>
@@ -195,6 +234,7 @@
     </section>
     <section class="fx" data-only="mix" aria-labelledby="fx-title">
       <div class="panel-head"><h2 id="fx-title">Efek</h2><button type="button" id="fx-bypass" class="head-end" aria-pressed="false">Dengar tanpa efek</button></div>
+      <canvas id="eq" role="img" aria-label="Pengaruh potong nada rendah dan EQ pada tiap frekuensi"></canvas>
       <div class="scroll pad" id="fx-body"></div>
     </section>
 
@@ -206,14 +246,16 @@
       <div class="panel-head"><h2 id="set-title"></h2></div>
       <div class="scroll pad">
         <div id="set-fields" class="set-fields"></div>
-        <button type="button" id="queue-btn"></button>
-        <p id="queue-why" class="error" aria-live="polite"></p>
       </div>
     </section>
     <section class="checks" data-only="deliver" aria-labelledby="chk-title">
       <div class="panel-head"><h2 id="chk-title">Cek sebelum ekspor</h2><button type="button" id="chk-again" class="head-end">Cek ulang</button></div>
       <ul id="chk-list" class="plain scroll pad"></ul>
     </section>
+    <div class="export-go" data-only="deliver">
+      <p id="queue-why" class="error" aria-live="polite"></p>
+      <button type="button" id="queue-btn" class="primary big"></button>
+    </div>
     <section class="queue" data-only="deliver" aria-labelledby="q-title">
       <div class="panel-head"><h2 id="q-title">Antrean ekspor</h2><button type="button" id="q-clear" class="head-end">Bersihkan yang selesai</button></div>
       <div class="scroll"><ul id="q-list" class="plain"></ul><p id="q-empty" class="empty">Antrean kosong. Centang versi di kiri, lalu masukkan ke antrean.</p></div>
@@ -227,19 +269,21 @@
         <p id="screen-note" class="screen-note" hidden></p>
       </div><div id="frames" class="frames" data-only="deliver"></div></div>
       <div class="transport">
-        <span class="timecode" id="timecode" aria-live="off">00:00:00:00</span>
+        <span class="clock tnum"><span class="timecode" id="timecode" aria-live="off">00:00:00:00</span><span id="duration" class="muted"></span></span>
         <div class="transport-keys">
-          <button type="button" id="step-back" title="Mundur satu frame (Panah kiri)" aria-label="Mundur satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 4 8l6 5zM12 3v10"/></svg></button>
+          <button type="button" id="go-start" title="Ke awal (Home)" aria-label="Ke awal"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 3 6.5 8l6 5zM4 3v10"/></svg></button>
+          <button type="button" id="step-back" title="Mundur satu frame (Panah kiri)" aria-label="Mundur satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 4 8l6 5"/></svg></button>
           <button type="button" id="play" title="Putar atau jeda (Spasi)" aria-label="Putar"><svg viewBox="0 0 16 16" aria-hidden="true"><path id="play-shape" class="solid" d="M4 2.5v11L13 8z"/></svg></button>
-          <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 6 5-6 5zM4 3v10"/></svg></button>
+          <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 6 5-6 5"/></svg></button>
+          <button type="button" id="go-end" title="Ke akhir (End)" aria-label="Ke akhir"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 3 6 5-6 5zM12 3v10"/></svg></button>
         </div>
-        <span class="muted tnum"><button type="button" id="loop-btn" aria-pressed="false" title="Ulangi rentang In sampai Out, atau seluruh timeline (Shift+L)">Ulang</button> <button type="button" id="quality-btn"></button> <span id="duration"></span></span>
+        <span class="muted tnum"><button type="button" id="loop-btn" aria-pressed="false" title="Ulangi rentang In sampai Out, atau seluruh timeline (Shift+L)">Ulang</button> <button type="button" id="quality-btn"></button></span>
       </div>
     </section>
 
     <aside class="inspector" data-only="edit" aria-label="Setelan">
       <div class="panel-head tabs" role="tablist" aria-label="Setelan">
-        <button type="button" role="tab" id="tab-clip" aria-controls="pane-clip" aria-selected="true">Klip</button>
+        <button type="button" role="tab" id="tab-clip" aria-controls="pane-clip" aria-selected="true">Inspektor</button>
         <button type="button" role="tab" id="tab-versions" aria-controls="pane-versions" aria-selected="false" tabindex="-1">Versi</button>
       </div>
       <div id="pane-clip" class="pane" role="tabpanel" aria-labelledby="tab-clip">
@@ -283,14 +327,12 @@
           <h3 id="clip-name" aria-live="polite"></h3>
           <p id="clip-kind" class="muted"></p>
           <p id="clip-lock" class="with-icon" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M4 7V5a4 4 0 0 1 8 0v2h1v7H3V7zm2 0h4V5a2 2 0 0 0-4 0z"/></svg><span id="clip-lock-text"></span></p>
-          <h4>Waktu</h4>
-          <dl class="facts" id="clip-facts"></dl>
           <div id="gain-block">
             <h4>Suara</h4>
             <div class="field"><label for="gain">Volume (dB)</label><input id="gain" type="number" min="-60" max="24" step="0.5"></div>
           </div>
           <div id="place-block">
-            <h4>Gambar</h4>
+            <h4>Transform</h4>
             <div class="field two"><label for="pl-x">Posisi (%)</label><input id="pl-x" type="number" min="-200" max="200" step="1" title="Geser ke kanan" aria-label="Posisi mendatar (%)"><input id="pl-y" type="number" min="-200" max="200" step="1" title="Geser ke bawah" aria-label="Posisi tegak (%)"></div>
             <div class="field"><label for="pl-scale">Skala (%)</label><input id="pl-scale" type="number" min="5" max="800" step="1"></div>
             <div class="field"><label for="pl-rotation">Rotasi (°)</label><input id="pl-rotation" type="number" min="-360" max="360" step="1"></div>
@@ -331,6 +373,8 @@
           <div class="field"><label for="fade-in">Fade masuk (dtk)</label><input id="fade-in" type="number" min="0" step="0.1"></div>
           <div class="field"><label for="fade-out">Fade keluar (dtk)</label><input id="fade-out" type="number" min="0" step="0.1"></div>
           <p id="blend-note" class="muted"></p>
+          <h4>Waktu</h4>
+          <dl class="facts" id="clip-facts"></dl>
           <h4>Tindakan</h4>
           <div class="stack">
             <button type="button" id="replace-btn"></button>
@@ -367,34 +411,39 @@
         <p id="version-empty" class="muted">Belum ada versi. Simpan satu sebelum mencoba susunan lain, supaya bisa kembali.</p>
         <ul id="version-list" class="version-list"></ul>
       </div>
+      <div class="ai-box">
+        <h2 class="ai"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M7 1l1.6 4.4L13 7 8.6 8.6 7 13 5.4 8.6 1 7l4.4-1.600zM13 10l.8 2.2L16 13l-2.2.8L13 16l-.8-2.2L10 13l2.2-.8z"/></svg>Alur AI</h2>
+        <div class="ai-grid"><button type="button" id="ai-pause">Potong jeda</button><button type="button" id="ai-transcript">Buat transkrip</button><button type="button" id="ai-motion">Animasi teks</button><button type="button" id="ai-mix">Mix otomatis</button></div>
+      </div>
     </aside>
 
     <section class="timeline" aria-labelledby="seq-name">
       <div class="tl-toolbar">
         <h2 id="seq-name"></h2>
         <div class="tools" role="group" aria-label="Alat">
-          <button type="button" data-tool="select" aria-pressed="true" title="Klik untuk memilih, tarik ujung klip untuk trim. Shift sambil menarik ikut merapatkan.">Pilih <kbd>V</kbd></button>
-          <button type="button" data-tool="slip" aria-pressed="false" title="Tarik klip untuk mengganti bagian rekaman yang tampil">Slip <kbd>Y</kbd></button>
-          <button type="button" data-tool="roll" aria-pressed="false" title="Tarik titik potong di antara dua klip">Roll <kbd>N</kbd></button>
-          <button type="button" data-tool="slide" aria-pressed="false" title="Tarik klip di antara dua tetangganya">Slide <kbd>U</kbd></button>
+          <button type="button" data-tool="select" class="icon" aria-pressed="true" aria-label="Pilih" title="Pilih (V). Klik untuk memilih, tarik ujung klip untuk trim. Shift sambil menarik ikut merapatkan."><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M4 2l8.5 7H8.4l2.2 4.3-1.8.9-2.2-4.4L4 12.200z"/></svg></button>
+          <button type="button" data-tool="slip" class="icon" aria-pressed="false" aria-label="Slip" title="Slip (Y). Tarik klip untuk mengganti bagian rekaman yang tampil"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4v8M13 4v8M5 8h6M7 6 5 8l2 2M9 6l2 2-2 2"/></svg></button>
+          <button type="button" data-tool="roll" class="icon" aria-pressed="false" aria-label="Roll" title="Roll (N). Tarik titik potong di antara dua klip"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M6 5.5 3 8l3 2.500M10 5.5 13 8l-3 2.5"/></svg></button>
+          <button type="button" data-tool="slide" class="icon" aria-pressed="false" aria-label="Slide" title="Slide (U). Tarik klip di antara dua tetangganya"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5h5v6h-5zM3.5 6.5 2 8l1.5 1.500M12.5 6.5 14 8l-1.5 1.5"/></svg></button>
         </div>
         <div class="tools" role="group" aria-label="Edit">
-          <button type="button" id="blade-btn" title="Potong semua track yang tidak terkunci di playhead">Potong <kbd>B</kbd></button>
+          <button type="button" id="blade-btn" class="chip" title="Potong semua track yang tidak terkunci di playhead"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5 6 8M5.5 2.5 10 8M4.8 9.5a2 2 0 1 0 .1 0zM11.2 9.5a2 2 0 1 0 .1 0z"/></svg>Potong <kbd>B</kbd></button>
           <button type="button" id="in-btn" title="Tandai In di playhead">In <kbd>I</kbd></button>
           <button type="button" id="out-btn" title="Tandai Out di playhead">Out <kbd>O</kbd></button>
           <button type="button" id="ripple-btn" title="Hapus rentang In sampai Out dan rapatkan" disabled>Rapatkan <kbd>Shift+Del</kbd></button>
-          <button type="button" id="undo-btn" title="Urungkan (Ctrl+Z)">Urungkan</button>
-          <button type="button" id="redo-btn" title="Ulangi (Ctrl+Shift+Z)">Ulangi</button>
+          <button type="button" id="undo-btn" class="icon" title="Urungkan (Ctrl+Z)" aria-label="Urungkan"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3 3 6l3 3M3 6h6.500a3.5 3.5 0 0 1 0 7H7"/></svg></button>
+          <button type="button" id="redo-btn" class="icon" title="Ulangi (Ctrl+Shift+Z)" aria-label="Ulangi"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3 3 3-3 3M13 6H6.500a3.5 3.5 0 0 0 0 7H9"/></svg></button>
         </div>
         <span class="inout tnum" id="inout"></span>
         <div class="tools end" role="group" aria-label="Tampilan timeline">
-          <button type="button" id="marker-btn" title="Pasang atau cabut marker di playhead. Page Up dan Page Down melompat antar marker.">Marker <kbd>Shift+M</kbd></button>
-          <button type="button" id="subs-btn" title="Impor subtitle .srt atau .vtt, menggantikan subtitle yang ada. Judul dan nama tetap.">Impor subtitle</button>
+          <button type="button" id="marker-btn" class="icon" title="Marker (Shift+M). Pasang atau cabut marker di playhead. Page Up dan Page Down melompat antar marker." aria-label="Marker"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h8v7L8 13.5 4 9.500z"/></svg></button>
+          <button type="button" id="subs-btn" class="icon" title="Impor subtitle .srt atau .vtt, menggantikan subtitle yang ada. Judul dan nama tetap." aria-label="Impor subtitle"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12v8.500H2zM4.5 9.5h3M9 9.5h2.5"/></svg></button>
           <button type="button" id="title-btn" title="Judul baru di playhead, tiga detik">Judul <kbd>T</kbd></button>
           <button type="button" id="story-btn" title="Mulai bagian cerita baru di playhead">Bagian baru <kbd>M</kbd></button>
           <button type="button" id="zoom-out" title="Perkecil (minus)" aria-label="Perkecil timeline">&minus;</button>
+          <input type="range" id="zoom-range" class="zoom-range" min="0" max="100" step="1" value="0" aria-label="Perbesaran timeline">
           <button type="button" id="zoom-in" title="Perbesar (plus)" aria-label="Perbesar timeline">+</button>
-          <button type="button" id="zoom-fit" title="Muat seluruh sequence">Muat semua <kbd>0</kbd></button>
+          <button type="button" id="zoom-fit" class="icon" title="Muat seluruh sequence (0)" aria-label="Muat semua"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3v10M13.5 3v10M5 8h6M6.5 6 4.8 8l1.7 2M9.5 6l1.7 2-1.7 2"/></svg></button>
         </div>
       </div>
       <form id="story-form" class="story-form" hidden>

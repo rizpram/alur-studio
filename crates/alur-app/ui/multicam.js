@@ -50,6 +50,17 @@ function markCurrent() {
     b.setAttribute('aria-pressed', String(on));
     b.lastChild.textContent = b.dataset.name + (on ? ', dipakai' : '');
   }
+  const g = activeGroup(), ul = $('cam-list'), held = ul.contains(document.activeElement);
+  ul.replaceChildren(...(g ? cameras(g) : []).map((m, i) => {
+    const on = !!at && m.asset === at.c.asset_id;
+    const b = el('button', { type: 'button', title: `Pakai ${m.a.name} dari playhead (${i + 1})` }, el('span', { className: 'badge' }, String(i + 1)), el('span', {}, m.a.name), el('span', { className: 'muted' }, on ? 'Dipakai' : m.a.offline ? 'File pindah' : ''));
+    b.setAttribute('aria-pressed', String(on));
+    b.addEventListener('click', () => switchTo(i));
+    return el('li', {}, b);
+  }));
+  if (!g) ul.append(el('li', { className: 'empty' }, 'Kamera muncul di sini setelah disinkronkan.'));
+  if (held) { const b = ul.querySelector('[aria-pressed="true"]'); if (b) b.focus(); }
+  if (ws === 'multicam') renderHeads();
 }
 // The cameras show the moment under the playhead; without a multicam clip
 // there, the start of what the group shares.
@@ -162,7 +173,7 @@ $('mc-place').addEventListener('click', async () => {
   const r = await call('place_multicam', { group: activeGroup().id, atFrame: playhead, videoTrack: target.video, audioTrack: target.audio });
   if (r) { zoomFit(); seek(playhead); }
 });
-function renderMulticam() { renderSync(); renderGrid(); }
+function renderMulticam() { renderSync(); renderGrid(); renderPauses(); }
 screens.multicam.render = renderMulticam;
 screens.multicam.moved = () => { markCurrent(); loadCams(); };
 // Timeline rows of this screen: one per camera, only the used parts filled.
@@ -170,5 +181,5 @@ function angleRows() {
   const g = activeGroup();
   if (!g) return null;
   const track = S.tracks.find((t) => t.kind === 'video' && t.clips.some((c) => c.multicam && c.multicam.group === g.id));
-  return track ? cameras(g).map((m, i) => ({ track, angle: m.asset, name: String(i + 1), role: m.a.name, w: 60 })) : null;
+  return track ? cameras(g).map((m, i) => ({ track, angle: m.asset, name: String(i + 1), role: m.a.name, offset: m.offset, w: 60 })) : null;
 }

@@ -24,6 +24,7 @@
 | 2026-12-09 | Licence: GPL. FFmpeg GPL build with libx264; Alur Studio under GPL-3.0-or-later (product owner chose option 2) | ADR-0003 |
 | 2026-12-29 | UI direction: large dense timeline, neutral dark grey (product owner chose from three mockups) | `DESIGN.md` |
 | 2026-12-30 | Story, Multicam, Color, Mix and Deliver layouts drawn by Claude in the same direction; not yet reviewed screen by screen by the product owner | `DESIGN.md`, `docs/design/` |
+| 2026-12-30 | Target look sent by the product owner replaces the grey and amber direction: six-screen board, purple accent, teal playhead, splash screen and logo | `DESIGN.md` |
 
 ## Open (need the product owner or real devices)
 - Minimum macOS/Windows versions; Legion GPU/driver; representative footage.

@@ -16,7 +16,7 @@ function setWorkspace(name) {
   for (const b of document.querySelectorAll('.screen-tab')) {
     if (b.dataset.ws === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
-  for (const e of document.querySelectorAll('[data-only]')) e.hidden = e.dataset.only !== name;
+  for (const e of document.querySelectorAll('[data-only]')) e.hidden = !e.dataset.only.split(' ').includes(name);
   document.querySelector('.timeline').hidden = name === 'color';
   $('viewer-title').textContent = { multicam: 'Hasil', deliver: 'Bingkai' }[name] || 'Program';
   if (name !== 'color') setCompare(null);
@@ -67,6 +67,8 @@ function newProject() {
   playhead = 0; markIn = markOut = null; selectedClip = null; fitMode = true;
   setLoop(false);
   resetVersions();
+  binWant = 'all'; filmWant.length = 0;
+  showTab('media'); showTab('clip');
   rdEdit = pauses = groupId = transcriptsFor = attrFrom = null;
   finding = false; picking = null; trShown = null; $('tr-ask').hidden = true; newGroup = false; mixTrack = null; mixReport = null; mixRoles = {}; checkedFor = null;
   $('rd-form').hidden = true; $('find-box').hidden = true;
@@ -146,17 +148,13 @@ function sized(cv) {
   return { c, w, h };
 }
 function beatAt(f) { return S.story.findLastIndex((b) => b.start <= f); }
-function drawThumb(cv, ref) {
-  const im = ref && thumb(ref.asset, ref.frame);
-  if (im) { cv.width = 160; cv.height = 90; cv.getContext('2d').drawImage(im, 0, 0); }
-}
 // thumbnails arrive one by one; canvases waiting for one register here
 function renderWaitingThumbs() {
   for (const cv of document.querySelectorAll('canvas[data-ref]')) {
     if (cv.dataset.done === cv.dataset.ref || cv.closest('[hidden]')) continue;
-    const [asset, frame] = cv.dataset.ref.split('/');
-    if (!thumbs.get(cv.dataset.ref)) { thumb(asset, +frame); continue; }
-    drawThumb(cv, { asset, frame: +frame });
+    const ref = cv.dataset.ref, im = wantMedia(thumbs, ref, ref.startsWith('lut/') ? ref : 'thumb/' + ref, decodeThumb);
+    if (!im) continue;
+    cv.getContext('2d').drawImage(im, 0, 0, 160, 90);
     cv.dataset.done = cv.dataset.ref;
   }
 }
