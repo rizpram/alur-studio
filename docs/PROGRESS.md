@@ -277,6 +277,8 @@ Belum:
   berurutan di klip video, warna track suara menurut isinya, penggeser
   perbesaran, pratinjau LUT dari klip yang sedang dikoreksi, grafik EQ, daftar
   kamera, dan potong jeda di Multicam.
+* Perangkat audio yang terputus saat aplikasi terbuka disambung lagi sendiri.
+  Sebelumnya video tidak bisa diputar lagi sampai aplikasi dibuka ulang.
 * Yang ada di target tetapi belum punya mesin tidak diberi tombol; daftarnya di
   DESIGN.md.
 
