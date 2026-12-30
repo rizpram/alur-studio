@@ -15,7 +15,8 @@ if os.name == "nt":
 good = 0
 for where in ("gpu", "cpu"):
     start = time.time()
-    p = subprocess.Popen([app, "--transcribe-offline", model, sound, where], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    p = subprocess.Popen([app, "--transcribe-offline", model, sound, where], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         env={**os.environ, "GGML_VK_DISABLE_COOPMAT2": "1"})
     try:
         out = p.communicate(timeout=420)[0]
     except subprocess.TimeoutExpired:
@@ -28,6 +29,7 @@ for where in ("gpu", "cpu"):
     text = " ".join(w[2] for w in words)
     ok = "tumpah di atas tanggul" in text and all(a[1] <= b[0] for a, b in zip(words, words[1:]))
     good += ok
+    print([x for x in lines if not {"words", "progress"} & set(x)])
     print(f"{where}: exit {code}, {time.time() - start:.0f} s, {'ok' if ok else lines[-1:]}: {text}", flush=True)
 # the editor falls back to the processor when the graphics card gives up
 sys.exit(0 if good and ok else 1)

@@ -391,6 +391,9 @@ pub fn transcribe(app: tauri::AppHandle, st: S, asset_id: Id, offline: bool) -> 
                 show(&|t| (t.state, t.progress) = (state, p));
             }
         };
+        // said with the result, so a slow computer can be told from a
+        // graphics card that is not used
+        let mut how = String::new();
         let sound = Temp(std::env::temp_dir().join(format!("alur-{}.flac", new_id())));
         let words = (|| {
             let stopped = |text: String| (cancel.load(Ordering::SeqCst), text);
@@ -415,7 +418,10 @@ pub fn transcribe(app: tauri::AppHandle, st: S, asset_id: Id, offline: bool) -> 
                 (_, Some(model)) => {
                     step("listen", 0.0);
                     let exe = std::env::current_exe().map_err(|e| stopped(e.to_string()))?;
-                    whisper::transcribe(&exe, &model, &sound.0, &mut |p| step("listen", p), &cancel).map_err(whisper)
+                    let start = Instant::now();
+                    let heard = whisper::transcribe(&exe, &model, &sound.0, &mut |p| step("listen", p), &cancel).map_err(whisper)?;
+                    how = messages::heard_on(start.elapsed(), heard.card.as_deref());
+                    Ok(heard.words)
                 }
                 _ => Err(whisper(whisper::Fail::Model)),
             }
@@ -437,7 +443,7 @@ pub fn transcribe(app: tauri::AppHandle, st: S, asset_id: Id, offline: bool) -> 
             save_now(&app);
         }
         show(&|t| match &done {
-            Ok(n) => (t.state, t.progress, t.message) = ("done", 1.0, Some(format!("{n} kalimat"))),
+            Ok(n) => (t.state, t.progress, t.message) = ("done", 1.0, Some(format!("{n} kalimat{how}"))),
             Err((true, _)) => t.state = "cancelled",
             Err((false, m)) => (t.state, t.message) = ("failed", Some(m.clone())),
         });

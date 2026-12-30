@@ -85,6 +85,13 @@ pub fn speech(e: &alur_media::speech::Fail) -> String {
     }
 }
 
+/// How long an offline transcript took and what worked on it.
+pub fn heard_on(took: std::time::Duration, card: Option<&str>) -> String {
+    let s = took.as_secs().max(1);
+    let time = if s < 60 { format!("{s} detik") } else { format!("{} menit {} detik", s / 60, s % 60) };
+    format!(", {time} dengan {}", card.map_or("prosesor".into(), |c| format!("kartu grafis {c}")))
+}
+
 /// Why an offline transcription stopped, and what to do.
 pub fn whisper(e: &alur_media::whisper::Fail) -> String {
     use alur_media::whisper::Fail::*;
