@@ -142,7 +142,7 @@ try {
   await b.keys(first === 'camA' ? '1' : '2'); await sleep(900); await b.keys(' '); await sleep(300);
   st = await state();
   const cut3 = tr(st, 'V1').clips.filter((c) => c.multicam).length;
-  record('Switching works while playing', cut3 === 3 && (await b.execute(() => playhead)) > 320, `${cut3} parts`);
+  record('Switching works while playing', cut3 === 3 && (await b.execute(() => playhead)) > 320, `${cut3} parts, playhead ${await b.execute(() => playhead)}`);
   const shades = await b.execute(() => [...document.querySelectorAll('.cam canvas')].map((c) => { const d = c.getContext('2d').getImageData(0, 0, 480, 270).data; return d.some((v, i) => i % 4 !== 3 && v > 60); }));
   record('Both camera pictures are live', shades.length === 2 && shades.every(Boolean));
   record('The current camera is marked', (await text('.cam.current')).includes('dipakai'), await text('.cam.current'));

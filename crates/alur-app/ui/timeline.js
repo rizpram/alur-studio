@@ -105,7 +105,7 @@ async function pumpMedia() {
   if (mediaBusy) return;
   mediaBusy = true;
   while (wantedMedia.length || (filmWant.length && !playing)) {
-    const j = wantedMedia.shift() || filmWant.shift();
+    const strip = !wantedMedia.length, j = wantedMedia.shift() || filmWant.shift();
     try {
       const r = await fetch(alurUrl(j.url));
       if (!r.ok) throw new Error(r.headers.get('X-Error') || String(r.status));
@@ -114,6 +114,7 @@ async function pumpMedia() {
       j.map.set(j.key, null);
     }
     drawTimeline();
+    if (strip) continue;
     renderBinThumbs();
     renderWaitingThumbs();
   }
@@ -321,8 +322,11 @@ function drawGhost(c, w) {
 // On the Multicam screen each camera has its own row over the same track.
 function rowClips(r) { return r.track ? (r.angle ? r.track.clips.filter((c) => c.asset_id === r.angle) : r.track.clips) : []; }
 
-let drawQueued = false;
-function drawTimeline() {
+// While playing only the playhead moves, so everything under it is painted
+// once and copied until something else changes.
+let drawQueued = false, under = null, underKey = '';
+function drawTimeline() { underKey = ''; queueTimeline(); }
+function queueTimeline() {
   if (drawQueued) return;
   drawQueued = true;
   requestAnimationFrame(() => { drawQueued = false; paintTimeline(); });
@@ -334,6 +338,14 @@ function paintTimeline() {
   const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
   if (tl.width !== pw || tl.height !== ph) { tl.width = pw; tl.height = ph; }
   const c = tl.getContext('2d');
+  const key = [pw, ph, scrollFrame, pxPerFrame, S.revision, selectedClip, selectedText, S.story.findLastIndex((b) => b.start <= playhead)].join('|');
+  if (playing && key === underKey) {
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.drawImage(under, 0, 0);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawPlayhead(c, h);
+    return;
+  }
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.fillStyle = COL.lane; c.fillRect(0, 0, w, h);
   c.font = FONT;
@@ -401,6 +413,15 @@ function paintTimeline() {
   pumpMedia();
   drawPauses(c, w);
   drawGhost(c, w);
+  if (playing && !drag) {
+    under = under || document.createElement('canvas');
+    if (under.width !== pw || under.height !== ph) { under.width = pw; under.height = ph; }
+    under.getContext('2d').drawImage(tl, 0, 0);
+    underKey = key;
+  }
+  drawPlayhead(c, h);
+}
+function drawPlayhead(c, h) {
   const px = xOf(playhead);
   c.fillStyle = COL.play;
   c.fillRect(px - 1, 0, 2, h);

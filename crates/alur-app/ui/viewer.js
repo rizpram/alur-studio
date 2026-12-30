@@ -179,7 +179,7 @@ function tick() {
   playhead = next;
   $('timecode').textContent = tc(playhead);
   if (!inflight) requestFrame(next);
-  drawTimeline();
+  queueTimeline();
   playheadMoved();
   requestAnimationFrame(tick);
 }
