@@ -63,13 +63,14 @@ function apply(snap) {
   renderBin();
   renderVersions();
   renderStatus();
+  renderTranscribing();
   updateInOut();
   if (fresh) newProject();
   else {
     relayout();
     // proxies report progress all the time; rebuilding controls for that
     // would pull them away from under the pointer
-    const key = JSON.stringify(snap, (k, v) => (k === 'proxy' ? undefined : v));
+    const key = JSON.stringify(snap, (k, v) => (k === 'proxy' || k === 'transcribing' ? undefined : v));
     if (key !== shownState) renderScreen();
     shownState = key;
   }
@@ -173,7 +174,7 @@ $('subs-btn').addEventListener('click', async () => {
 
 // ---------- keyboard ----------
 document.addEventListener('keydown', (e) => {
-  if (!S || !S.open) return;
+  if (!S || !S.open || $('conn-dialog').open) return;
   const tag = (e.target.tagName || '').toLowerCase();
   const mod = e.ctrlKey || e.metaKey;
   const k = e.key;

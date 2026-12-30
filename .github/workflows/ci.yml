@@ -182,6 +182,10 @@ jobs:
           pactl load-module module-null-sink sink_name=n && pactl set-default-sink n
           Xvfb :99 -screen 0 1600x1000x24 &
           sleep 1
+          # a stand-in for the Gemini service runs inside transcribe.mjs; the
+          # driver passes its environment on to the app
+          export XDG_CONFIG_HOME=$GITHUB_WORKSPACE/work/config ALUR_GEMINI_URL=http://127.0.0.1:4599
+          mkdir -p "$XDG_CONFIG_HOME"
           DISPLAY=:99 tauri-driver --port 4444 &
           sleep 2
           cd tests/e2e
@@ -189,6 +193,7 @@ jobs:
           code=0
           node clickthrough.mjs || code=1
           node screens.mjs || code=1
+          node transcribe.mjs || code=1
           exit $code
       - if: always()
         uses: actions/upload-artifact@v4

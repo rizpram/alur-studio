@@ -104,8 +104,14 @@ function linesIn(s) {
     const lines = transcripts[c.asset_id];
     if (!lines || c.compound || c.speed <= 0 || c.start >= s.end || c.start + c.frames <= s.start) continue;
     const fps = fpsNum(), a = c.source_in / fps, b = (c.source_in + sourceOffset(c, c.frames)) / fps;
-    for (const [from, to, text] of lines) {
+    for (let [from, to, text, words] of lines) {
       if (to <= a || from >= b) continue;
+      if (words.length) {
+        // only what this clip really holds of the sentence
+        const held = words.filter((w) => (w[0] + w[1]) / 2 >= a && (w[0] + w[1]) / 2 < b);
+        if (!held.length) continue;
+        from = held[0][0]; text = held.map((w) => w[2]).join(' ');
+      }
       const at = c.start + Math.round(clipTimeAt(c, (Math.max(from, a) - a) * fps));
       if (at < s.start || at >= s.end || taken.some((x) => Math.abs(x - at) < 2)) continue;
       taken.push(at);
@@ -137,7 +143,7 @@ function renderQuotes() {
         p.append(b, ' ');
       }
       body.append(p);
-    } else body.append(el('p', { className: s.missing ? 'error' : 'muted' }, s.missing ? 'Belum ada rekaman untuk bagian ini.' : any ? 'Tidak ada ucapan yang tertulis di transkrip untuk bagian ini.' : 'Impor transkrip rekaman untuk melihat ucapannya di sini.'));
+    } else body.append(el('p', { className: s.missing ? 'error' : 'muted' }, s.missing ? 'Belum ada rekaman untuk bagian ini.' : any ? 'Tidak ada ucapan yang tertulis di transkrip untuk bagian ini.' : 'Buat atau impor transkrip rekaman untuk melihat ucapannya di sini. Tekan Cari di transkrip.'));
     const pic = thumbCanvas(v && !v.offline ? v.thumb : null);
     if (s.missing) pic.className = '';
     li.append(pic, body);
@@ -162,8 +168,25 @@ function setFinding(on) {
     tr.textContent = '';
     for (const a of S.assets.filter((x) => x.has_audio)) tr.append(el('option', { value: a.id, selected: a.id === was }, a.transcript ? `${a.name}, ${a.transcript} baris` : `${a.name}, belum ada transkrip`));
     $('tr-import').disabled = !tr.options.length;
+    renderTranscribing();
   }
   renderQuotes();
+}
+// Picking part of a sentence: first word, then last word.
+let picking = null; // { line, a, b }, indexes of words
+function pickedRange(words, a, b) {
+  // a breath of room on both sides, never into the neighbouring word
+  const room = (gap) => Math.max(0, Math.min(0.08, gap / 2));
+  const [from, to] = [words[a][0], words[b][1]];
+  return [from - (a ? room(from - words[a - 1][1]) : Math.min(0.08, from)), to + (b + 1 < words.length ? room(words[b + 1][0] - to) : 0.08)];
+}
+function pickWord(i) {
+  const p = picking;
+  if (p.a === null || p.a !== p.b) p.a = p.b = i;
+  else { p.a = Math.min(p.a, i); p.b = Math.max(p.b, i); }
+  renderFind();
+  const b = document.querySelectorAll('.picks .say')[i];
+  if (b) b.focus({ preventScroll: true });
 }
 function renderFind() {
   const q = $('find-text').value.trim().toLowerCase(), ul = $('quote-list');
@@ -171,19 +194,35 @@ function renderFind() {
   const hits = [];
   for (const a of S.assets) for (const l of transcripts[a.id] || []) if (!q || l[2].toLowerCase().includes(q)) hits.push([a, l]);
   const any = Object.keys(transcripts).length;
-  $('quotes-empty').textContent = !any ? 'Belum ada transkrip. Pilih rekamannya, lalu impor file .srt atau .vtt dari rekaman itu.' : !hits.length ? `Tidak ada ucapan yang memuat "${$('find-text').value.trim()}".` : hits.length > 200 ? `Menampilkan 200 dari ${hits.length} kalimat. Ketik kata untuk mempersempit.` : '';
-  for (const [a, [from, to, text]] of hits.slice(0, 200)) {
+  $('quotes-empty').textContent = !any ? 'Belum ada transkrip. Pilih rekamannya, lalu tekan Buat transkrip atau impor file .srt atau .vtt.' : !hits.length ? `Tidak ada ucapan yang memuat "${$('find-text').value.trim()}".` : hits.length > 200 ? `Menampilkan 200 dari ${hits.length} kalimat. Ketik kata untuk mempersempit.` : '';
+  for (const [a, line] of hits.slice(0, 200)) {
+    let [from, to, text, words] = line;
+    const chosen = picking && picking.line === line ? picking : null;
+    if (chosen && chosen.a !== null) [from, to] = pickedRange(words, chosen.a, chosen.b);
     const p = el('p');
     const i = q ? text.toLowerCase().indexOf(q) : -1;
-    if (i < 0) p.textContent = text; else p.append(text.slice(0, i), el('mark', {}, text.slice(i, i + q.length)), text.slice(i + q.length));
-    const add = el('button', { type: 'button', disabled: !$('find-section').options.length || a.offline }, 'Tambahkan');
+    if (chosen) {
+      p.className = 'picks';
+      words.forEach((w, n) => {
+        const b = el('button', { type: 'button', className: 'say', 'aria-pressed': String(chosen.a !== null && n >= chosen.a && n <= chosen.b) }, w[2]);
+        b.addEventListener('click', () => pickWord(n));
+        p.append(b, ' ');
+      });
+    } else if (i < 0) p.textContent = text; else p.append(text.slice(0, i), el('mark', {}, text.slice(i, i + q.length)), text.slice(i + q.length));
+    const add = el('button', { type: 'button', disabled: !$('find-section').options.length || a.offline }, chosen && chosen.a !== null ? 'Tambahkan pilihan' : 'Tambahkan');
+    const acts = el('div', { className: 'acts' }, add);
+    if (words.length > 1) {
+      const b = el('button', { type: 'button', 'aria-pressed': String(!!chosen), title: 'Pakai sebagian kalimat: klik kata pertama, lalu kata terakhir' }, chosen ? 'Pakai semua kata' : 'Pilih kata');
+      b.addEventListener('click', () => { picking = chosen ? null : { line, a: null, b: null }; renderFind(); });
+      acts.append(b);
+    }
     add.addEventListener('click', async () => {
       const id = $('find-section').value;
       const r = await call('add_quote', { assetId: a.id, fromS: from, toS: to, section: id, videoTrack: target.video, audioTrack: target.audio });
       if (r) toast(`Ditambahkan ke ${$('find-section').selectedOptions[0].textContent}.`, true);
     });
     ul.append(el('li', { className: 'quote' }, thumbCanvas(a.has_video && !a.offline ? { asset: a.id, frame: Math.round(from * fpsNum()) } : null),
-      el('div', {}, el('h3', {}, a.name, el('span', { className: 'tnum' }, `${tc(Math.round(from * fpsNum()))}, ${comma(to - from)} dtk`)), p), add));
+      el('div', {}, el('h3', {}, a.name, el('span', { className: 'tnum' }, `${tc(Math.round(from * fpsNum()))}, ${comma(to - from)} dtk`)), p), acts));
   }
   renderWaitingThumbs();
 }

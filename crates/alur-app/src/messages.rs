@@ -65,3 +65,21 @@ pub fn snapshot(e: SnapshotError) -> String {
         }
     }
 }
+
+/// Why a transcription or a connection test stopped, and what to do.
+pub fn speech(e: &alur_media::speech::Fail) -> String {
+    use alur_media::speech::Fail::*;
+    match e {
+        Cancelled => "Dihentikan.".into(),
+        Key => "Kunci API ini ditolak Google. Periksa atau ganti kuncinya di Koneksi AI.".into(),
+        Denied => "Kunci ini tidak diizinkan memakai Gemini API. Periksa izin kuncinya di Google AI Studio.".into(),
+        Quota => "Jatah pemakaian Gemini untuk kunci ini habis. Coba lagi nanti, atau aktifkan penagihan di Google AI Studio.".into(),
+        Busy => "Layanan Gemini sedang sibuk. Coba lagi beberapa menit lagi.".into(),
+        Network => "Gemini tidak bisa dihubungi. Periksa sambungan internet, lalu coba lagi.".into(),
+        Model => "Model transkrip itu tidak tersedia untuk akun ini. Tekan Uji di Koneksi AI untuk memuat daftar terbaru.".into(),
+        Blocked => "Gemini menolak memproses rekaman ini.".into(),
+        NoSpeech => "Gemini tidak menemukan ucapan di rekaman ini.".into(),
+        Incomplete => "Transkripnya terpotong sebelum rekaman selesai, jadi tidak disimpan. Coba lagi, atau bagi rekamannya jadi lebih pendek.".into(),
+        Other(d) => format!("Transkrip gagal dibuat ({d})."),
+    }
+}

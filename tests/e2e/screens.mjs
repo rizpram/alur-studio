@@ -101,10 +101,10 @@ try {
   await fill('#find-text', 'nelayan'); await sleep(300);
   record('Transcript search finds the spoken word', (await b.$$('#quote-list .quote')).length === 1 && (await text('#quote-list')).includes('Nelayan berangkat'));
   await fill('#find-text', 'selamat'); await sleep(200);
-  await click('#quote-list .quote > button'); await sleep(500);
+  await click('#quote-list .quote .acts button'); await sleep(500);
   await fill('#find-text', 'nelayan');
   await b.execute(() => { const e = document.getElementById('find-section'); e.value = e.options[1].value; });
-  await click('#quote-list .quote > button'); await sleep(500);
+  await click('#quote-list .quote .acts button'); await sleep(500);
   st = await state();
   record('Quotes land in their sections, back to back', st.story.length === 2 && st.story[0].start === 0 && st.story[1].start === 75 && st.duration_frames === 175, JSON.stringify([st.story.map((x) => x.start), st.duration_frames]));
   await click('#find-toggle'); await sleep(300);

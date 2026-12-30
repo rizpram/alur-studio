@@ -67,6 +67,7 @@ pub fn extend(st: &AppState, s: &Session, seq: &Sequence, v: &mut Value) {
             json!({ "id": g.id, "name": g.name, "master": g.master_audio, "members": members })
         })
         .collect::<Vec<_>>());
+    v["transcribing"] = json!(*st.transcribing.lock().unwrap());
     v["exports"] = st.exports.lock().unwrap().json();
 }
 
@@ -827,7 +828,7 @@ pub fn import_transcript(
     Ok(snapshot(&st))
 }
 
-/// Every transcript, in seconds of its source.
+/// Every transcript, in seconds of its source: start, end, text, words.
 #[tauri::command]
 pub fn get_transcript(st: S) -> Result<Value, String> {
     let g = st.session.lock().unwrap();
@@ -840,7 +841,10 @@ pub fn get_transcript(st: S) -> Result<Value, String> {
             json!(a
                 .transcript
                 .iter()
-                .map(|l| json!([l.range.start.to_f64(), l.range.end().to_f64(), l.text]))
+                .map(|l| {
+                    let words: Vec<_> = l.words.iter().map(|w| (w.range.start.to_f64(), w.range.end().to_f64(), &w.text)).collect();
+                    json!([l.range.start.to_f64(), l.range.end().to_f64(), l.text, words])
+                })
                 .collect::<Vec<_>>())
         ))
         .collect::<serde_json::Map<_, _>>()))

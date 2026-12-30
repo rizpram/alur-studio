@@ -134,8 +134,8 @@ Selesai, rincian dan bukti di `docs/G2-other-screens.md`:
 Belum:
 
 * Dicoba orang di Mac dan Windows, dan dengan rekaman asli.
-* Yang butuh model AI (transkrip otomatis, saran kamera, chat): belum ada
-  penyedia yang terhubung.
+* Yang butuh model AI (saran kamera, chat): belum ada. Transkrip otomatis:
+  lihat bagian terakhir.
 
 ## Crop, mask, keyframe, dan kecepatan (branch feat/visual-tools, dari main)
 
@@ -207,3 +207,18 @@ Belum:
 
 * Mempertahankan nada suara, kurva melengkung, ramp mundur, ramp pada compound
   clip, dan dicoba orang di Mac dan Windows.
+
+## Transkrip otomatis dan Koneksi AI (dari main)
+
+* Menu Koneksi AI di layar awal dan bar atas: beberapa kunci API dengan nama,
+  uji kunci, pilih koneksi dan model untuk transkrip. Kunci disimpan di
+  Keychain atau Windows Credential Manager. Kunci layanan lain bisa disimpan,
+  dengan keterangan bahwa belum ada fitur yang memakainya.
+* Story: Buat transkrip mengirim suara rekaman ke Gemini setelah disetujui, dan
+  menyimpan waktu tiap kata. Bisa dihentikan. Kutipan menampilkan hanya kata
+  yang benar-benar ada di klipnya, dan sebagian kalimat bisa ditambahkan.
+* Diuji dengan layanan tiruan: tests/speech.rs dan tests/e2e/transcribe.mjs.
+
+Belum: dicoba dengan kunci dan wawancara asli, penyimpanan kunci di Mac dan
+Windows asli, memperbaiki teks transkrip dengan tangan, dan Whisper untuk mode
+offline (ADR-0004).

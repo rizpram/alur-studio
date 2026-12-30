@@ -17,3 +17,5 @@ serde_json.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+# system TLS (Schannel, Security.framework, OpenSSL 3), no bundled crypto
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "json"] }
