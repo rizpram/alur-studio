@@ -84,3 +84,19 @@ pub fn speech(e: &alur_media::speech::Fail) -> String {
         Other(d) => format!("Transkrip gagal dibuat ({d})."),
     }
 }
+
+/// Why an offline transcription stopped, and what to do.
+pub fn whisper(e: &alur_media::whisper::Fail) -> String {
+    use alur_media::whisper::Fail::*;
+    match e {
+        Cancelled => "Dihentikan.".into(),
+        Network => "Unduhan model terputus. Periksa sambungan internet, lalu tekan Buat transkrip lagi. Unduhannya dilanjutkan, tidak diulang.".into(),
+        Damaged => "Model yang diunduh rusak, jadi dibuang. Tekan Buat transkrip untuk mengunduhnya lagi.".into(),
+        Model => "Model offline tidak bisa dimuat. Tutup aplikasi lain yang berat lalu coba lagi. Kalau tetap gagal, hapus modelnya di Koneksi AI supaya diunduh ulang.".into(),
+        Processor => "Prosesor komputer ini terlalu lama untuk transkrip offline. Pakai Gemini.".into(),
+        Driver => "Driver kartu grafis komputer ini belum lengkap (Vulkan tidak ditemukan). Pasang driver terbaru, lalu coba lagi.".into(),
+        NoSpeech => "Tidak ada ucapan yang ditemukan di rekaman ini.".into(),
+        Crashed => "Mesin transkrip offline berhenti sendiri. Tutup aplikasi lain yang berat, lalu coba lagi.".into(),
+        Other(d) => format!("Transkrip gagal dibuat ({d})."),
+    }
+}

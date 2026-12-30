@@ -6,6 +6,7 @@
 let conns = null, connEdit = null, connBusy = null;
 const connNotes = new Map(); // id -> { text, bad }: what the last test said
 const PROVIDERS = { gemini: 'Google Gemini', other: 'Layanan lain' };
+const mb = (n) => `${Math.round(n / 1e6)} MB`;
 const activeConn = () => conns && conns.list.find((c) => c.id === conns.transcribe);
 
 async function loadConns() {
@@ -70,6 +71,12 @@ function renderConns() {
     li.append(acts);
     ul.append(li);
   }
+  const o = conns.offline;
+  $('off-text').textContent = o.ready ? `Model Whisper ada di komputer ini, ${mb(o.bytes)}. Transkrip offline tidak butuh internet.`
+    : o.begun ? `Unduhan model Whisper baru ${mb(o.begun)} dari ${mb(o.bytes)}. Dilanjutkan saat transkrip offline dibuat lagi.`
+      : `Model Whisper belum ada di komputer ini. Diunduh sekali, ${mb(o.bytes)}, saat transkrip offline pertama dibuat.`;
+  $('off-remove').hidden = !o.ready && !o.begun;
+  $('off-remove').disabled = !!(S && S.open && trRunning());
   if (S && S.open) renderTranscribing();
 }
 async function testConn(c) {
@@ -96,15 +103,16 @@ $('conn-form').addEventListener('submit', async (e) => {
   connSay(`${c.name} disimpan.`);
   if (args.key && c.provider === 'gemini') testConn(c);
 });
+$('off-remove').addEventListener('click', async () => { if (await connCall('remove_model')) connSay('Model offline dihapus dari komputer ini.'); });
 for (const id of ['conn-open', 'conn-open-start']) $(id).addEventListener('click', openConns);
 
 // ---------- making a transcript ----------
 const PRICE_PER_HOUR = 0.19; // USD, gemini-transcribe-1, paid tier, 30 Dec 2026
 let trShown = null;
-const trRunning = () => S.transcribing && ['sound', 'upload', 'wait'].includes(S.transcribing.state);
+const trRunning = () => S.transcribing && ['download', 'sound', 'upload', 'wait', 'listen'].includes(S.transcribing.state);
 function trText(t) {
   const p = `${Math.floor(t.progress * 100)}%`;
-  return { sound: `Menyiapkan suara ${t.name}, ${p}`, upload: `Mengirim suara ${t.name}, ${p}`, wait: `Gemini sedang menulis transkrip ${t.name}` }[t.state] || '';
+  return { download: `Mengunduh model offline, ${p} dari ${conns ? mb(conns.offline.bytes) : 'model'}`, listen: `Menulis transkrip ${t.name} di komputer ini, ${p}`, sound: `Menyiapkan suara ${t.name}, ${p}`, upload: `Mengirim suara ${t.name}, ${p}`, wait: `Gemini sedang menulis transkrip ${t.name}` }[t.state] || '';
 }
 function renderTranscribing() {
   const t = S.transcribing, on = trRunning();
@@ -115,6 +123,7 @@ function renderTranscribing() {
   if (now === trShown) return;
   const before = trShown;
   trShown = now;
+  if (t && !on) loadConns();
   if (!before || !t || on) return;
   if (t.state === 'done') {
     transcriptsFor = null;
@@ -123,22 +132,51 @@ function renderTranscribing() {
   } else if (t.state === 'failed') toast(t.message);
   else toast(`Transkrip ${t.name} dihentikan. Tidak ada yang berubah.`, true);
 }
+const trBy = () => document.querySelector('input[name=tr-by]:checked').value;
 async function askTranscribe() {
-  if (!conns) await loadConns();
-  if (!activeConn()) { await openConns(); connSay('Tambahkan kunci Gemini dulu untuk membuat transkrip.'); return; }
+  await loadConns();
+  if (!conns) { toast($('conn-msg').textContent); return; }
   const a = assetById($('tr-asset').value);
   if (!a) return;
   if (a.offline) { toast(`File ${a.name} pindah. Cari filenya dulu.`); return; }
-  const min = a.duration_frames / fpsNum() / 60, usd = min / 60 * PRICE_PER_HOUR;
-  $('tr-what').textContent = `Suara ${a.name} (${min < 1 ? 'kurang dari 1' : Math.round(min)} menit) akan dikirim ke Google lewat koneksi ${activeConn().name}. Gambarnya tidak dikirim.`;
-  $('tr-cost').textContent = `Paket berbayar: ${usd < 0.01 ? 'kurang dari $0,01' : 'sekitar $' + comma(usd, 2)}. Paket gratis: tanpa biaya, tetapi Google boleh memakai suaranya untuk mengembangkan produknya.`;
+  const last = conns.offline.last;
+  const by = last === true || !activeConn() ? 'offline' : 'gemini';
+  document.querySelector(`input[name=tr-by][value=${by}]`).checked = true;
   $('tr-replace').hidden = !a.transcript;
   $('tr-ask').dataset.asset = a.id;
+  renderAsk();
   $('tr-ask').hidden = false;
   $('tr-send').focus();
 }
+function renderAsk() {
+  const a = assetById($('tr-ask').dataset.asset), c = activeConn(), o = conns.offline;
+  if (!a) { $('tr-ask').hidden = true; return; }
+  if (trBy() === 'offline') {
+    $('tr-what').textContent = `Suara ${a.name} diolah di komputer ini dan tidak dikirim ke mana pun. Tanpa biaya.`;
+    $('tr-cost').textContent = o.ready ? 'Lamanya tergantung kartu grafis. Komputer bisa terasa lebih lambat selama proses berjalan.'
+      : `Pertama kali, model Whisper diunduh dari Hugging Face, ${mb(o.bytes)}. Sesudah itu tidak butuh internet.${o.begun ? ` Unduhan sebelumnya dilanjutkan dari ${mb(o.begun)}.` : ''}`;
+    $('tr-send').textContent = o.ready ? 'Buat transkrip di komputer ini' : `Unduh ${mb(o.bytes - o.begun)} dan buat transkrip`;
+    return;
+  }
+  if (!c) {
+    $('tr-what').textContent = 'Gemini butuh kunci API milik sendiri.';
+    $('tr-cost').textContent = '';
+    $('tr-send').textContent = 'Tambah kunci Gemini';
+    return;
+  }
+  $('tr-send').textContent = 'Kirim suara dan buat transkrip';
+  const min = a.duration_frames / fpsNum() / 60, usd = min / 60 * PRICE_PER_HOUR;
+  $('tr-what').textContent = `Suara ${a.name} (${min < 1 ? 'kurang dari 1' : Math.round(min)} menit) akan dikirim ke Google lewat koneksi ${c.name}. Gambarnya tidak dikirim.`;
+  $('tr-cost').textContent = `Paket berbayar: ${usd < 0.01 ? 'kurang dari $0,01' : 'sekitar $' + comma(usd, 2)}. Paket gratis: tanpa biaya, tetapi Google boleh memakai suaranya untuk mengembangkan produknya.`;
+}
+for (const r of document.querySelectorAll('input[name=tr-by]')) r.addEventListener('change', renderAsk);
 $('tr-make').addEventListener('click', askTranscribe);
 $('tr-asset').addEventListener('change', () => { $('tr-ask').hidden = true; });
 $('tr-cancel').addEventListener('click', () => { $('tr-ask').hidden = true; $('tr-make').focus(); });
-$('tr-send').addEventListener('click', async () => { $('tr-ask').hidden = true; await call('transcribe', { assetId: $('tr-ask').dataset.asset }); });
+$('tr-send').addEventListener('click', async () => {
+  const offline = trBy() === 'offline';
+  $('tr-ask').hidden = true;
+  if (!offline && !activeConn()) { await openConns(); connSay('Tambahkan kunci Gemini dulu untuk membuat transkrip.'); return; }
+  await call('transcribe', { assetId: $('tr-ask').dataset.asset, offline });
+});
 $('tr-stop').addEventListener('click', () => invoke('stop_transcribe'));

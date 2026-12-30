@@ -26,7 +26,12 @@ jobs:
       - uses: actions/checkout@v4
       # Homebrew's ffmpeg is a GPL build with libx264, matching the licence model (GPL, ADR-0003).
       - run: brew install ffmpeg pkg-config
-      - run: cargo test -p alur-core -p alur-media --locked
+      # the offline transcription model, 574 MB, fetched once by the app's own
+      # code and then kept
+      - uses: actions/cache@v4
+        with: { path: whisper-model, key: ggml-large-v3-turbo-q5_0, enableCrossOsArchive: true }
+      - run: cargo test -p alur-core -p alur-media --locked -- --nocapture
+        env: { ALUR_WHISPER_DIR: "${{ github.workspace }}/whisper-model" }
       - run: cargo build --release -p alur-spike --locked
       - run: cargo run --release -p alur-spike -- run --dir work --secs 120 --play-secs 20 --skip-mlt
       - uses: actions/upload-artifact@v4
@@ -46,13 +51,20 @@ jobs:
           "FFMPEG_DIR=$dir" | Out-File -Append $env:GITHUB_ENV
           "$dir\bin" | Out-File -Append $env:GITHUB_PATH
       - run: cargo build --release -p alur-spike --locked
-      - run: cargo test -p alur-media --locked
+      # the offline transcription model, 574 MB, fetched once by the app's own
+      # code and then kept
+      - uses: actions/cache@v4
+        with: { path: whisper-model, key: ggml-large-v3-turbo-q5_0, enableCrossOsArchive: true }
+      - run: cargo test -p alur-media --locked -- --nocapture
+        env: { ALUR_WHISPER_DIR: "${{ github.workspace }}/whisper-model" }
       # same end-to-end spike as macOS now that the build has libx264
       - run: cargo run --release -p alur-spike -- run --dir work --secs 120 --play-secs 20 --skip-mlt
       - uses: actions/upload-artifact@v4
         with: { name: g1-report-windows-x64, path: work/g1_report.json }
   app-build:
     strategy:
+      # one system's failure says nothing about the other
+      fail-fast: false
       matrix:
         os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -70,14 +82,51 @@ jobs:
           $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
           "FFMPEG_DIR=$dir" | Out-File -Append $env:GITHUB_ENV
           "$dir\bin" | Out-File -Append $env:GITHUB_PATH
+      # Offline transcripts use the graphics card through Vulkan. Only the
+      # build needs the SDK; the driver brings vulkan-1.dll.
+      - if: runner.os == 'Windows'
+        name: Vulkan SDK
+        shell: pwsh
+        run: |
+          # not the newest: the shader compiler of 1.4.370 refuses the shaders
+          # of whisper.cpp 1.8.3
+          $v = "1.4.313.2"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe" -OutFile vulkan-sdk.exe
+          Start-Process .\vulkan-sdk.exe -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install" -Wait
+          $sdk = (Get-ChildItem C:\VulkanSDK)[0].FullName
+          "VULKAN_SDK=$sdk" | Out-File -Append $env:GITHUB_ENV
+          "$sdk\Bin" | Out-File -Append $env:GITHUB_PATH
       # bindgen in ffmpeg-sys-next's build script overflowed the default 1 MB
       # main-thread stack on windows-latest; give build scripts 8 MB
       - if: runner.os == 'Windows'
-        run: cargo build --release -p alur-app -p alur-spike --locked
+        # whisper.cpp's shader build nests folders past the 260 characters
+        # Windows allows, so the build happens in a short folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory C:\t | Out-Null
+          New-Item -ItemType Junction -Path target -Target C:\t | Out-Null
+          cargo build --release -p alur-app -p alur-spike --features alur-app/vulkan --locked
         env:
+          CARGO_TARGET_DIR: C:\t
           RUSTFLAGS: "-C link-arg=/STACK:8388608"
       - if: runner.os != 'Windows'
         run: cargo build --release -p alur-app -p alur-spike --locked
+      # the offline transcription model, 574 MB, fetched once by the app's own
+      # code and then kept
+      - uses: actions/cache@v4
+        with: { path: whisper-model, key: ggml-large-v3-turbo-q5_0, enableCrossOsArchive: true }
+      # The built program itself, as the editor starts it for a transcript.
+      # The runners have no usual graphics card, so this shows that it starts
+      # and works, not how fast it is.
+      - name: Offline transcript with the built app
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          mkdir -p work whisper-model
+          m=whisper-model/ggml-large-v3-turbo-q5_0.bin
+          [ -f $m ] || curl -sSfL -o $m $(grep -o 'https://huggingface.co[^"]*' crates/alur-media/src/whisper.rs)
+          ffmpeg -v error -y -i crates/alur-media/tests/data/ucapan-a.ogg -ar 16000 -ac 1 work/ucapan.flac
+          python3 tests/offline_worker.py target/release/alur-app $m work/ucapan.flac
       # Native viewer self-test: GPU surface under the webview. The app
       # builds a project from a frame-coded fixture, checks the frame code
       # after the GPU pass, plays 10 s, then holds a frame for a screenshot.
@@ -172,11 +221,19 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev libavdevice-dev libclang-dev pkg-config ffmpeg libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libasound2-dev webkit2gtk-driver xvfb pulseaudio pulseaudio-utils libasound2-plugins
       - run: cargo build --release -p alur-app -p alur-spike --locked
+      # the offline transcription model, 574 MB, fetched once by the app's own
+      # code and then kept
+      - uses: actions/cache@v4
+        with: { path: whisper-model, key: ggml-large-v3-turbo-q5_0, enableCrossOsArchive: true }
       - run: cargo install tauri-driver --locked
       - run: ./target/release/alur-spike run --dir work --secs 120 --play-secs 5 --skip-mlt
       - working-directory: tests/e2e
         run: npm ci
       - run: |
+          mkdir -p whisper-model
+          m=whisper-model/ggml-large-v3-turbo-q5_0.bin
+          [ -f $m ] || curl -sSfL -o $m $(grep -o 'https://huggingface.co[^"]*' crates/alur-media/src/whisper.rs)
+          ffmpeg -v error -y -i crates/alur-media/tests/data/ucapan-a.ogg work/ucapan.wav
           # the runner has no sound card; meters and playback need a device
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=n && pactl set-default-sink n
@@ -185,7 +242,9 @@ jobs:
           # a stand-in for the Gemini service runs inside transcribe.mjs; the
           # driver passes its environment on to the app
           export XDG_CONFIG_HOME=$GITHUB_WORKSPACE/work/config ALUR_GEMINI_URL=http://127.0.0.1:4599
-          mkdir -p "$XDG_CONFIG_HOME"
+          export XDG_DATA_HOME=$GITHUB_WORKSPACE/work/data ALUR_WHISPER_URL=http://127.0.0.1:4598/model
+          export WHISPER_MODEL=$GITHUB_WORKSPACE/$m SPEECH=$GITHUB_WORKSPACE/work/ucapan.wav
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
           DISPLAY=:99 tauri-driver --port 4444 &
           sleep 2
           cd tests/e2e

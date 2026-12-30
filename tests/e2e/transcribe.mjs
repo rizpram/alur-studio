@@ -1,7 +1,10 @@
 // Automated click-through of the AI connections menu and of making a
 // transcript, against a stand-in for the Gemini service on this computer.
 // tauri-driver must be started with ALUR_GEMINI_URL=http://127.0.0.1:4599 and
-// with XDG_CONFIG_HOME pointing at an empty folder.
+// with XDG_CONFIG_HOME pointing at an empty folder. For the offline part it
+// also needs ALUR_WHISPER_URL=http://127.0.0.1:4598/model and an empty
+// XDG_DATA_HOME; WHISPER_MODEL is the real model file, handed out by a
+// stand-in for the download. Without it the offline words are skipped.
 import { remote } from 'webdriverio';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -40,6 +43,22 @@ const server = http.createServer((req, res) => {
   });
 });
 await new Promise((r) => server.listen(4599, '127.0.0.1', r));
+
+// ---------- stand-in for the model download ----------
+const MODEL = process.env.WHISPER_MODEL, SIZE = 574041195, ranges = [];
+let model = 'slow';
+function head(from) { const b = Buffer.alloc(30e6), f = fs.openSync(MODEL, 'r'); fs.readSync(f, b, 0, b.length, from); fs.closeSync(f); return b; }
+http.createServer(async (req, res) => {
+  const from = +((req.headers.range || '').match(/bytes=(\d+)-/) || [0, 0])[1];
+  ranges.push(from);
+  if (model === 'gone') return res.writeHead(404).end();
+  if (model === 'wrong') { res.writeHead(200, { 'content-length': 9 }); return res.end('bukan ini'); }
+  res.writeHead(from ? 206 : 200, { 'content-length': SIZE - from });
+  if (model === 'real') return fs.createReadStream(MODEL, { start: from }).pipe(res);
+  // the start of the file in small pieces, then nothing more
+  const some = MODEL ? head(from) : Buffer.alloc(30e6);
+  for (let i = 0; i < 6; i += 1) { if (res.destroyed) return; res.write(some.subarray(i * 5e6, (i + 1) * 5e6)); await sleep(400); }
+}).listen(4598, '127.0.0.1');
 
 let failures = 0, count = 0;
 function record(step, ok, detail = '') {
@@ -82,6 +101,32 @@ try {
   await click('#find-toggle'); await sleep(200);
   record('Empty state names the button', (await text('#quotes-empty')).includes('Buat transkrip'));
   await click('#tr-make'); await sleep(400);
+  const first = await text('#tr-ask');
+  record('Without a key the offline way is chosen, with the size of the download', first.includes('tidak dikirim') && first.includes('Hugging Face, 574 MB') && (await text('#tr-send')).includes('Unduh 574 MB') && ranges.length === 0, first.replace(/\n/g, ' '));
+  await shot('0-offline-pertama');
+  await click('#tr-send');
+  await until(async () => /[1-9]\d*%/.test(await text('#tr-text')), 20000, 'download');
+  record('The download shows how far it is', await shown('#status-tr'), await text('#tr-text'));
+  await click('#tr-stop');
+  await until(async () => (await state()).transcribing.state === 'cancelled', 3000, 'stop');
+  await click('#tr-make'); await sleep(400);
+  record('Stopping keeps the part that was fetched', (await text('#tr-cost')).includes('dilanjutkan dari'), await text('#tr-cost'));
+  model = 'gone'; await click('#tr-send');
+  await until(async () => (await state()).transcribing.state === 'failed', 20000, 'gone');
+  await until(async () => (await text('#toast')).includes('404'), 3000, 'message');
+  record('It asks for the rest only, and a missing file is explained', ranges[ranges.length - 1] > 0, await text('#toast'));
+  await click('#conn-open'); await sleep(400);
+  record('The menu shows the half download', (await text('#off-text')).includes('dari 574 MB'), await text('#off-text'));
+  await click('#off-remove'); await sleep(400);
+  record('It can be removed', (await text('#off-text')).includes('belum ada') && !(await shown('#off-remove')), await text('#conn-msg'));
+  await click('#conn-close');
+  model = 'wrong'; await click('#tr-make'); await click('#tr-send');
+  await until(async () => (await state()).transcribing.state === 'failed', 20000, 'wrong');
+  await until(async () => (await text('#toast')).includes('rusak'), 5000, 'damaged');
+  record('Wrong contents are thrown away', (await text('#toast')).includes('rusak'), await text('#toast'));
+  await click('#tr-make'); await click('input[name=tr-by][value=gemini]'); await sleep(200);
+  record('Gemini without a key offers to add one', (await text('#tr-send')) === 'Tambah kunci Gemini');
+  await click('#tr-send'); await sleep(400);
   record('Without a key the menu opens and says what is needed', (await text('#conn-msg')).includes('Tambahkan kunci Gemini'));
 
   await fill('#conn-name', 'Gemini kantor'); await fill('#conn-key', 'kunci-salah'); await click('#conn-form button[type=submit]');
@@ -112,7 +157,7 @@ try {
   record('No key in the settings file or on the page', !files.includes(GOOD) && !files.includes('abc123') && files.includes('Gemini kantor') && !(await b.execute(() => document.documentElement.outerHTML + JSON.stringify(conns))).includes(GOOD));
   await click('#conn-close');
 
-  await click('#tr-make'); await sleep(300);
+  await click('#tr-make'); await click('input[name=tr-by][value=gemini]'); await sleep(300);
   const what = await text('#tr-ask');
   record('Consent names the recording, the receiver and the cost', what.includes('recorder_master') && what.includes('Google') && what.includes('$') && asks() === 0, what.replace(/\n/g, ' '));
   await shot('2-persetujuan');
@@ -120,7 +165,7 @@ try {
   record('Cancel sends nothing', !(await shown('#tr-ask')) && !seen.some((r) => r.url.startsWith('/upload')));
 
   slow = 6000;
-  await click('#tr-make'); await click('#tr-send');
+  await click('#tr-make'); await sleep(200); await click('input[name=tr-by][value=gemini]'); await click('#tr-send');
   await until(async () => (await text('#tr-text')).includes('menulis'), 30000, 'waiting');
   record('Progress shows on the story screen and in the status bar', await shown('#status-tr'), await text('#tr-text'));
   await shot('3-berjalan');
@@ -160,6 +205,32 @@ try {
   await click('#find-toggle'); await click('#tr-make'); await sleep(200);
   record('Making it again warns that the old one is replaced', await shown('#tr-replace'));
   await click('#tr-cancel');
+  // offline, with the real model and real speech
+  if (MODEL && process.env.SPEECH) {
+    model = 'real';
+    await click('.screen-tab[data-ws="edit"]'); await sleep(300);
+    await next([path.resolve(process.env.SPEECH)]); await click('#import-btn');
+    await until(async () => (await state()).assets.length === 2, 20000, 'import speech');
+    const id = (await state()).assets.find((a) => a.path.endsWith(path.basename(process.env.SPEECH)) || a.name.includes(path.basename(process.env.SPEECH, path.extname(process.env.SPEECH)))).id;
+    const sent = seen.length;
+    await click('.screen-tab[data-ws="story"]'); await sleep(400);
+    if (!(await shown('#tr-make'))) await click('#find-toggle');
+    await choose('#tr-asset', id); await click('#tr-make'); await click('input[name=tr-by][value=offline]'); await sleep(200);
+    const t0 = Date.now();
+    await click('#tr-send');
+    await until(async () => (await text('#tr-text')).includes('di komputer ini'), 180000, 'listening');
+    await shot('6-offline-berjalan');
+    await until(async () => ['done', 'failed'].includes((await state()).transcribing.state), 400000, 'offline');
+    const end = (await state()).transcribing;
+    record('Real speech becomes a transcript offline', end.state === 'done', `${end.message}, ${((Date.now() - t0) / 1000).toFixed(0)} s with the download`);
+    await sleep(600);
+    record('The words are the ones spoken', (await text('#quote-list')).toLowerCase().includes('tumpah di atas tanggul'), (await text('#quote-list')).replace(/\n/g, ' ').slice(0, 300));
+    record('Nothing went to Gemini', seen.length === sent);
+    await shot('7-offline-selesai');
+    await click('#tr-make'); await sleep(400);
+    record('The choice is remembered and nothing is downloaded again', (await text('#tr-send')) === 'Buat transkrip di komputer ini', await text('#tr-cost'));
+    await click('#tr-cancel');
+  } else console.log('SKIP  offline words: WHISPER_MODEL and SPEECH are not set');
   const errs = await b.execute(() => window.__errs);
   record('No script errors', errs.length === 0, JSON.stringify(errs));
 } catch (e) {
@@ -168,6 +239,5 @@ try {
 } finally {
   await b.deleteSession().catch(() => {});
 }
-server.close();
 console.log(`${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);

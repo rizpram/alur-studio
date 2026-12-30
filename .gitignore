@@ -7,3 +7,4 @@
 .env
 *.key
 /cache
+/whisper-model

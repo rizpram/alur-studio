@@ -32,6 +32,7 @@ $('open-btn').addEventListener('click', async () => {
 // ---------- state ----------
 let shownState = null;
 function apply(snap) {
+  if (S && snap.order < S.order) return;
   S = snap;
   $('start').hidden = !!snap.open;
   $('app').hidden = !snap.open;

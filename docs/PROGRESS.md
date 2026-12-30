@@ -218,10 +218,14 @@ Belum:
   menyimpan waktu tiap kata. Bisa dihentikan. Kutipan menampilkan hanya kata
   yang benar-benar ada di klipnya, dan sebagian kalimat bisa ditambahkan.
 * Diuji dengan layanan tiruan: tests/speech.rs dan tests/e2e/transcribe.mjs.
+* Transkrip offline dengan Whisper turbo (ADR-0006): dipilih di kotak yang sama,
+  suaranya tidak dikirim. Model 574 MB diunduh saat pertama dipakai, bisa
+  dihentikan dan dilanjutkan, dan bisa dihapus dari Koneksi AI. Memakai kartu
+  grafis lewat Metal di Mac dan Vulkan di Windows, dan prosesor kalau gagal.
 
 Belum: dicoba dengan kunci dan wawancara asli, penyimpanan kunci di Mac dan
-Windows asli, memperbaiki teks transkrip dengan tangan, dan Whisper untuk mode
-offline (ADR-0004).
+Windows asli, memperbaiki teks transkrip dengan tangan, dan kecepatan transkrip
+offline di Mac dan Legion.
 
 ## Animasi teks, grafik, dan video transparan
 
