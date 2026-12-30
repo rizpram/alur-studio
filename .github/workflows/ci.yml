@@ -119,6 +119,7 @@ jobs:
       # The runners have no usual graphics card, so this shows that it starts
       # and works, not how fast it is.
       - name: Offline transcript with the built app
+        timeout-minutes: 18
         shell: bash
         run: |
           mkdir -p work whisper-model

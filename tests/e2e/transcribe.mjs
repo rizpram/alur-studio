@@ -48,16 +48,16 @@ await new Promise((r) => server.listen(4599, '127.0.0.1', r));
 const MODEL = process.env.WHISPER_MODEL, SIZE = 574041195, ranges = [];
 let model = 'slow';
 function head(from) { const b = Buffer.alloc(30e6), f = fs.openSync(MODEL, 'r'); fs.readSync(f, b, 0, b.length, from); fs.closeSync(f); return b; }
-http.createServer((req, res) => {
+http.createServer(async (req, res) => {
   const from = +((req.headers.range || '').match(/bytes=(\d+)-/) || [0, 0])[1];
   ranges.push(from);
   if (model === 'gone') return res.writeHead(404).end();
   if (model === 'wrong') { res.writeHead(200, { 'content-length': 9 }); return res.end('bukan ini'); }
   res.writeHead(from ? 206 : 200, { 'content-length': SIZE - from });
   if (model === 'real') return fs.createReadStream(MODEL, { start: from }).pipe(res);
-  // the start of the file, then nothing more
+  // the start of the file in small pieces, then nothing more
   const some = MODEL ? head(from) : Buffer.alloc(30e6);
-  res.write(some);
+  for (let i = 0; i < 6; i += 1) { if (res.destroyed) return; res.write(some.subarray(i * 5e6, (i + 1) * 5e6)); await sleep(400); }
 }).listen(4598, '127.0.0.1');
 
 let failures = 0, count = 0;

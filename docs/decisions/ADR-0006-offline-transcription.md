@@ -17,7 +17,8 @@ by Claude.
   (`--transcribe-offline`). A graphics driver that crashes does not take the
   editor and its project along, stopping is immediate, and about 1 GB of
   memory is free again afterwards. If the graphics card fails, the same work
-  starts again on the processor.
+  starts again on the processor. When the editor is gone, the second process
+  ends at its next progress line.
 * **Only speech goes in.** A voice detector cuts the recording into stretches
   of up to 28 s at pauses. Whisper makes up text for silence, so it gets none.
 * **Word times** come from the model's attention (DTW in whisper.cpp). A word

@@ -15,9 +15,15 @@ if os.name == "nt":
 good = 0
 for where in ("gpu", "cpu"):
     start = time.time()
-    p = subprocess.Popen([app, "--transcribe-offline", model, sound, where], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    lines = [json.loads(x) for x in p.stdout.read().decode().splitlines()]
-    code = p.wait()
+    p = subprocess.Popen([app, "--transcribe-offline", model, sound, where], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    try:
+        out = p.communicate(timeout=420)[0]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out = p.communicate()[0]
+        print(f"{where}: did not finish in time", flush=True)
+    lines = [json.loads(x) for x in out.decode().splitlines()]
+    code = p.returncode
     words = next((x["words"] for x in lines if "words" in x), [])
     text = " ".join(w[2] for w in words)
     ok = "tumpah di atas tanggul" in text and all(a[1] <= b[0] for a, b in zip(words, words[1:]))

@@ -252,8 +252,7 @@ fn one_run(exe: &Path, model: &Path, audio: &Path, gpu: bool, progress: &mut dyn
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
     let mut child = cmd
-        // the worker ends when this pipe does, so none is left behind
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -306,16 +305,17 @@ fn word_of(v: &Value) -> Option<Word> {
     Some(Word { range: TimeRange::from_bounds(ms(0)?, ms(1)?), text: v[2].as_str()?.into() })
 }
 
-/// The second process. Answers in lines of JSON on standard output.
+/// The second process. Answers in lines of JSON on standard output, and ends
+/// at the next line when nobody reads them any more. It does not watch its
+/// input for that: on Windows a thread waiting there blocks every library
+/// that looks at the standard handles while it loads, graphics drivers too.
 pub fn worker(args: &[String]) -> i32 {
     let say = |v: Value| {
         let mut o = std::io::stdout().lock();
-        let _ = writeln!(o, "{v}").and_then(|()| o.flush());
+        if writeln!(o, "{v}").and_then(|()| o.flush()).is_err() {
+            std::process::exit(3);
+        }
     };
-    std::thread::spawn(|| {
-        let _ = std::io::stdin().read(&mut [0]);
-        std::process::exit(3);
-    });
     let [model, audio, on] = args else { return 2 };
     match words(Path::new(model), Path::new(audio), on == "gpu", &mut |p| say(json!({ "progress": p }))) {
         Ok(w) => say(json!({ "words": w.iter().map(|w| json!([w.from, w.to, w.text])).collect::<Vec<_>>() })),
@@ -379,6 +379,7 @@ fn words(model: &Path, audio: &Path, gpu: bool, progress: &mut dyn FnMut(f64)) -
     let some: Vec<_> = (0..windows.len().min(3)).map(|i| windows[i * windows.len() / windows.len().min(3)]).collect();
     let (mut indonesian, mut english) = (0.0, 0.0);
     for w in &some {
+        progress(0.0);
         state.pcm_to_mel(&sound(w)?, threads).map_err(engine)?;
         let (_, odds) = state.lang_detect(0, threads).map_err(engine)?;
         let of = |l: &str| whisper_rs::get_lang_id(l).and_then(|i| odds.get(i as usize)).copied().unwrap_or(0.0);
