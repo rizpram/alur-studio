@@ -45,7 +45,7 @@ struct Overlay {
 
 #[derive(Default)]
 pub struct Titles {
-    drawn: HashMap<(String, TextStyle, u32, u32), Overlay>,
+    drawn: HashMap<(String, TextStyle, u32, u32, u32), Overlay>,
 }
 
 struct Line {
@@ -99,9 +99,22 @@ fn wrap(text: &str, max: f32, wide: impl Fn(&str) -> f32) -> Vec<String> {
     out
 }
 
-fn draw(cue: &TextCue, fw: u32, fh: u32) -> Option<Overlay> {
-    let semi = FontRef::try_from_slice(SEMI).expect("bundled font");
-    let bold = FontRef::try_from_slice(BOLD).expect("bundled font");
+fn fonts() -> (FontRef<'static>, FontRef<'static>) {
+    let read = |font| FontRef::try_from_slice(font).expect("bundled font");
+    (read(BOLD), read(SEMI))
+}
+
+struct Layout {
+    lines: Vec<Line>,
+    /// how wide each line is
+    measured: Vec<f32>,
+    base: f32,
+    pad: f32,
+    size: (usize, usize),
+}
+
+fn layout(cue: &TextCue, fw: u32, fh: u32) -> Option<Layout> {
+    let (bold, semi) = fonts();
     let (w, h) = (fw as f32, fh as f32);
     let unit = w.min(h);
     let phone = safe::applies(fw, fh);
@@ -136,15 +149,33 @@ fn draw(cue: &TextCue, fw: u32, fh: u32) -> Option<Overlay> {
     let wide = measured.iter().cloned().fold(0.0, f32::max);
     let pad = base * 0.32;
     let (bw, bh) = ((wide + pad * 2.0).ceil() as usize, (tall + pad * 2.0).ceil() as usize);
-    let (bw, bh) = (bw.min(fw as usize), bh.min(fh as usize));
-    // clear of the buttons phones draw at the bottom; a name stays above two
-    // lines of subtitle
+    Some(Layout { lines, measured, base, pad, size: (bw.min(fw as usize), bh.min(fh as usize)) })
+}
+
+/// How far a name moves up for the subtitles shown during any part of it, so
+/// it keeps one place from start to end. Only phone-shaped pictures need it:
+/// in others a name stands above the subtitles anyway.
+pub fn lift(cue: &TextCue, all: &[TextCue], w: u32, h: u32) -> u32 {
+    if cue.style != TextStyle::LowerThird || !safe::applies(w, h) {
+        return 0;
+    }
+    let said = all.iter().filter(|c| c.style == TextStyle::Caption && c.start_frame < cue.end_frame && c.end_frame > cue.start_frame);
+    said.filter_map(|c| layout(c, w, h)).map(|l| l.size.1 as u32 + h / 100).max().unwrap_or(0)
+}
+
+/// `lift` pixels above its usual place.
+fn draw(cue: &TextCue, fw: u32, fh: u32, lift: u32) -> Option<Overlay> {
+    let Layout { lines, measured, base, pad, size: (bw, bh) } = layout(cue, fw, fh)?;
+    let (bold, semi) = fonts();
+    let (w, h) = (fw as f32, fh as f32);
+    let phone = safe::applies(fw, fh);
+    // clear of the buttons phones draw at the bottom
     let bottom = if phone { safe::TEXT_BOTTOM } else { 0.93 };
     let middle = if phone { safe::TEXT_MIDDLE } else { 0.5 };
     let (x, y) = match cue.style {
         TextStyle::Title | TextStyle::Counter | TextStyle::Chart => ((w - bw as f32) / 2.0, h * middle - bh as f32 / 2.0),
         TextStyle::Caption => ((w - bw as f32) / 2.0, h * bottom - bh as f32),
-        TextStyle::LowerThird => (w * if phone { (1.0 - safe::TEXT_WIDTH) / 2.0 } else { 0.07 }, h * if phone { bottom - 0.155 } else { 0.75 } - bh as f32),
+        TextStyle::LowerThird => (w * if phone { (1.0 - safe::TEXT_WIDTH) / 2.0 } else { 0.07 }, h * if phone { bottom } else { 0.75 } - bh as f32 - lift as f32),
     };
     let mut o = Overlay { x: x.max(0.0) as usize, y: y.max(0.0) as usize, w: bw, ink: vec![0; bw * bh], shade: vec![0; bw * bh], cells: vec![] };
     let mut top = pad;
@@ -153,7 +184,7 @@ fn draw(cue: &TextCue, fw: u32, fh: u32) -> Option<Overlay> {
         let left = if cue.style == TextStyle::LowerThird { pad } else { (bw as f32 - lw) / 2.0 };
         let ends = if l.bold { put(&bold, l, left, top, &mut o) } else { put(&semi, l, left, top, &mut o) };
         let y0 = if n == 0 { 0 } else { (top as usize).min(bh) };
-        top += step(l);
+        top += l.size * 1.22;
         let y1 = if n + 1 == count { bh } else { (top as usize).min(bh) };
         // words meet in the middle of the space between them
         let mut x0 = 0;
@@ -481,19 +512,19 @@ fn counted(text: &str, share: f64) -> String {
 }
 
 impl Titles {
-    fn overlay(&mut self, cue: &TextCue, w: u32, h: u32) -> Option<&Overlay> {
-        let key = (cue.text.clone(), cue.style, w, h);
+    fn overlay(&mut self, cue: &TextCue, w: u32, h: u32, lift: u32) -> Option<&Overlay> {
+        let key = (cue.text.clone(), cue.style, w, h, lift);
         if !self.drawn.contains_key(&key) {
             if self.drawn.len() > 32 {
                 self.drawn.clear();
             }
-            self.drawn.insert(key.clone(), draw(cue, w, h)?);
+            self.drawn.insert(key.clone(), draw(cue, w, h, lift)?);
         }
         self.drawn.get(&key)
     }
 
-    /// Draw `cue` as it is on timeline frame `k`.
-    pub fn draw(&mut self, rgba: &mut [u8], w: u32, h: u32, cue: &TextCue, k: i64, fps: f64) {
+    /// Draw `cue` as it is on timeline frame `k`, `lift` pixels higher.
+    pub fn draw(&mut self, rgba: &mut [u8], (w, h): (u32, u32), cue: &TextCue, lift: u32, k: i64, fps: f64) {
         if cue.style == TextStyle::Chart {
             return draw_chart(rgba, w, h, cue, k, fps);
         }
@@ -502,13 +533,13 @@ impl Titles {
             let c = Clock::new(cue, k, fps);
             let (share, alpha) = if cue.motion == Motion::None { (1.0, 1.0) } else { (c.way(0.0, 1.4), c.way(0.0, 0.3) * c.leaving(fps)) };
             let text = if share > 0.9995 { cue.text.trim().into() } else { counted(&cue.text, share as f64) };
-            let Some(o) = self.overlay(&TextCue { text, ..cue.clone() }, w, h) else { return };
+            let Some(o) = self.overlay(&TextCue { text, ..cue.clone() }, w, h, 0) else { return };
             for cell in &o.cells {
                 stamp(rgba, to, o, cell, &Pose { alpha, ..REST }, true);
             }
             return;
         }
-        let Some(o) = self.overlay(cue, w, h) else { return };
+        let Some(o) = self.overlay(cue, w, h, lift) else { return };
         let (poses, panel, wide) = poses(o, cue, k, fps);
         let halo = cue.style == TextStyle::Title;
         if !halo {
@@ -536,14 +567,14 @@ mod tests {
         let long = "Nelayan berangkat sebelum subuh dan pulang ketika pasar sudah hampir tutup";
         for style in [TextStyle::Caption, TextStyle::Title, TextStyle::LowerThird] {
             for (w, h) in [(1920, 1080), (1080, 1920), (480, 270)] {
-                let o = draw(&cue(long, style), w, h).unwrap();
+                let o = draw(&cue(long, style), w, h, 0).unwrap();
                 assert!(o.x + o.w <= w as usize && o.y + o.ink.len() / o.w <= h as usize, "{style:?} {w}x{h}");
                 assert!(o.ink.iter().any(|v| *v > 200));
                 // nothing is cut at the sides of the block
                 assert!(o.ink.chunks(o.w).all(|r| r[0] == 0 && r[o.w - 1] == 0), "{style:?} {w}x{h}");
             }
         }
-        assert!(draw(&cue("  ", TextStyle::Title), 640, 360).is_none());
+        assert!(draw(&cue("  ", TextStyle::Title), 640, 360, 0).is_none());
     }
 
     #[test]
@@ -551,7 +582,7 @@ mod tests {
         let long = "Nelayan berangkat sebelum subuh dan pulang ketika pasar";
         for style in [TextStyle::Caption, TextStyle::Title, TextStyle::LowerThird, TextStyle::Counter] {
             let text = if style == TextStyle::Counter { "1.250.000\nliter solar" } else { long };
-            let o = draw(&cue(text, style), 1080, 1920).unwrap();
+            let o = draw(&cue(text, style), 1080, 1920, 0).unwrap();
             let (r, b) = (o.x + o.w, o.y + o.ink.len() / o.w);
             for a in safe::AREAS {
                 let right = a.right.max(a.column.map_or(0.0, |c| c.0));
@@ -559,9 +590,25 @@ mod tests {
                 assert!(o.y as f32 >= a.top * 1920.0 && b as f32 <= (1.0 - a.bottom) * 1920.0 + 1.0, "{style:?} {}: {} to {b}", a.id, o.y);
             }
         }
-        // three lines of subtitle stay below a name
-        let (name, said) = (draw(&cue("Rina\nNelayan", TextStyle::LowerThird), 1080, 1920).unwrap(), draw(&cue(long, TextStyle::Caption), 1080, 1920).unwrap());
-        assert!(name.y + name.ink.len() / name.w <= said.y);
+    }
+
+    #[test]
+    fn a_name_in_a_tall_picture_leaves_the_face_free_and_makes_room_for_subtitles() {
+        let (w, h) = (1080, 1920);
+        let name = TextCue { start_frame: 20, end_frame: 60, ..cue("Rina\nNelayan", TextStyle::LowerThird) };
+        let place = |lift| {
+            let o = draw(&name, w, h, lift).unwrap();
+            (o.y, o.y + o.ink.len() / o.w)
+        };
+        let (top, bottom) = place(lift(&name, std::slice::from_ref(&name), w, h));
+        assert!(top as f32 > h as f32 * 0.54 && bottom as f32 > h as f32 * 0.64, "{top} to {bottom}");
+        let said = |start_frame, end_frame, text: &str| TextCue { start_frame, end_frame, ..cue(text, TextStyle::Caption) };
+        // one place for as long as the name shows, above the tallest of them
+        let long = said(50, 80, "Nelayan berangkat sebelum subuh dan pulang ketika pasar");
+        let up = lift(&name, &[said(0, 30, "Halo"), long.clone()], w, h);
+        assert!(place(up).1 <= draw(&long, w, h, 0).unwrap().y);
+        assert_eq!(lift(&name, &[said(0, 20, "Halo"), said(60, 90, "Halo")], w, h), 0, "not at the same time");
+        assert_eq!((lift(&long, &[name.clone()], w, h), lift(&name, &[long], 1920, 1080)), (0, 0));
     }
 
     #[test]
@@ -573,7 +620,7 @@ mod tests {
     #[test]
     fn drawing_changes_only_the_block() {
         let mut px = [200u8, 120, 40, 255].repeat(640 * 360);
-        Titles::default().draw(&mut px, 640, 360, &cue("Halo", TextStyle::Caption), 0, 25.0);
+        Titles::default().draw(&mut px, (640, 360), &cue("Halo", TextStyle::Caption), 0, 0, 25.0);
         assert_eq!(px[..3], [200, 120, 40]);
         let row = |y: usize| &px[y * 640 * 4..(y + 1) * 640 * 4];
         assert!((300..340).any(|y| row(y).chunks(4).any(|p| p[0] > 230 && p[2] > 230)));
@@ -583,7 +630,7 @@ mod tests {
     fn shown(text: &str, style: TextStyle, motion: Motion, k: i64, (w, h): (u32, u32)) -> Vec<u8> {
         let mut px = [90u8, 120, 60, 255].repeat((w * h) as usize);
         let c = TextCue { end_frame: 100, motion, ..cue(text, style) };
-        Titles::default().draw(&mut px, w, h, &c, k, 25.0);
+        Titles::default().draw(&mut px, (w, h), &c, 0, k, 25.0);
         px
     }
 
@@ -615,7 +662,7 @@ mod tests {
     #[test]
     fn cells_cover_the_block_once() {
         for style in [TextStyle::Caption, TextStyle::Title, TextStyle::LowerThird, TextStyle::Counter] {
-            let o = draw(&cue("Satu dua tiga empat lima enam tujuh delapan\nsembilan", style), 360, 640).unwrap();
+            let o = draw(&cue("Satu dua tiga empat lima enam tujuh delapan\nsembilan", style), 360, 640, 0).unwrap();
             let mut seen = vec![0; o.ink.len()];
             for c in &o.cells {
                 for y in c.y.0..c.y.1 {
@@ -635,7 +682,7 @@ mod tests {
                 for m in MOTIONS.iter().chain([&Motion::Grow]) {
                     let mut px = vec![0u8; 128 * 72 * 4];
                     let c = TextCue { end_frame: 1, motion: *m, ..cue(text, style) };
-                    Titles::default().draw(&mut px, 128, 72, &c, 0, 25.0);
+                    Titles::default().draw(&mut px, (128, 72), &c, 0, 0, 25.0);
                 }
             }
         }
