@@ -1,7 +1,7 @@
 //! Commands behind the Story, Multicam, Color and Mix screens.
 
 use crate::*;
-use alur_core::look::{place_at, Grade, Master, Place, TrackFx};
+use alur_core::look::{place_at, ChromaKey, Grade, Master, Place, TrackFx};
 use alur_core::text;
 use alur_media::export::{self, MediaRef};
 use alur_media::loudness::Loudness;
@@ -168,6 +168,12 @@ pub fn import_lut(app: tauri::AppHandle, st: S, path: String) -> Result<Value, S
     scan_luts(&st, &project);
     notify(&app);
     Ok(snapshot(&st))
+}
+
+#[tauri::command]
+pub fn set_chroma(app: tauri::AppHandle, clip_id: Id, key: Option<ChromaKey>) -> Result<Value, String> {
+    let label = if key.is_some() { "Chroma key" } else { "Hapus chroma key" };
+    commit(&app, label, vec![Command::SetChromaKey { clip_id, key }])
 }
 
 #[tauri::command]

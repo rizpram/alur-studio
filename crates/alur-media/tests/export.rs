@@ -1,7 +1,7 @@
 //! Export through the preview compositor and the playback mixer: colours,
 //! frame counts, framing, loudness and what a cancelled export leaves.
 
-use alur_core::look::{Grade, Master};
+use alur_core::look::{ChromaKey, Grade, Master};
 use alur_core::model::{new_id, Id};
 use alur_core::render::{AudioSegment, Layer, RenderPlan, VideoSegment};
 use alur_core::time::Rational;
@@ -47,8 +47,8 @@ fn plan(id: Id) -> RenderPlan {
         frame_rate: int(25),
         total_frames: 100,
         video: vec![
-            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), speed: Rational::int(1), grades: vec![], places: vec![], fades: vec![] }] },
-            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), speed: Rational::int(1), grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![] }] },
+            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), speed: Rational::int(1), grades: vec![], places: vec![], fades: vec![], chroma: None }] },
+            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), speed: Rational::int(1), grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![], chroma: None }] },
         ],
         audio: vec![AudioSegment { track_index: 1, start: int(0), duration: int(4), asset_id: id, source_in: int(0), speed: Rational::int(1), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
         texts: vec![],
@@ -148,6 +148,38 @@ fn a_stopped_or_failed_export_leaves_nothing_behind() {
     assert!(e.to_string().starts_with("encoder:"), "{e}");
     let names: Vec<_> = std::fs::read_dir(&fx.dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, ["src.mp4"]);
+}
+
+#[test]
+fn chroma_key_removes_the_key_colour_the_same_way_in_preview_and_export() {
+    use alur_media::preview::{chroma_matte, Preview, PreviewSource};
+    let fx = setup("chroma");
+    let int = Rational::int;
+    let key = ChromaKey { color: [200, 60, 40], similarity: 0.3, smoothness: 0.1 };
+    assert_eq!(chroma_matte(key, [200.0, 60.0, 40.0]), 0.0);
+    assert!(chroma_matte(key, [40.0, 80.0, 180.0]) > 0.99);
+    let mut p = plan(fx.id);
+    let full = p.video[0].layers[0].clone();
+    let grey = Layer { grades: vec![Grade { saturation: 0.0, ..Grade::default() }], chroma: None, ..full.clone() };
+    let keyed = Layer { chroma: Some(key), ..full };
+    p.video = vec![VideoSegment { start_frame: 0, frames: 25, layers: vec![grey, keyed] }];
+    p.total_frames = 25;
+    p.audio.clear();
+    let mut pv = Preview::new(640, 360);
+    pv.set_source(fx.id, PreviewSource { path: fx.media[&fx.id].path.clone(), fps: int(25) });
+    let frame = pv.frame(&p, 5).unwrap();
+    let at = |x: usize| { let i = (180 * 640 + x) * 4; [frame.rgba[i] as i32, frame.rgba[i + 1] as i32, frame.rgba[i + 2] as i32] };
+    let grey_preview = |c: [i32; 3]| c.iter().max().unwrap() - c.iter().min().unwrap() < 12;
+    assert!(grey_preview(at(160)), "green-screen side should show the grey layer below: {:?}", at(160));
+    assert!(at(480)[2] > at(480)[0] + 80 && at(480)[2] > 130, "blue side stays: {:?}", at(480));
+    let out = fx.dir.join("chroma.mp4");
+    let mut yes = |_| true;
+    export_with(&p, &fx.media, &settings(640, 360), &out, opt(&mut yes)).unwrap();
+    let (l, r) = (colour(&out, 5, 0.25), colour(&out, 5, 0.75));
+    assert!(grey_preview(l), "export left is grey: {l:?}");
+    assert!(r[2] > r[0] + 80 && r[2] > 130, "export right is blue: {r:?}");
+    for (a, b) in at(160).into_iter().zip(l) { assert!((a - b).abs() <= 12, "left preview {:?} vs export {l:?}", at(160)); }
+    for (a, b) in at(480).into_iter().zip(r) { assert!((a - b).abs() <= 12, "right preview {:?} vs export {r:?}", at(480)); }
 }
 
 #[test]

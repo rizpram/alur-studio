@@ -152,3 +152,25 @@ Belum:
 Belum:
 
 * Kecepatan untuk compound clip, dan kelancaran putar mundur di Mac dan Windows.
+
+## Chroma key per klip (branch feat/chroma-key, dari main)
+
+Selesai:
+
+* Model: `Clip.chroma: Option<ChromaKey>` (warna RGB, kemiripan, tepi halus;
+  `serde(default)`, proyek lama tetap terbaca). `Command::SetChromaKey` hanya
+  untuk klip gambar biasa, tidak mengubah suara yang terhubung, menolak
+  compound, dan ikut tersalin lewat `CopyAttributes`.
+* Render: `Layer.chroma`; klip yang di-key tidak lagi dianggap menutup track
+  bawah. `alur_media::preview` menghitung matte yang sama untuk preview dan
+  ekspor (jarak kroma dihitung dari warna kunci, dengan tepi halus).
+* UI Edit: kontrol di inspector — aktif/nonaktif, warna yang dibuang,
+  kemiripan dan tepi halus. Compound clip belum bisa di-key.
+* Tes: core `chroma_key_is_per_picture_clip_and_reaches_the_render_plan`;
+  media `chroma_key_removes_the_key_colour_the_same_way_in_preview_and_export`;
+  tiga langkah uji klik di `tests/e2e/screens.mjs`.
+
+Belum:
+
+* Spill suppression, key pada compound clip, footage layar hijau nyata,
+  dicoba orang di Mac dan Windows.

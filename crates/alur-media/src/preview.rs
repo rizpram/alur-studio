@@ -5,7 +5,7 @@
 use crate::decode::{VideoFrame, VideoReader};
 use crate::lut::Grader;
 use crate::titles::Titles;
-use alur_core::look::{Blend, MaskShape, Place};
+use alur_core::look::{Blend, ChromaKey, MaskShape, Place};
 use alur_core::model::Id;
 use alur_core::render::RenderPlan;
 use alur_core::time::{frames_to_time, Rational};
@@ -13,6 +13,30 @@ use anyhow::Result;
 use ffmpeg_next::format::Pixel;
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// How much of a source pixel remains with `key` applied: 0 transparent,
+/// 1 opaque. `rgb` is 0..255. The distance is measured in chroma only, so
+/// shadows and highlights of the key colour are removed too.
+pub fn chroma_matte(key: ChromaKey, rgb: [f32; 3]) -> f32 {
+    let chroma = |c: [f32; 3]| {
+        let (r, g, b) = (c[0] / 255.0, c[1] / 255.0, c[2] / 255.0);
+        (
+            -0.168_736 * r - 0.331_264 * g + 0.5 * b,
+            0.5 * r - 0.418_688 * g - 0.081_312 * b,
+        )
+    };
+    let (kb, kr) = chroma([key.color[0] as f32, key.color[1] as f32, key.color[2] as f32]);
+    let (pb, pr) = chroma(rgb);
+    let d = (((pb - kb).powi(2) + (pr - kr).powi(2)).sqrt() / 0.707_106_77).clamp(0.0, 1.0);
+    if d <= key.similarity {
+        0.0
+    } else if key.smoothness <= 0.0 || d >= key.similarity + key.smoothness {
+        1.0
+    } else {
+        let t = (d - key.similarity) / key.smoothness;
+        t * t * (3.0 - 2.0 * t)
+    }
+}
 
 pub struct PreviewSource {
     pub path: PathBuf,
@@ -242,7 +266,7 @@ impl Preview {
     }
 
     /// Blend a picture over `rgba`, moved, scaled and turned by `places`.
-    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[(Place, bool)], opacity: f32) {
+    fn blend(&self, rgba: &mut [u8], p: &Picture, places: &[(Place, bool)], opacity: f32, key: Option<ChromaKey>) {
         // from a pixel of the window back to a point of the picture:
         // u = m[0] x + m[1] y + m[2], v = m[3] x + m[4] y + m[5]
         let (cw, ch) = (self.canvas.0 as f64, self.canvas.1 as f64);
@@ -301,11 +325,19 @@ impl Preview {
                             let (x0, y0) = (u as usize, v as usize);
                             let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
                             let (tx, ty) = (u - x0 as f32, v - y0 as f32);
+                            let mut col = [0.0f32; 3];
                             for c in 0..3 {
                                 let g = |x: usize, y: usize| p.data[(y * w + x) * 4 + c] as f32;
                                 let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
                                 let low = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
-                                let mut s = top + (low - top) * ty;
+                                col[c] = top + (low - top) * ty;
+                            }
+                            let a = key.map_or(a, |k| a * chroma_matte(k, col));
+                            if a <= 0.0 {
+                                continue;
+                            }
+                            for c in 0..3 {
+                                let mut s = col[c];
                                 if mode != Blend::Normal {
                                     s = mode.mix(px[c] as f32 / 255.0, s / 255.0) * 255.0;
                                 }
@@ -364,7 +396,7 @@ impl Preview {
                 out = self.black();
                 self.put(&mut out.rgba, &p);
             } else {
-                self.blend(&mut out.rgba, &p, &places, opacity);
+                self.blend(&mut out.rgba, &p, &places, opacity, l.chroma);
             }
             out.asset = Some(l.asset_id);
             out.source_frame = Some(p.index);

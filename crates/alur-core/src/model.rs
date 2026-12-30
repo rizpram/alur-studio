@@ -1,6 +1,6 @@
 //! Project data model. Identity is always a stable UUID, never a file name.
 
-use crate::look::{Grade, Master, TrackFx, Place, PlaceKey};
+use crate::look::{ChromaKey, Grade, Master, TrackFx, Place, PlaceKey};
 use crate::time::{FrameRate, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -111,6 +111,9 @@ pub struct Clip {
     /// Where the picture sits on the frame; `None` fills it.
     #[serde(default)]
     pub place: Option<Place>,
+    /// Colour removed from the picture; `None` keeps every pixel.
+    #[serde(default)]
+    pub chroma: Option<ChromaKey>,
     /// Moves over time, sorted. Not empty: these count instead of `place`.
     #[serde(default)]
     pub keys: Vec<PlaceKey>,

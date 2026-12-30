@@ -1,7 +1,7 @@
 //! Timeline commands. Every change to a sequence goes through `Command`,
 //! which is also the allowlist that AI proposals are restricted to.
 
-use crate::look::{Grade, Master, TrackFx, Place, PlaceKey};
+use crate::look::{ChromaKey, Grade, Master, TrackFx, Place, PlaceKey};
 use crate::model::*;
 use crate::time::{is_on_frame_boundary, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,11 @@ pub enum Command {
     SetClipGrade {
         clip_id: Id,
         grade: Option<Grade>,
+    },
+    /// `None` removes the chroma key. Only on a picture clip, not a compound.
+    SetChromaKey {
+        clip_id: Id,
+        key: Option<ChromaKey>,
     },
     /// `None` fills the frame again.
     SetClipPlace {
@@ -262,6 +267,7 @@ impl Command {
             Command::SetClipGain { .. } => "set_clip_gain",
             Command::SetClipFades { .. } => "set_clip_fades",
             Command::SetClipGrade { .. } => "set_clip_grade",
+            Command::SetChromaKey { .. } => "set_chroma_key",
             Command::SetClipPlace { .. } => "set_clip_place",
             Command::SetPlaceKeys { .. } => "set_place_keys",
             Command::SetClipSpeed { .. } => "set_clip_speed",
@@ -869,6 +875,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     fade_out: Rational::ZERO,
                     grade: None,
                     place: None,
+                    chroma: None,
                     keys: vec![],
                     keys_linear: false,
                 speed: Rational::int(1),
@@ -1172,6 +1179,20 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             seq.tracks[ti].clips[ci].grade = grade.clone();
         }
+        Command::SetChromaKey { clip_id, key } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            if seq.tracks[ti].kind != StreamKind::Video {
+                return Err(EditError::KindMismatch);
+            }
+            if seq.tracks[ti].clips[ci].nested.is_some() {
+                return Err(EditError::BadSetting);
+            }
+            if key.as_ref().is_some_and(|k| !k.valid()) {
+                return Err(EditError::BadSetting);
+            }
+            seq.tracks[ti].clips[ci].chroma = *key;
+        }
         Command::SetClipSpeed { clip_id, speed, ripple } => {
             let group = link_group(seq, *clip_id)?;
             check_group_unlocked(seq, &group)?;
@@ -1314,6 +1335,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 }
                 if c.kind == StreamKind::Video {
                     c.grade = src.grade.clone();
+                    c.chroma = src.chroma;
                 } else {
                     c.gain_db = src.gain_db;
                     // a shorter clip keeps its fades from overlapping
@@ -1625,6 +1647,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 fade_out: Rational::ZERO,
                 grade: None,
                 place: None,
+                chroma: None,
                 keys: vec![],
                 keys_linear: false,
                 speed: Rational::int(1),

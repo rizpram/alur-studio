@@ -219,6 +219,20 @@ function renderInspector() {
   $('blend-note').hidden = !video;
   if (video) {
     renderPlace(cl, t);
+    const chroma = cl.chroma || { color: [0, 255, 0], similarity: 0.25, smoothness: 0.1 };
+    $('chroma-block').hidden = !!cl.compound;
+    $('chroma-on').checked = !!cl.chroma;
+    $('chroma-on').disabled = t.locked;
+    const hex = '#' + chroma.color.map((v) => v.toString(16).padStart(2, '0')).join('');
+    if (document.activeElement !== $('chroma-color')) $('chroma-color').value = hex;
+    for (const [id, v] of [['chroma-similarity', chroma.similarity], ['chroma-smoothness', chroma.smoothness]]) {
+      if (document.activeElement !== $(id)) $(id).value = String(+(v * 100).toFixed(1));
+      $(id).disabled = t.locked || !cl.chroma;
+    }
+    $('chroma-color').disabled = t.locked || !cl.chroma;
+    $('chroma-note').textContent = cl.compound
+      ? 'Chroma key belum berlaku untuk compound clip. Buka dulu klipnya.'
+      : 'Warna yang cocok menjadi transparan dan gambar di track bawahnya terlihat.';
     const prev = t.clips.find((x) => x.start + x.frames === cl.start);
     const why = !prev ? 'Lebur butuh klip lain yang menempel di depannya pada track yang sama.' : prev.compound ? 'Klip di depannya compound. Buka dulu untuk memakai lebur.' : '';
     if (document.activeElement !== $('blend')) $('blend').value = String(+(cl.dissolve / fpsNum()).toFixed(2));
@@ -346,6 +360,27 @@ $('key-prev').addEventListener('click', () => jumpKey(-1));
 $('key-next').addEventListener('click', () => jumpKey(1));
 $('key-linear').addEventListener('change', (e) => call('set_keys', { clipId: selectedClip, remove: null, linear: e.target.value === '1' }));
 $('pl-reset').addEventListener('click', () => call('set_place', { clipId: selectedClip, place: null, at: null }));
+async function saveChroma() {
+  if (!$('chroma-on').checked) {
+    if (await call('set_chroma', { clipId: selectedClip, key: null })) seek(playhead);
+    else renderInspector();
+    return;
+  }
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec($('chroma-color').value);
+  const similarity = parseFloat($('chroma-similarity').value) / 100;
+  const smoothness = parseFloat($('chroma-smoothness').value) / 100;
+  if (!m || !Number.isFinite(similarity) || !Number.isFinite(smoothness)
+      || similarity < 0 || similarity > 1 || smoothness < 0 || smoothness > 1) {
+    renderInspector();
+    return;
+  }
+  const key = { color: [1, 2, 3].map((i) => parseInt(m[i], 16)), similarity, smoothness };
+  if (await call('set_chroma', { clipId: selectedClip, key })) seek(playhead);
+  else renderInspector();
+}
+$('chroma-on').addEventListener('change', saveChroma);
+for (const id of ['chroma-color', 'chroma-similarity', 'chroma-smoothness']) $(id).addEventListener('change', saveChroma);
+
 async function saveSpeed() {
   const percent = parseFloat($('speed').value);
   if (!Number.isFinite(percent) || !await call('set_speed', { clipId: selectedClip, percent, reverse: $('speed-back').checked })) renderInspector();

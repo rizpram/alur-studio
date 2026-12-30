@@ -1308,6 +1308,7 @@ fn nesting_rejects_duplicates_and_cycles() {
         fade_out: Rational::ZERO,
         grade: None,
         place: None,
+        chroma: None,
         keys: vec![],
         keys_linear: false,
         speed: Rational::int(1),
@@ -1647,6 +1648,31 @@ fn moves_stay_with_the_picture_through_split_and_trim() {
     // one place for the whole clip again
     run(&mut fx, vec![Command::SetClipPlace { clip_id: c.id, place: None, at: None }]).unwrap();
     assert!(seq(&fx).tracks[track].clips[0].keys.is_empty());
+}
+
+#[test]
+fn chroma_key_is_per_picture_clip_and_reaches_the_render_plan() {
+    use alur_core::look::ChromaKey;
+    let mut fx = fixture();
+    let (v, a) = place_main(&mut fx);
+    let seq_id = fx.seq;
+    let key = ChromaKey { color: [0, 255, 0], similarity: 0.3, smoothness: 0.2 };
+    let go = |fx: &mut Fx, c: Command| fx.ed.commit(tx(seq_id, Origin::User, vec![c])).map(|_| ());
+    go(&mut fx, Command::SetChromaKey { clip_id: v, key: Some(key) }).unwrap();
+    let cur = seq(&fx).clone();
+    assert_eq!(cur.clip(v).unwrap().chroma, Some(key));
+    assert_eq!(cur.clip(a).unwrap().chroma, None, "linked sound is untouched");
+    let plan = render::plan(&cur);
+    let layer = plan.video[0].layers.last().unwrap();
+    assert_eq!(layer.chroma, Some(key));
+    assert!(!layer.covers(), "a keyed picture cannot hide what is below it");
+    assert!(go(&mut fx, Command::SetChromaKey { clip_id: a, key: Some(key) }).is_err());
+    assert!(go(&mut fx, Command::SetChromaKey {
+        clip_id: v,
+        key: Some(ChromaKey { similarity: 1.5, ..key }),
+    }).is_err());
+    go(&mut fx, Command::SetChromaKey { clip_id: v, key: None }).unwrap();
+    assert_eq!(seq(&fx).clip(v).unwrap().chroma, None);
 }
 
 #[test]

@@ -137,6 +137,33 @@ impl Grade {
     }
 }
 
+/// Colour removed from a picture: pixels near `color` become transparent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChromaKey {
+    /// Key colour in RGB, 0..255.
+    pub color: [u8; 3],
+    /// Chroma distance at or below which a pixel is fully transparent.
+    pub similarity: f32,
+    /// Width of the soft edge after `similarity`.
+    pub smoothness: f32,
+}
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        ChromaKey { color: [0, 255, 0], similarity: 0.25, smoothness: 0.10 }
+    }
+}
+
+impl ChromaKey {
+    pub fn valid(&self) -> bool {
+        self.similarity.is_finite()
+            && self.smoothness.is_finite()
+            && (0.0..=1.0).contains(&self.similarity)
+            && (0.0..=1.0).contains(&self.smoothness)
+    }
+}
+
 /// Position of a picture on the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

@@ -2,7 +2,7 @@
 //! Compound clips are expanded recursively so preview/export see the media
 //! inside them at the right place and source offset.
 
-use crate::look::{place_at, Grade, Master, Place, PlaceKey, TrackFx};
+use crate::look::{place_at, ChromaKey, Grade, Master, Place, PlaceKey, TrackFx};
 use crate::model::{Clip, Id, Sequence, StreamKind, TextStyle, Track};
 use crate::time::{frames_to_time, time_to_frame, Rational, Time};
 use serde::Serialize;
@@ -37,6 +37,9 @@ pub struct Layer {
     pub places: Vec<Placed>,
     /// opacity ramps that touch this segment
     pub fades: Vec<Fade>,
+    /// colour removed from this picture; transparent where it matches
+    #[serde(default)]
+    pub chroma: Option<ChromaKey>,
 }
 
 impl Layer {
@@ -49,7 +52,7 @@ impl Layer {
 
     /// Fills the frame and hides what is under it.
     pub fn covers(&self) -> bool {
-        self.places.is_empty() && self.fades.is_empty()
+        self.places.is_empty() && self.fades.is_empty() && self.chroma.is_none()
     }
 
     pub fn opacity(&self, t: Time) -> f32 {
@@ -190,6 +193,7 @@ struct Flat {
     muted: bool,
     solo: bool,
     fades: Vec<Fade>,
+    chroma: Option<ChromaKey>,
     grades: Vec<Grade>,
     places: Vec<Placed>,
 }
@@ -278,6 +282,7 @@ fn collect(
                         muted: here.muted,
                         solo: here.solo,
                         fades: fades.clone(),
+                        chroma: p.chroma,
                         grades: under,
                         places: spot,
                     });
@@ -303,6 +308,7 @@ fn collect(
                     muted: here.muted,
                     solo: here.solo,
                     fades,
+                    chroma: c.chroma,
                     grades: looks,
                     places: spots,
                 }),
@@ -407,6 +413,7 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
                     .filter(|f| a < f.start + f.fade_in || b > f.end - f.fade_out)
                     .cloned()
                     .collect(),
+                chroma: c.chroma,
             })
             .collect();
         if let Some(i) = layers.iter().rposition(|l| l.covers()) {

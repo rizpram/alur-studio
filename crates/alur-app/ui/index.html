@@ -279,6 +279,13 @@
             <div class="field" id="key-ease"><label for="key-linear">Gerak</label><select id="key-linear" title="Halus: mulai dan berhenti perlahan. Rata: kecepatan tetap."><option value="">Halus</option><option value="1">Rata</option></select></div>
             <p id="key-note" class="muted"></p>
             <button type="button" id="pl-reset">Kembali memenuhi bingkai</button>
+            <div id="chroma-block">
+              <h4>Chroma key</h4>
+              <label class="check"><input type="checkbox" id="chroma-on"> Buang warna latar dari klip ini</label>
+              <div class="field"><label for="chroma-color">Warna yang dibuang</label><input id="chroma-color" type="color" value="#00ff00"></div>
+              <div class="field two"><label for="chroma-similarity">Kemiripan, tepi halus (%)</label><input id="chroma-similarity" type="number" min="0" max="100" step="1" aria-label="Kemiripan warna (%)"><input id="chroma-smoothness" type="number" min="0" max="100" step="1" aria-label="Tepi halus (%)"></div>
+              <p id="chroma-note" class="muted"></p>
+            </div>
           </div>
           <div id="speed-block">
             <h4>Kecepatan</h4>

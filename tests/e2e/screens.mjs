@@ -255,6 +255,14 @@ try {
   await click('#mk-invert'); await sleep(300);
   await b.saveScreenshot(path.join(OUT, '6-edit-mask.png'));
   await click('#pl-reset'); await sleep(400);
+  // chroma key control, only on this picture clip
+  await click('#chroma-on'); await sleep(400);
+  const chromaKeyed = (await spot()).chroma;
+  record('Chroma key turns on for this picture clip', !!chromaKeyed && tr(await state(), 'A1').clips.every((c) => !c.chroma), JSON.stringify(chromaKeyed));
+  await fill('#chroma-similarity', '40'); await b.keys('Tab'); await sleep(400);
+  record('Chroma similarity changes and is remembered', (await spot()).chroma.similarity === 0.4, String((await spot()).chroma.similarity));
+  await click('#chroma-on'); await sleep(400);
+  record('Chroma key can be removed again', (await spot()).chroma === null);
   await seekTo(cut.start); await click('#key-btn'); await sleep(400);
   await seekTo(cut.start + 40); await fill('#pl-scale', '50'); await b.keys('Tab'); await sleep(400);
   let keyed = await spot();
