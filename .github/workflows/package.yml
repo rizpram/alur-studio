@@ -1,0 +1,143 @@
+name: package
+# Installers to try by hand. They are unsigned and stay Actions artifacts;
+# publishing a GitHub Release is a separate decision by the owner.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["packaging/**", ".github/workflows/package.yml", "crates/alur-app/tauri.conf.json", "crates/alur-app/icons/**", "Cargo.lock"]
+  workflow_dispatch:
+concurrency:
+  group: package-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  VERSION: 0.1.${{ github.run_number }}
+  TAURI_CLI: "@tauri-apps/cli@2.13.1"
+  # the commit that was built, not GitHub's temporary merge commit
+  ALUR_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.ALUR_COMMIT }}" }
+      - name: FFmpeg shared libs (GPL build, dated so the source can be named)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: autobuild-2026-11-30-12-45 # BtbN keeps the last build of a month
+          SHA256: ""
+        run: |
+          $name = gh release view $env:TAG -R BtbN/FFmpeg-Builds --json assets --jq '.assets[].name | select(test("^ffmpeg-n8\\.1.*-win64-gpl-shared-8\\.1\\.zip$"))'
+          if (-not $name) { throw "no FFmpeg 8.1 build in $env:TAG" }
+          gh release download $env:TAG -R BtbN/FFmpeg-Builds -p $name -O ffmpeg.zip
+          $sum = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "$name sha256 $sum"
+          if ($env:SHA256 -and $sum -ne $env:SHA256) { throw "FFmpeg download changed: $sum" }
+          Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
+          $dir = (Get-ChildItem C:\ffmpeg)[0].FullName
+          "FFMPEG_DIR=$dir" | Out-File -Append $env:GITHUB_ENV
+          "$dir\bin" | Out-File -Append $env:GITHUB_PATH
+          New-Item -ItemType Directory -Force work\package\bin | Out-Null
+          Copy-Item "$dir\bin\*.dll", "$dir\bin\ffmpeg.exe", "$dir\bin\ffprobe.exe" work\package\bin
+          Copy-Item "$dir\LICENSE.txt" work\FFmpeg-LICENSE.txt
+          @"
+          Paket : $name
+          SHA-256: $sum
+          Dari  : https://github.com/BtbN/FFmpeg-Builds/releases/tag/$env:TAG
+          Skrip pembuatnya, termasuk versi x264, x265, dan pustaka lain di dalamnya:
+          https://github.com/BtbN/FFmpeg-Builds/tree/$env:TAG
+          Kode sumber FFmpeg: https://github.com/FFmpeg/FFmpeg (cabang release/8.1),
+          pada commit yang tertulis setelah huruf g di versi di bawah ini.
+          "@ | Out-File -Encoding utf8NoBOM work\ffmpeg-source.txt
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-about@0.9.3 }
+      - name: Licences
+        run: python packaging/licences/collect.py work/package/lisensi --ffmpeg-program "$env:FFMPEG_DIR\bin\ffmpeg.exe" --ffmpeg-source work/ffmpeg-source.txt --ffmpeg-licence work/FFmpeg-LICENSE.txt
+      - name: Installer
+        shell: pwsh
+        working-directory: crates/alur-app
+        env:
+          # bindgen in ffmpeg-sys-next's build script overflows the default 1 MB stack
+          RUSTFLAGS: "-C link-arg=/STACK:8388608"
+        run: |
+          "{ `"version`": `"$env:VERSION`" }" | Out-File -Encoding utf8NoBOM ..\..\work\version.json
+          npx --yes $env:TAURI_CLI build --config ../../packaging/windows/tauri.json --config ../../work/version.json -- --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release -p alur-spike --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location ..\..
+          $out = "work\Alur-Studio-$env:VERSION-Windows-x64.exe"
+          Copy-Item (Get-ChildItem target\release\bundle\nsis\*.exe)[0].FullName $out
+          Get-Item $out | Format-List Name, Length
+          "SHA-256 $((Get-FileHash $out).Hash.ToLower()) $(Split-Path $out -Leaf)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+      - name: Nothing outside the package is needed
+        shell: pwsh
+        run: |
+          pip install --quiet pefile==2024.8.26
+          Copy-Item target\release\alur-app.exe work\package\bin
+          python packaging/windows/check_imports.py work\package\bin
+      - run: ./target/release/alur-spike fixture --dir work/fixture --secs 20
+      - uses: actions/upload-artifact@v7
+        with: { path: "work/Alur-Studio-*.exe", archive: false, if-no-files-found: error, retention-days: 90 }
+      - uses: actions/upload-artifact@v7
+        with: { name: package-fixture, path: work/fixture/camA.mp4, if-no-files-found: error, retention-days: 1 }
+  # a fresh machine that never had FFmpeg or the build on it
+  windows-installed:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.ALUR_COMMIT }}" }
+      - uses: actions/download-artifact@v8
+        with: { path: work/download, pattern: "*", merge-multiple: true }
+      - shell: pwsh
+        run: |
+          $exe = Get-ChildItem work\download -Recurse -Filter "Alur-Studio-*.exe" -File
+          $media = Get-ChildItem work\download -Recurse -Filter camA.mp4 -File
+          .\packaging\windows\test_installed.ps1 -Installer $exe.FullName -Media $media.FullName
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: installed-windows, path: "work/installed/*.*", retention-days: 14 }
+  # one job, because macOS runners are scarce; Homebrew is moved away
+  # before the test
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.ALUR_COMMIT }}" }
+      - run: brew install ffmpeg pkg-config
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-about@0.9.3 }
+      - name: Licences
+        run: |
+          mkdir -p work/ff
+          {
+            echo "Paket dari Homebrew (https://brew.sh), tanpa perubahan. Kode sumber tiap bagian:"
+            brew info --json=v2 ffmpeg $(brew deps ffmpeg) | python3 -c 'import json,sys; [print("  %s %s, %s: %s" % (f["name"], f["versions"]["stable"], f["license"], f["urls"]["stable"]["url"])) for f in json.load(sys.stdin)["formulae"]]'
+            echo "Resep pembuatnya: https://github.com/Homebrew/homebrew-core/tree/master/Formula"
+          } > work/ffmpeg-source.txt
+          # the licence texts that come with FFmpeg and its libraries
+          for f in ffmpeg $(brew deps ffmpeg); do
+            for l in "$(brew --prefix "$f")"/{LICENSE,LICENCE,COPYING,COPYRIGHT,PATENTS}*; do
+              [ -f "$l" ] && cp "$l" "work/ff/$f-$(basename "$l").txt"
+            done
+          done
+          ls work/ff
+          python3 packaging/licences/collect.py work/lisensi --ffmpeg-program ffmpeg --ffmpeg-source work/ffmpeg-source.txt --ffmpeg-licence work/ff/*
+      - name: App and .dmg
+        run: |
+          echo "{ \"version\": \"$VERSION\" }" > work/version.json
+          (cd crates/alur-app && npx --yes "$TAURI_CLI" build --no-sign --config ../../packaging/macos/tauri.json --config ../../work/version.json -- --locked)
+          out="work/Alur-Studio-$VERSION-Mac-Apple-Silicon.dmg"
+          python3 packaging/macos/bundle.py "target/release/bundle/macos/Alur Studio.app" work/lisensi "$out"
+          echo "SHA-256 $(shasum -a 256 "$out" | cut -d' ' -f1) $(basename "$out")" | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: cargo build --release -p alur-spike --locked && ./target/release/alur-spike fixture --dir work/fixture --secs 20
+      - run: ./packaging/macos/test_installed.sh work/Alur-Studio-*.dmg work/fixture/camA.mp4 work/installed
+      - uses: actions/upload-artifact@v7
+        with: { path: "work/Alur-Studio-*.dmg", archive: false, if-no-files-found: error, retention-days: 90 }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: installed-macos, path: "work/installed/*.*", retention-days: 14 }

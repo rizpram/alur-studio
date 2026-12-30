@@ -1,0 +1,25 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Alur Studio",
+    "homepage": "https://github.com/rizpram/alur-studio",
+    "copyright": "GPL-3.0-or-later",
+    "shortDescription": "Editor video dari naskah ke cerita",
+    "category": "Video",
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "resources": {
+      "../../work/package/bin/*": "",
+      "../../work/package/lisensi/*": "lisensi/"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "languages": ["Indonesian", "English"],
+        "customLanguageFiles": { "Indonesian": "../../packaging/windows/Indonesian.nsh" }
+      }
+    }
+  }
+}

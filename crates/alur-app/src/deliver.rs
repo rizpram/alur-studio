@@ -307,6 +307,41 @@ pub fn queue_exports(app: tauri::AppHandle, st: S, specs: Vec<Spec>) -> Result<V
     Ok(snapshot(&st))
 }
 
+/// Part of the native self-test: export two seconds in every codec through
+/// the queue and count the pictures in each file.
+pub fn selftest(app: &tauri::AppHandle, folder: &Path) -> Result<Value, String> {
+    const FRAMES: i64 = 50;
+    let specs = ["h264", "hevc", "prores"].map(|codec| {
+        json!({
+            "kind": "video", "label": codec, "name": format!("selftest-{codec}"), "folder": folder,
+            "from": 0, "to": FRAMES, "width": 1280, "height": 720, "codec": codec, "mbps": 8.0,
+        })
+    });
+    let specs: Vec<Spec> = serde_json::from_value(json!(specs)).map_err(err)?;
+    queue_exports(app.clone(), app.state(), specs)?;
+    let st: S = app.state();
+    let t = Instant::now();
+    while st.exports.lock().unwrap().working {
+        if t.elapsed() > Duration::from_secs(300) {
+            return Err("ekspor tidak selesai".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let q = st.exports.lock().unwrap();
+    let files: Vec<Value> = q
+        .jobs
+        .iter()
+        .map(|j| {
+            let frames = j.path.as_ref().and_then(|p| proxy::count_video_packets(p).ok());
+            json!({ "codec": j.spec.codec, "state": j.state, "error": j.error, "frames": frames, "took_s": j.took_s })
+        })
+        .collect();
+    if files.len() != 3 || files.iter().any(|f| f["frames"] != json!(FRAMES)) {
+        return Err(format!("ekspor gagal: {}", json!(files)));
+    }
+    Ok(json!(files))
+}
+
 fn work(app: tauri::AppHandle) {
     let st: S = app.state();
     loop {

@@ -1456,6 +1456,10 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
     let mut report = json!({ "started_utc_unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "os": std::env::consts::OS, "arch": std::env::consts::ARCH });
     let result = (|| -> Result<(), String> {
         report["viewer"] = viewer_info(app.state());
+        report["ffmpeg"] = json!([
+            alur_media::tools::path("ffmpeg"),
+            alur_media::tools::path("ffprobe")
+        ]);
         let dir = out
             .parent()
             .unwrap_or(Path::new("."))
@@ -1484,8 +1488,7 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             match state {
                 Some(("completed", _)) => break,
                 Some(("failed", e)) => {
-                    report["proxy_error"] = json!(e);
-                    break;
+                    return Err(format!("proxy gagal: {e:?}"));
                 }
                 _ if t.elapsed() > Duration::from_secs(300) => return Err("proxy timeout".into()),
                 _ => std::thread::sleep(Duration::from_millis(200)),
@@ -1649,6 +1652,8 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
                 "underrun_callbacks": under,
             });
         }
+        // exports start the ffmpeg program, which an installed app carries
+        report["exports"] = deliver::selftest(&app, &dir)?;
         // every screen opens without script errors in this OS's webview
         let page = app.get_webview_window("main").ok_or("no window")?;
         take_metrics(app.state());
