@@ -623,3 +623,4 @@ h3.sub { font-size: 13px; margin-top: 6px; }
 #off-box { display: grid; gap: 4px; padding: 10px 0; }
 #off-box .row:has([hidden]) { display: none; }
 .tr-ask .row:first-child { gap: 6px 18px; }
+input[type="radio"] { accent-color: var(--accent); }
