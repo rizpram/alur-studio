@@ -382,6 +382,28 @@ try {
   const ring = await b.execute(() => { const f = document.querySelector('.fader'); f.focus({ focusVisible: true }); const s = getComputedStyle(f); return s.outlineStyle + s.outlineWidth; });
   record('Custom fader shows its focus ring', ring === 'solid2px', ring);
 
+  // a speed that changes inside a clip, with its linked sound
+  await go('edit');
+  const rampAt = await b.execute(() => S.tracks.find((t) => t.name.startsWith('V1')).clips.findIndex((c) => c.linked && c.speed === 1 && c.frames > 20));
+  const pair = async () => { const q = await state(), v = tr(q, 'V1').clips[rampAt]; return { v, a: tr(q, 'A1').clips.find((c) => c.link === v.link), next: tr(q, 'V1').clips[rampAt + 1], n: q.duration_frames }; };
+  const flat = await pair();
+  await b.execute((id) => select(id), flat.v.id); await seekTo(flat.v.start + 2);
+  await click('#ramp-on'); await sleep(500);
+  let rp = await pair();
+  record('Ramp starts at the speed the clip has', rp.v.ramp.length === 2 && rp.v.frames === flat.v.frames && (await shown('#ramp-row')) && !(await shown('#speed-row')), JSON.stringify(rp.v.ramp));
+  await fill('#ramp-to', '300'); await b.keys('Tab'); await sleep(600);
+  rp = await pair();
+  record('100% to 300%: half as long, sound and the rest follow', Math.abs(rp.v.frames - flat.v.frames / 2) <= 1 && rp.a.frames === rp.v.frames && JSON.stringify(rp.a.ramp) === JSON.stringify(rp.v.ramp) && (!flat.next || rp.next.start === rp.v.start + rp.v.frames), `${flat.v.frames} -> ${rp.v.frames}, ${await text('#speed-note')}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-ramp.png'));
+  await fill('#ramp-from', '5'); await b.keys('Tab'); await sleep(500);
+  record('A speed out of range is refused with a reason', JSON.stringify((await pair()).v.ramp) === JSON.stringify(rp.v.ramp) && (await text('#toast')).includes('10 dan 1000') && (await (await b.$('#ramp-from')).getValue()) === '100', await text('#toast'));
+  await click('#ramp-on'); await sleep(500);
+  rp = await pair();
+  record('Ramp off leaves its average speed', rp.v.ramp.length === 0 && rp.a.ramp.length === 0 && Math.abs(rp.v.speed - 2) < 0.1, String(rp.v.speed));
+  await b.execute(() => document.getElementById('tl').focus());
+  for (let i = 0; i < 3; i += 1) { await b.keys(['Control', 'z']); await sleep(300); }
+  record('Undo brings the clip back', (await pair()).v.frames === flat.v.frames && (await state()).duration_frames === flat.n);
+
   // chroma key seen on the picture: a green screen on V2 over the cameras
   await go('edit');
   const green = path.join(media, 'hijau.mp4');

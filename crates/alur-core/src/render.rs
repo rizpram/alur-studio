@@ -3,7 +3,7 @@
 //! inside them at the right place and source offset.
 
 use crate::look::{place_at, ChromaKey, Grade, Master, Place, PlaceKey, TrackFx};
-use crate::model::{Clip, Id, Sequence, StreamKind, TextStyle, Track};
+use crate::model::{ramp_offset, shift_speed_keys, Clip, Id, Ramp, Sequence, SpeedKey, StreamKind, TextStyle, Track};
 use crate::time::{frames_to_time, time_to_frame, Rational, Time};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -31,6 +31,8 @@ pub struct Layer {
     pub source_in: Time,
     /// see `Clip::speed`
     pub speed: Rational,
+    /// see `Clip::speed_keys`, counted from the start of the segment
+    pub speed_keys: Vec<SpeedKey>,
     /// corrections from the inside out (a clip, then the compound around it)
     pub grades: Vec<Grade>,
     /// positions, from the inside out
@@ -47,7 +49,7 @@ impl Layer {
     /// backwards, a frame shows the start of the stretch it covers.
     pub fn source_time(&self, frames: i64, fps: Rational) -> Time {
         let n = if self.speed.is_negative() { frames + 1 } else { frames };
-        self.source_in + frames_to_time(n, fps).mul(self.speed)
+        self.source_in + ramp_offset(&self.speed_keys, self.speed, frames_to_time(n, fps))
     }
 
     /// Fills the frame and hides what is under it.
@@ -132,6 +134,7 @@ pub struct AudioSegment {
     pub source_in: Time,
     /// never 0: a held picture is silent
     pub speed: Rational,
+    pub speed_keys: Vec<SpeedKey>,
     /// clip volume; the track fader is in `RenderPlan::tracks`
     pub gain_db: f32,
     pub fades: Vec<Fade>,
@@ -188,6 +191,7 @@ struct Flat {
     asset_id: Id,
     source_in: Time,
     speed: Rational,
+    speed_keys: Vec<SpeedKey>,
     gain_db: f32,
     enabled: bool,
     muted: bool,
@@ -277,6 +281,7 @@ fn collect(
                         asset_id: p.asset_id,
                         source_in: p.to_source(s),
                         speed: p.speed,
+                        speed_keys: shift_speed_keys(&p.speed_keys, s - p.start),
                         gain_db: 0.0,
                         enabled: here.enabled,
                         muted: here.muted,
@@ -303,6 +308,7 @@ fn collect(
                     asset_id: c.asset_id,
                     source_in,
                     speed: c.speed,
+                    speed_keys: shift_speed_keys(&c.speed_keys, s - c.start),
                     gain_db: here.gain_db,
                     enabled: here.enabled,
                     muted: here.muted,
@@ -403,8 +409,9 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
             .iter()
             .map(|c| Layer {
                 asset_id: c.asset_id,
-                source_in: c.source_in + (a - c.start).mul(c.speed),
+                source_in: c.source_in + ramp_offset(&c.speed_keys, c.speed, a - c.start),
                 speed: c.speed,
+                speed_keys: shift_speed_keys(&c.speed_keys, a - c.start),
                 grades: c.grades.clone(),
                 places: c.places.clone(),
                 fades: c
@@ -441,6 +448,7 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
             asset_id: c.asset_id,
             source_in: c.source_in,
             speed: c.speed,
+            speed_keys: c.speed_keys.clone(),
             gain_db: c.gain_db,
             fades: c.fades.clone(),
             joined_in: false,
@@ -449,13 +457,20 @@ pub fn plan(seq: &Sequence) -> RenderPlan {
     }
     for i in 0..audio.len() {
         let a: &AudioSegment = &audio[i];
-        let (end, source_end) = (a.start + a.duration, a.source_in + a.duration.mul(a.speed));
+        let (end, source_end) = (a.start + a.duration, a.source_in + ramp_offset(&a.speed_keys, a.speed, a.duration));
+        let carries_on = |b: &AudioSegment| {
+            if a.speed_keys.is_empty() && b.speed_keys.is_empty() {
+                return b.source_in == source_end && b.speed == a.speed;
+            }
+            // a ramp is summed in steps, so its pieces can be one step apart
+            let pace = |s: &AudioSegment, t: Time| Ramp::new(&s.speed_keys, s.speed).speed(t.to_f64());
+            (b.source_in - source_end).to_f64().abs() < 1e-6 && (pace(a, a.duration) - pace(b, Rational::ZERO)).abs() < 1e-6
+        };
         let next = audio.iter().position(|b| {
             b.track_index == a.track_index
                 && b.asset_id == a.asset_id
                 && b.start == end
-                && b.source_in == source_end
-                && b.speed == a.speed
+                && carries_on(b)
                 && b.gain_db == a.gain_db
         });
         if let Some(j) = next {

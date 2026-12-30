@@ -47,10 +47,10 @@ fn plan(id: Id) -> RenderPlan {
         frame_rate: int(25),
         total_frames: 100,
         video: vec![
-            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), speed: Rational::int(1), grades: vec![], places: vec![], fades: vec![], chroma: None }] },
-            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), speed: Rational::int(1), grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![], chroma: None }] },
+            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), speed: Rational::int(1), speed_keys: vec![], grades: vec![], places: vec![], fades: vec![], chroma: None }] },
+            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), speed: Rational::int(1), speed_keys: vec![], grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![], chroma: None }] },
         ],
-        audio: vec![AudioSegment { track_index: 1, start: int(0), duration: int(4), asset_id: id, source_in: int(0), speed: Rational::int(1), gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
+        audio: vec![AudioSegment { track_index: 1, start: int(0), duration: int(4), asset_id: id, source_in: int(0), speed: Rational::int(1), speed_keys: vec![], gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
         texts: vec![],
         tracks: vec![],
         master: Master::default(),
@@ -275,4 +275,45 @@ fn placed_pictures_and_dissolves_blend() {
     let (a, m, b) = (at(&p, 0, 100, 180), at(&p, 25, 100, 180), at(&p, 49, 100, 180));
     assert!(grey(a) && red(b), "{a:?} {b:?}");
     assert!((m[0] as i32 - (a[0] as i32 + 200) / 2).abs() < 8, "{a:?} {m:?} {b:?}");
+}
+
+#[test]
+fn a_speed_ramp_shows_the_same_picture_in_preview_and_export() {
+    use alur_core::model::SpeedKey;
+    use alur_media::preview::{Preview, PreviewSource};
+    let fx = setup("ramp");
+    // brightness follows time, so a frame tells where in the source it is
+    let src = fx.dir.join("grey.mp4");
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=4,format=gray,geq=lum='20+2*N',format=yuv420p", "-c:v", "libx264", "-crf", "8"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "fixture");
+    let id = new_id();
+    let media = HashMap::from([(id, MediaRef { path: src.clone(), fps: Rational::int(25) })]);
+    let key = |t: i64, a, b| SpeedKey { time: Rational::new(t, 25), speed: Rational::new(a, b) };
+    let mut p = plan(fx.id);
+    let layer = Layer { asset_id: id, source_in: Rational::ZERO, speed: Rational::new(5, 4), speed_keys: vec![key(0, 1, 2), key(80, 2, 1)], ..p.video[0].layers[0].clone() };
+    p.video = vec![VideoSegment { start_frame: 0, frames: 80, layers: vec![layer] }];
+    p.total_frames = 80;
+    p.audio.clear();
+    let out = fx.dir.join("ramp.mp4");
+    let mut yes = |_| true;
+    export_with(&p, &media, &settings(320, 180), &out, opt(&mut yes)).unwrap();
+    let mut pv = Preview::new(320, 180);
+    pv.set_source(id, PreviewSource { path: src, fps: Rational::int(25) });
+    let mut seen = vec![];
+    for k in [0i64, 20, 40, 60, 79] {
+        // n = 0.5 k + 1.5 k² / 160
+        let n = (0.5 * k as f64 + 1.5 * (k * k) as f64 / 160.0 + 1e-6).floor() as i64;
+        let f = pv.frame(&p, k).unwrap();
+        assert_eq!(f.source_frame, Some(n), "timeline frame {k}");
+        let shown = f.rgba[(90 * 320 + 160) * 4] as i32;
+        let written = colour(&out, k, 0.5)[0];
+        assert!((shown - written).abs() <= 4, "frame {k}: preview {shown}, export {written}");
+        seen.push(shown);
+    }
+    assert!(seen.windows(2).all(|w| w[1] > w[0] + 5), "{seen:?}");
 }

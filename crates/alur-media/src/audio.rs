@@ -4,7 +4,7 @@
 //! what is heard is what is written.
 
 use crate::decode::init;
-use alur_core::model::Id;
+use alur_core::model::{Id, Ramp};
 use crate::fx::{gain, TrackChain, Limiter};
 use alur_core::render::{AudioSegment, RenderPlan, TrackMix};
 use alur_core::time::{Rational, Time};
@@ -183,22 +183,58 @@ impl AudioReader {
 /// every block.
 type Chunks = HashMap<i64, Vec<f32>>;
 
-/// `n` stereo frames from `at` on, at `speed` source samples per sample. The
-/// pitch follows the speed, as on tape.
-fn retimed(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, speed: f64, at: i64, n: usize, rate: u32) -> Result<Vec<f32>> {
+/// `n` stereo frames of a clip whose speed changes, `at` seconds after the
+/// segment starts; `src` is its source position there, in samples.
+fn ramped(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, ramp: &Ramp, at: f64, n: usize, rate: u32) -> Result<Vec<f32>> {
+    let r = rate as f64;
+    let pos = |i: usize| src + ramp.offset(at + i as f64 / r) * r;
+    let widest = ramp.speed(at).max(ramp.speed(at + n as f64 / r)).max(1.0).ceil() as i64;
+    load(reader, chunks, pos(0).floor() as i64 - 1, pos(n).ceil() as i64 + widest + 2, rate)?;
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let x = pos(i);
+        // the stretch averaged grows with the speed without steps, which
+        // would be heard
+        let wide = ramp.speed(at + i as f64 / r).max(1.0);
+        let (x0, f) = (x.floor() as i64, (x - x.floor()) as f32);
+        for c in 0..2 {
+            let mut v = 0.0;
+            for t in 0..wide.ceil() as i64 {
+                let share = (wide - t as f64).min(1.0) as f32;
+                v += share * (sample(chunks, x0 + t, c, rate) * (1.0 - f) + sample(chunks, x0 + t + 1, c, rate) * f);
+            }
+            out.push(v / wide as f32);
+        }
+    }
+    Ok(out)
+}
+
+fn sample(chunks: &Chunks, x: i64, c: usize, rate: u32) -> f32 {
     let size = rate as i64;
-    let pos = |i: i64| src + (at + i) as f64 * speed - if speed < 0.0 { 1.0 } else { 0.0 };
-    let (p, q) = (pos(0), pos(n as i64));
-    // faster than normal averages what it skips, so high sounds do not alias
-    let taps = speed.abs().ceil() as i64;
-    let (first, last) = (((p.min(q)).floor() as i64 - 1).div_euclid(size), ((p.max(q)).ceil() as i64 + taps + 1).div_euclid(size));
+    chunks[&x.div_euclid(size)][x.rem_euclid(size) as usize * 2 + c]
+}
+
+/// Read the chunks that hold source samples `from..=to`.
+fn load(reader: &mut AudioReader, chunks: &mut Chunks, from: i64, to: i64, rate: u32) -> Result<()> {
+    let size = rate as i64;
+    let (first, last) = (from.div_euclid(size), to.div_euclid(size));
     chunks.retain(|k, _| *k >= first - 1 && *k <= last + 1);
     for k in first..=last {
         if !chunks.contains_key(&k) {
             chunks.insert(k, reader.read(k * size, size as usize)?);
         }
     }
-    let sample = |x: i64, c: usize| chunks[&x.div_euclid(size)][x.rem_euclid(size) as usize * 2 + c];
+    Ok(())
+}
+
+/// `n` stereo frames from `at` on, at `speed` source samples per sample. The
+/// pitch follows the speed, as on tape.
+fn retimed(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, speed: f64, at: i64, n: usize, rate: u32) -> Result<Vec<f32>> {
+    let pos = |i: i64| src + (at + i) as f64 * speed - if speed < 0.0 { 1.0 } else { 0.0 };
+    let (p, q) = (pos(0), pos(n as i64));
+    // faster than normal averages what it skips, so high sounds do not alias
+    let taps = speed.abs().ceil() as i64;
+    load(reader, chunks, p.min(q).floor() as i64 - 1, p.max(q).ceil() as i64 + taps + 1, rate)?;
     let mut out = Vec::with_capacity(n * 2);
     for i in 0..n as i64 {
         let x = pos(i);
@@ -206,7 +242,7 @@ fn retimed(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, speed: f64, 
         for c in 0..2 {
             let mut v = 0.0;
             for t in 0..taps {
-                v += sample(x0 + t, c) * (1.0 - f) + sample(x0 + t + 1, c) * f;
+                v += sample(chunks, x0 + t, c, rate) * (1.0 - f) + sample(chunks, x0 + t + 1, c, rate) * f;
             }
             out.push(v / taps as f32);
         }
@@ -293,7 +329,12 @@ impl AudioMix {
         }
         let reader = self.readers.get_mut(&key).unwrap();
         let src = samples(seg.source_in, rate);
-        let block = if seg.speed == Rational::int(1) {
+        let block = if !seg.speed_keys.is_empty() {
+            let chunks = self.chunks.entry(key).or_default();
+            let ramp = Ramp::new(&seg.speed_keys, seg.speed);
+            let at = a as f64 / rate as f64 - seg.start.to_f64();
+            ramped(reader, chunks, seg.source_in.to_f64() * rate as f64, &ramp, at, (b - a) as usize, rate)?
+        } else if seg.speed == Rational::int(1) {
             reader.read(src + (a - s0), (b - a) as usize)?
         } else {
             let chunks = self.chunks.entry(key).or_default();

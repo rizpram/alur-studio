@@ -185,3 +185,25 @@ Belum:
 
 * Spill suppression, key pada compound clip, footage layar hijau nyata,
   dicoba orang di Mac dan Windows.
+
+## Kecepatan bertahap (speed ramp)
+
+Selesai:
+
+* Satu klip bisa berubah dari satu kecepatan ke kecepatan lain secara merata,
+  10 sampai 1000 persen, maju saja. Suara pasangannya memakai kurva yang sama,
+  jadi tetap sinkron. Nada suara ikut berubah.
+* Bagian sumber yang dipakai tetap sama. Panjang klip mengikuti rata-rata
+  kecepatannya dan klip sesudahnya ikut bergeser.
+* Memotong dan memangkas klip tidak menggeser gambar atau suara di dalamnya.
+  Untuk ramp yang lebih rumit, potong klip lalu atur tiap potongannya.
+* Kontrol di inspector layar Edit: "Berubah bertahap di dalam klip", kecepatan
+  awal dan akhir. Gelombang suara, kutipan di Story, dan pencarian jeda
+  mengikuti kurvanya.
+* Diperbaiki sekalian: klip yang dipotong dua kali di waktu yang sama setelah
+  kecepatannya diubah bisa menghasilkan dua klip dengan id yang sama.
+
+Belum:
+
+* Mempertahankan nada suara, kurva melengkung, ramp mundur, ramp pada compound
+  clip, dan dicoba orang di Mac dan Windows.

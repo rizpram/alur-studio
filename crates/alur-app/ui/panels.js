@@ -211,10 +211,19 @@ function renderInspector() {
   if (document.activeElement !== $('speed')) $('speed').value = held ? '' : String(+(Math.abs(cl.speed) * 100).toFixed(1));
   $('speed-back').checked = cl.speed < 0;
   $('speed').disabled = $('speed-back').disabled = t.locked || held;
+  const ramped = cl.ramp.length > 0;
+  $('ramp-on').checked = ramped;
+  $('ramp-on').disabled = t.locked || held || cl.speed < 0;
+  $('ramp-row').hidden = !ramped;
+  $('speed-row').hidden = $('speed-back-row').hidden = ramped;
+  if (ramped) for (const [id, at] of [['ramp-from', 0], ['ramp-to', cl.frames]]) {
+    if (document.activeElement !== $(id)) $(id).value = String(rampPercent(cl, at));
+    $(id).disabled = t.locked;
+  }
   $('freeze-btn').hidden = !video || held;
   $('freeze-btn').disabled = t.locked;
   $('speed-note').textContent = held ? 'Gambar diam. Tarik ujung klip untuk mengatur lamanya.'
-    : `Klip sesudahnya ikut bergeser${cl.linked || !video ? ', dan nada suara ikut berubah' : ''}.`;
+    : `${cl.speed < 0 ? 'Matikan Putar mundur untuk memakai kecepatan bertahap. ' : ''}Klip sesudahnya ikut bergeser${cl.linked || !video ? ', dan nada suara ikut berubah' : ''}.`;
   $('place-block').hidden = $('blend-row').hidden = !video;
   $('blend-note').hidden = !video;
   if (video) {
@@ -388,6 +397,17 @@ async function saveSpeed() {
 }
 $('speed').addEventListener('change', saveSpeed);
 $('speed-back').addEventListener('change', saveSpeed);
+async function saveRamp(from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !await call('set_speed_ramp', { clipId: selectedClip, from, to })) renderInspector();
+  else seek(playhead);
+}
+// on: starts at the speed the clip has, so nothing jumps; off: its average
+$('ramp-on').addEventListener('change', (e) => {
+  const now = +(findClip(selectedClip).speed * 100).toFixed(1);
+  if (e.target.checked) saveRamp(now, now);
+  else { $('speed').value = String(now); $('speed-back').checked = false; saveSpeed(); }
+});
+for (const id of ['ramp-from', 'ramp-to']) $(id).addEventListener('change', () => saveRamp(parseFloat($('ramp-from').value), parseFloat($('ramp-to').value)));
 $('freeze-btn').addEventListener('click', async () => {
   if (await call('freeze_frame', { clipId: selectedClip, at: playhead, frames: Math.round(2 * fpsNum()) })) seek(playhead);
 });

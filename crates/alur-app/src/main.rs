@@ -183,7 +183,9 @@ fn clip_json(p: &Project, seq: &Sequence, c: &Clip) -> Value {
         "grade": c.grade,
         "place": c.place,
         "chroma": c.chroma,
-        "speed": c.speed.to_f64(),
+        "speed": if c.speed_keys.is_empty() { c.speed.to_f64() } else { c.source_range().duration.to_f64() / c.duration.to_f64() },
+        // points of a speed ramp: frames from the start of the clip, speed
+        "ramp": c.speed_keys.iter().map(|k| (k.time.to_f64() * fps.to_f64(), k.speed.to_f64())).collect::<Vec<_>>(),
         "keys": c.keys.iter().map(|k| json!({ "at": time_to_frame(c.start + k.time, fps), "place": k.place })).collect::<Vec<_>>(),
         "keys_linear": c.keys_linear,
         "dissolve": time_to_frame(c.dissolve, fps),
@@ -1824,6 +1826,7 @@ fn main() {
             screens::set_place,
             screens::set_keys,
             screens::set_speed,
+            screens::set_speed_ramp,
             screens::freeze_frame,
             screens::set_dissolve,
             screens::import_lut,

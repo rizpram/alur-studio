@@ -23,6 +23,33 @@ function alurUrl(path) {
   return isWindows ? `http://alur.localhost/${path}` : `alur://localhost/${path}`;
 }
 function fpsNum() { return S ? S.fps[0] / S.fps[1] : 25; }
+// Frames of source played `t` frames after the start of a clip.
+function sourceOffset(cl, t) {
+  const k = cl.ramp;
+  if (!k.length) return t * cl.speed;
+  const area = (x) => {
+    let sum = Math.min(0, x - k[0][0]) * k[0][1] + Math.max(0, x - k[k.length - 1][0]) * k[k.length - 1][1];
+    for (let i = 1; i < k.length; i += 1) {
+      const [t0, v0] = k[i - 1], [t1, v1] = k[i], d = Math.min(x, t1) - t0;
+      if (d > 0) sum += d * (v0 + (v1 - v0) * d / (t1 - t0) / 2);
+    }
+    return sum;
+  };
+  return area(t) - area(0);
+}
+// The reverse, for clips that play forwards.
+function clipTimeAt(cl, offset) {
+  if (!cl.ramp.length) return offset / cl.speed;
+  let lo = 0, hi = cl.frames;
+  while (hi - lo > 0.01) { const mid = (lo + hi) / 2; if (sourceOffset(cl, mid) < offset) lo = mid; else hi = mid; }
+  return lo;
+}
+function rampPercent(cl, t) {
+  const k = cl.ramp, n = k.length - 1;
+  const i = Math.max(1, k.findIndex((p) => p[0] >= t)), a = k[t >= k[n][0] ? n : i - 1], b = k[t >= k[n][0] ? n : i];
+  const v = t <= k[0][0] ? k[0][1] : a === b ? a[1] : a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]);
+  return +(v * 100).toFixed(1);
+}
 function tc(f) {
   const fps = Math.round(fpsNum());
   f = Math.max(0, f | 0);

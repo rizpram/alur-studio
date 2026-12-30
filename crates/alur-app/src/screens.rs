@@ -269,6 +269,16 @@ pub fn set_speed(app: tauri::AppHandle, clip_id: Id, percent: f64, reverse: bool
     commit(&app, "Ubah kecepatan", vec![Command::SetClipSpeed { clip_id, speed, ripple: true }])
 }
 
+/// Let the speed change evenly from the first to the last frame of a clip.
+#[tauri::command]
+pub fn set_speed_ramp(app: tauri::AppHandle, clip_id: Id, from: f64, to: f64) -> Result<Value, String> {
+    if [from, to].iter().any(|p| !(10.0..=1000.0).contains(p)) {
+        return Err("Kecepatan harus antara 10 dan 1000 persen.".into());
+    }
+    let speed = |p: f64| Rational::new((p * 10.0).round() as i64, 1000);
+    commit(&app, "Ubah kecepatan bertahap", vec![Command::SetClipSpeedRamp { clip_id, from: speed(from), to: speed(to), ripple: true }])
+}
+
 /// Insert the picture under the playhead as a still of `frames` frames;
 /// everything after it moves back and stays in sync.
 #[tauri::command]
@@ -961,14 +971,14 @@ pub fn find_pauses(st: S, min_s: f64) -> Result<Value, String> {
         let floor = sorted[sorted.len() / 10] as f64;
         let limit = (floor * 2.0 + 1.0).min(8.0);
         let mut run = None;
+        let ramp = c.ramp();
         for i in 0..=p.len() {
             let quiet = i < p.len() && p[i] as f64 <= limit;
             match (quiet, run) {
                 (true, None) => run = Some(i),
                 (false, Some(a)) => {
                     run = None;
-                    let speed = c.speed.to_f64() * per_s;
-                    let (a, b) = (a as f64 / speed + 0.25, i as f64 / speed - 0.25);
+                    let (a, b) = (ramp.time_at(a as f64 / per_s) + 0.25, ramp.time_at(i as f64 / per_s) - 0.25);
                     if b - a + 0.5 < min_s || b <= a {
                         continue;
                     }

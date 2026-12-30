@@ -40,6 +40,7 @@ pub fn edit(e: &EditError) -> String {
         StoryBeatTaken => "Sudah ada bagian cerita yang mulai di frame ini. Geser playhead dulu.".into(),
         MarkerNotFound(_) => "Marker itu sudah tidak ada.".into(),
         BadSetting => "Nilainya di luar batas yang bisa dipakai.".into(),
+        LinkedLengths => "Klip gambar dan suara pasangannya harus mulai dan selesai bersama. Samakan dulu ujungnya.".into(),
         EmptyTitle => "Isi nama bagian cerita dulu.".into(),
         Invariant(d) => format!("Edit dibatalkan karena timeline akan rusak ({d})."),
     }

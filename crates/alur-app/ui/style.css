@@ -134,6 +134,8 @@ html.native .screen canvas { display: none; }
 #speed-block .field, #speed-block .check { margin-bottom: 6px; }
 #freeze-btn { width: 100%; }
 #speed-note { margin-top: 6px; }
+#speed-block .field, #speed-block .field.two { grid-template-columns: 126px 1fr; }
+#speed-block .field.two { grid-template-columns: 126px 1fr 1fr; }
 #key-note { margin: 4px 0 8px; }
 .field label, .inline-form label { color: var(--muted); }
 .stack, .inline-form { display: grid; gap: 6px; align-content: start; }
