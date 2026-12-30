@@ -23,6 +23,8 @@
       <form id="new-form" class="start-form">
         <label for="new-name">Nama proyek</label>
         <input id="new-name" name="name" autocomplete="off" required>
+        <label for="new-shape">Bentuk gambar</label>
+        <select id="new-shape"></select>
         <button type="submit" class="primary">Pilih folder lalu buat proyek</button>
       </form>
       <div class="start-more"><button type="button" id="open-btn">Buka proyek .alur</button><button type="button" id="conn-open-start">Koneksi AI</button></div>
@@ -266,6 +268,7 @@
       <div class="stage"><div class="screen">
         <canvas id="screen" width="640" height="360"></canvas>
         <div id="compare" class="compare" role="slider" tabindex="0" aria-label="Batas sebelum dan sesudah koreksi" aria-valuemin="0" aria-valuemax="100" hidden><span class="cmp-a">Sebelum</span><span class="cmp-b">Sesudah</span></div>
+        <svg id="safe-overlay" class="safe" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" hidden><path id="safe-shade" fill-rule="evenodd"/><path id="safe-line" vector-effect="non-scaling-stroke"/></svg>
         <p id="screen-note" class="screen-note" hidden></p>
       </div><div id="frames" class="frames" data-only="deliver"></div></div>
       <div class="transport">
@@ -277,7 +280,7 @@
           <button type="button" id="step-fwd" title="Maju satu frame (Panah kanan)" aria-label="Maju satu frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 6 5-6 5"/></svg></button>
           <button type="button" id="go-end" title="Ke akhir (End)" aria-label="Ke akhir"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 3 6 5-6 5zM12 3v10"/></svg></button>
         </div>
-        <span class="muted tnum"><button type="button" id="loop-btn" aria-pressed="false" title="Ulangi rentang In sampai Out, atau seluruh timeline (Shift+L)">Ulang</button> <button type="button" id="quality-btn"></button></span>
+        <span class="muted tnum"><select id="safe-pick" aria-label="Garis area aman" title="Bagian gambar yang tidak tertutup tombol dan keterangan aplikasi" hidden></select> <button type="button" id="loop-btn" aria-pressed="false" title="Ulangi rentang In sampai Out, atau seluruh timeline (Shift+L)">Ulang</button> <button type="button" id="quality-btn"></button></span>
       </div>
     </section>
 
@@ -290,6 +293,17 @@
         <div id="clip-none">
           <p class="muted">Pilih klip di timeline untuk melihat setelannya.</p>
           <dl class="facts" id="seq-facts"></dl>
+          <div id="shape-block">
+            <h4>Bentuk gambar</h4>
+            <div class="field"><label for="shape-ratio">Rasio</label><select id="shape-ratio"></select></div>
+            <div class="field"><label for="shape-fit">Isi bingkai</label><select id="shape-fit"><option value="fill">Penuhi bingkai</option><option value="blur">Utuh, latar kabur</option><option value="whole">Utuh, latar hitam</option></select></div>
+            <p id="shape-note" class="muted"></p>
+            <div class="stack">
+              <button type="button" id="shape-copy">Buat versi baru</button>
+              <button type="button" id="shape-set">Ubah sequence ini</button>
+              <button type="button" id="shape-remove" hidden>Hapus sequence ini</button>
+            </div>
+          </div>
           <h4>Animasi otomatis</h4>
           <form id="auto-form" class="stack">
             <label class="check"><input type="checkbox" id="auto-moving" checked> Gerakkan teks yang masih diam</label>
@@ -333,6 +347,10 @@
           </div>
           <div id="place-block">
             <h4>Transform</h4>
+            <div id="frame-block">
+              <div class="field"><label for="fr-fit">Isi bingkai</label><select id="fr-fit"><option value="" id="fr-auto"></option><option value="fill">Penuhi bingkai</option><option value="blur">Utuh, latar kabur</option><option value="whole">Utuh, latar hitam</option></select></div>
+              <div class="field" id="fr-row"><label for="fr-pos" id="fr-label"></label><input id="fr-pos" type="range" min="0" max="100" step="1"></div>
+            </div>
             <div class="field two"><label for="pl-x">Posisi (%)</label><input id="pl-x" type="number" min="-200" max="200" step="1" title="Geser ke kanan" aria-label="Posisi mendatar (%)"><input id="pl-y" type="number" min="-200" max="200" step="1" title="Geser ke bawah" aria-label="Posisi tegak (%)"></div>
             <div class="field"><label for="pl-scale">Skala (%)</label><input id="pl-scale" type="number" min="5" max="800" step="1"></div>
             <div class="field"><label for="pl-rotation">Rotasi (°)</label><input id="pl-rotation" type="number" min="-360" max="360" step="1"></div>
@@ -420,6 +438,7 @@
     <section class="timeline" aria-labelledby="seq-name">
       <div class="tl-toolbar">
         <h2 id="seq-name"></h2>
+        <select id="seq-pick" aria-label="Sequence yang dibuka" hidden></select>
         <div class="tools" role="group" aria-label="Alat">
           <button type="button" data-tool="select" class="icon" aria-pressed="true" aria-label="Pilih" title="Pilih (V). Klik untuk memilih, tarik ujung klip untuk trim. Shift sambil menarik ikut merapatkan."><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M4 2l8.5 7H8.4l2.2 4.3-1.8.9-2.2-4.4L4 12.200z"/></svg></button>
           <button type="button" data-tool="slip" class="icon" aria-pressed="false" aria-label="Slip" title="Slip (Y). Tarik klip untuk mengganti bagian rekaman yang tampil"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4v8M13 4v8M5 8h6M7 6 5 8l2 2M9 6l2 2-2 2"/></svg></button>
@@ -512,6 +531,7 @@
   <script src="multicam.js"></script>
   <script src="story.js"></script>
   <script src="connections.js"></script>
+  <script src="vertical.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

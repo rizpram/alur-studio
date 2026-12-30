@@ -266,6 +266,7 @@ function renderInspector() {
   $('clip-pane').hidden = !cl;
   if (!cl) {
     facts($('seq-facts'), [['Sequence', S.sequence], ['Ukuran', S.size.join(' x ')], ['Frame rate', `${+fpsNum().toFixed(3)} fps`], ['Durasi', tc(S.duration_frames)]]);
+    renderShape();
     renderArchiveSize();
     return;
   }
@@ -304,6 +305,7 @@ function renderInspector() {
   $('place-block').hidden = $('blend-row').hidden = !video;
   $('blend-note').hidden = !video;
   if (video) {
+    renderFraming(cl, t);
     renderPlace(cl, t);
     const chroma = cl.chroma || { color: [60, 160, 70], similarity: 0.15, smoothness: 0.08 };
     $('chroma-block').hidden = !!cl.compound;

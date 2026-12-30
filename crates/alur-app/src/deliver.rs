@@ -204,7 +204,7 @@ pub fn deliver_checks(st: S, from: i64, to: i64, specs: Vec<Spec>) -> Result<Val
         add("review", "Tidak ada suara di rentang ini".into(), Some("edit"), None);
     } else {
         let m = st.loudness.lock().unwrap().clone();
-        match m.filter(|m| m.revision == seq.revision && m.from <= from && m.to >= to) {
+        match m.filter(|m| m.sequence == seq.id && m.revision == seq.revision && m.from <= from && m.to >= to) {
             None => add("review", "Loudness belum diukur untuk susunan ini".into(), Some("measure"), None),
             Some(m) => {
                 if m.result.clipped > 0 {

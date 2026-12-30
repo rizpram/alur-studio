@@ -136,12 +136,13 @@ pub fn auto_mix(app: tauri::AppHandle, st: S, kind: Kind, target: f64, roles: Ha
     });
     let _ = app.emit("work", Value::Null);
     let m = done?;
-    if sequence(&st)?.revision != seq.revision {
+    let now = sequence(&st)?;
+    if now.id != seq.id || now.revision != seq.revision {
         return Err("Timeline berubah saat mix dihitung, jadi hasilnya tidak dipakai. Jalankan lagi.".into());
     }
     commit(&app, "Mix otomatis", m.commands)?;
     let revision = sequence(&st)?.revision;
-    *st.loudness.lock().unwrap() = Some(screens::Measured { revision, from: 0, to: plan.total_frames, result: m.loudness });
+    *st.loudness.lock().unwrap() = Some(screens::Measured { sequence: seq.id, revision, from: 0, to: plan.total_frames, result: m.loudness });
     notify(&app);
     let mut v = snapshot(&st);
     v["auto_mix"] = json!(m.tracks);

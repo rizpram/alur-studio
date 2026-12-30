@@ -37,6 +37,68 @@ pub fn has_alpha(p: Pixel) -> bool {
     }
 }
 
+/// How the pictures of a file must be turned to be upright, as phones note
+/// it. Only quarter turns and mirrors, which is all that cameras write.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Turn {
+    /// width and height change places
+    swap: bool,
+    /// read the source from its right (bottom) end
+    flip_x: bool,
+    flip_y: bool,
+}
+
+/// The display matrix of a stream: a point (x, y) of the file is shown at
+/// (a x + c y, b x + d y).
+fn display_matrix(st: &ff::format::stream::Stream) -> Option<[i32; 4]> {
+    // SAFETY: codecpar lives as long as the stream; the side data is read
+    // only when it holds the nine numbers of a matrix.
+    unsafe {
+        let par = (*st.as_ptr()).codecpar;
+        let sd = ff::sys::av_packet_side_data_get((*par).coded_side_data, (*par).nb_coded_side_data, ff::sys::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX);
+        if sd.is_null() || (*sd).size < 36 {
+            return None;
+        }
+        let m = std::slice::from_raw_parts((*sd).data as *const [u8; 4], 9);
+        let at = |i: usize| i32::from_ne_bytes(m[i]);
+        Some([at(0), at(1), at(3), at(4)])
+    }
+}
+
+impl Turn {
+    fn of(m: Option<[i32; 4]>) -> Turn {
+        let Some([a, b, c, d]) = m else { return Turn::default() };
+        if a.unsigned_abs() >= b.unsigned_abs() {
+            Turn { swap: false, flip_x: a < 0, flip_y: d < 0 }
+        } else {
+            Turn { swap: true, flip_x: b < 0, flip_y: c < 0 }
+        }
+    }
+
+    /// `w` x `h` tightly packed pixels of `N` bytes, turned.
+    fn run<const N: usize>(self, data: &[u8], stride: usize, w: usize, h: usize) -> Vec<u8> {
+        let (ow, oh) = if self.swap { (h, w) } else { (w, h) };
+        let mut out = vec![0u8; ow * oh * N];
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+        let part = oh.div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            for (i, chunk) in out.chunks_mut(part * ow * N).enumerate() {
+                s.spawn(move || {
+                    for (j, row) in chunk.chunks_mut(ow * N).enumerate() {
+                        for (x, px) in row.chunks_mut(N).enumerate() {
+                            let (u, v) = if self.swap { (i * part + j, x) } else { (x, i * part + j) };
+                            let u = if self.flip_x { w - 1 - u } else { u };
+                            let v = if self.flip_y { h - 1 - v } else { v };
+                            px.copy_from_slice(&data[v * stride + u * N..][..N]);
+                        }
+                    }
+                });
+            }
+        });
+        out
+    }
+}
+
 pub struct VideoFrame {
     /// Frame index in source frame numbering (pts * fps).
     pub index: i64,
@@ -58,6 +120,7 @@ pub struct VideoReader {
     out_h: u32,
     out_fmt: Pixel,
     eof_sent: bool,
+    turn: Turn,
     pub decoded_frames: u64,
 }
 
@@ -79,6 +142,7 @@ impl VideoReader {
         let start_pts = if st.start_time() == i64::MIN { 0 } else { st.start_time() };
         let r = st.avg_frame_rate();
         let see_through = alpha_decoder(&st);
+        let turn = Turn::of(display_matrix(&st));
         let mut cctx = ff::codec::context::Context::from_parameters(st.parameters())?;
         if threads != 1 {
             cctx.set_threading(ff::threading::Config { kind: ff::threading::Type::Frame, count: threads });
@@ -99,6 +163,7 @@ impl VideoReader {
             out_h,
             out_fmt,
             eof_sent: false,
+            turn,
             decoded_frames: 0,
         })
     }
@@ -116,14 +181,22 @@ impl VideoReader {
     }
 
     fn convert(&mut self, f: &ff::frame::Video) -> Result<VideoFrame> {
+        // scaled lying down, as it is in the file, then turned
+        let (w, h) = if self.turn.swap { (self.out_h, self.out_w) } else { (self.out_w, self.out_h) };
         if self.scaler.is_none() {
-            let mut sc = scaling::Context::get(f.format(), f.width(), f.height(), self.out_fmt, self.out_w, self.out_h, scaling::Flags::BILINEAR)?;
+            let mut sc = scaling::Context::get(f.format(), f.width(), f.height(), self.out_fmt, w, h, scaling::Flags::BILINEAR)?;
             source_matrix(&mut sc, f);
             self.scaler = Some(sc);
         }
         let mut out = ff::frame::Video::empty();
         self.scaler.as_mut().unwrap().run(f, &mut out)?;
         let pts = f.timestamp().or(f.pts()).unwrap_or(0);
+        if self.turn != Turn::default() {
+            let (px, turn) = (if self.out_fmt == Pixel::GRAY8 { 1 } else { 4 }, self.turn);
+            let run = if px == 1 { Turn::run::<1> } else { Turn::run::<4> };
+            let data = run(turn, out.data(0), out.stride(0), w as usize, h as usize);
+            return Ok(VideoFrame { index: self.pts_to_index(pts), width: self.out_w, height: self.out_h, stride: self.out_w as usize * px, data });
+        }
         Ok(VideoFrame {
             index: self.pts_to_index(pts),
             width: out.width(),
@@ -133,9 +206,10 @@ impl VideoReader {
         })
     }
 
-    /// Size of the pictures in the file, before scaling.
+    /// Size of the pictures as shown, before scaling.
     pub fn source_size(&self) -> (u32, u32) {
-        (self.decoder.width(), self.decoder.height())
+        let (w, h) = (self.decoder.width(), self.decoder.height());
+        if self.turn.swap { (h, w) } else { (w, h) }
     }
 
     /// Change the output size; takes effect with the next frame.

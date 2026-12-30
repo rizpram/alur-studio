@@ -10,5 +10,6 @@ pub mod motion;
 pub mod persist;
 pub mod proposal;
 pub mod render;
+pub mod safe;
 pub mod text;
 pub mod time;

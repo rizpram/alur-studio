@@ -33,6 +33,7 @@ fn sources() -> (PathBuf, PathBuf, Vec<i64>) {
 /// rec placed at timeline 2 s with source_in 1 s; returns the plan
 fn plan(asset: alur_core::model::Id) -> RenderPlan {
     RenderPlan {
+        size: (1920, 1080),
         frame_rate: Rational::int(25),
         total_frames: 500,
         video: vec![],

@@ -1310,6 +1310,7 @@ fn nesting_rejects_duplicates_and_cycles() {
         fade_out: Rational::ZERO,
         grade: None,
         place: None,
+        framing: None,
         chroma: None,
         keys: vec![],
         keys_linear: false,

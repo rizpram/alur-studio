@@ -279,3 +279,32 @@ Belum:
   kamera, dan potong jeda di Multicam.
 * Yang ada di target tetapi belum punya mesin tidak diberi tombol; daftarnya di
   DESIGN.md.
+
+## Edit video vertikal
+
+* Sequence bisa 16:9, 9:16, 4:5, atau 1:1: dipilih saat membuat proyek, diubah
+  belakangan, atau dibuat sebagai versi baru dari sequence yang ada. Versi
+  baru adalah salinan; aslinya tidak berubah dan perubahan di sana setelahnya
+  tidak ikut. Semua bisa diurungkan.
+* Preview, scope, kompositor, dan proxy mengikuti rasio sequence.
+* Rekaman yang bentuknya lain bisa memenuhi bingkai (dengan penggeser bagian
+  yang tampil), utuh dengan latar kabur, atau utuh dengan latar hitam. Diatur
+  untuk satu sequence dan bisa diganti per klip. Posisi, skala, dan keyframe
+  dihitung di atasnya.
+* Rekaman HP dengan catatan rotasi tampil tegak. Sebelumnya proxy tegak tetapi
+  ekspor dari file asli miring.
+* Garis area aman untuk Reels, TikTok, dan Shorts. Angka dan sumbernya ada di
+  `alur-core/src/safe.rs`. Teks di gambar 9:16 ditata di dalam area yang aman
+  di ketiganya, dan subtitle dibuat lebih besar.
+* Deliver mulai dari versi yang rasionya sama dengan sequence; ada preset 4:5.
+* Proyek lama terbuka dengan gambar yang sama seperti sebelumnya.
+* Tes: 5 di core, 6 di media, 26 langkah uji klik (`tests/e2e/vertical.mjs`),
+  termasuk membandingkan preview dengan file ekspor.
+
+Belum:
+
+* Rekaman asli dari HP, Mac, dan Windows belum dicoba dengan tangan. Rekaman
+  uji dibuat ffmpeg dengan catatan rotasi yang sama.
+* Bingkai yang mengikuti wajah secara otomatis.
+* Angka area aman berasal dari panduan iklan. Untuk posting biasa bisa lebih
+  longgar, dan caption TikTok yang panjang menutup lebih banyak.

@@ -52,6 +52,7 @@ pub fn tx(e: TxError) -> String {
         TxError::NothingToUndo => "Tidak ada yang bisa diurungkan.".into(),
         TxError::NothingToRedo => "Tidak ada yang bisa diulangi.".into(),
         TxError::SequenceNotFound(_) => "Sequence tidak ditemukan.".into(),
+        TxError::LastSequence => "Ini satu-satunya sequence di proyek, jadi tidak bisa dihapus.".into(),
     }
 }
 

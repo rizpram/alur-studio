@@ -411,7 +411,7 @@ try {
   record('Files are the right size and length', yt.startsWith('h264,1920,1080,100') && reels.startsWith('h264,1080,1920,100'), `${yt} | ${reels}`);
   // brightness of a strip where the subtitle panel goes, while it shows (2 s) and after (3.6 s)
   const strip = (p, t, crop) => [...execFileSync('ffmpeg', ['-v', 'error', '-ss', String(t), '-i', p, '-frames:v', '1', '-vf', `crop=${crop},scale=1:1:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'])][0];
-  const [r0, r1] = [2, 3.6].map((t) => strip(pathOf('Reels'), t, '300:16:390:1396')), [y0, y1] = [2, 3.6].map((t) => strip(pathOf('YouTube'), t, '100:30:910:968'));
+  const [r0, r1] = [2, 3.6].map((t) => strip(pathOf('Reels'), t, '300:16:390:1147')), [y0, y1] = [2, 3.6].map((t) => strip(pathOf('YouTube'), t, '100:30:910:968'));
   record('Subtitle is in the 9:16 picture and not in the 16:9 one', r1 - r0 > 15 && Math.abs(y1 - y0) < 6, `9:16 ${r0} -> ${r1}, 16:9 ${y0} -> ${y1}`);
   record('Subtitle file holds the text', fs.readFileSync(pathOf('Subtitle'), 'utf8').includes('Pelabuhan pagi hari'));
   await sleep(300);
