@@ -138,6 +138,15 @@ pub enum Command {
         /// move everything after the clip along with its new end
         ripple: bool,
     },
+    /// Play one clip — and anything linked to it — at a speed that changes
+    /// evenly from `from` to `to`, keeping the same source part. Both speeds
+    /// are positive (10%..1000%), so the direction never flips.
+    SetClipSpeedRamp {
+        clip_id: Id,
+        from: Rational,
+        to: Rational,
+        ripple: bool,
+    },
     SetPlaceKeys {
         clip_id: Id,
         keys: Vec<PlaceKey>,
@@ -271,6 +280,7 @@ impl Command {
             Command::SetClipPlace { .. } => "set_clip_place",
             Command::SetPlaceKeys { .. } => "set_place_keys",
             Command::SetClipSpeed { .. } => "set_clip_speed",
+            Command::SetClipSpeedRamp { .. } => "set_clip_speed_ramp",
             Command::SetDissolve { .. } => "set_dissolve",
             Command::CopyAttributes { .. } => "copy_attributes",
             Command::SetTrackMix { .. } => "set_track_mix",
@@ -529,6 +539,8 @@ fn join_multicam(seq: &mut Sequence, track_id: Id, group: Id) {
             && a.asset_id == b.asset_id
             && a.to_source(a.end()) == b.source_in
             && a.speed == b.speed
+            && a.speed_keys.is_empty()
+            && b.speed_keys.is_empty()
             && a.gain_db == b.gain_db
             && a.grade == b.grade
             && a.place == b.place
@@ -879,6 +891,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     keys: vec![],
                     keys_linear: false,
                 speed: Rational::int(1),
+                    speed_keys: vec![],
                     dissolve: Rational::ZERO,
                     multicam: None,
                 };
@@ -1236,6 +1249,75 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     c.source_in
                 };
                 c.speed = speed;
+                c.speed_keys.clear();
+                c.fade_in = c.fade_in.min(c.duration);
+                c.fade_out = c.fade_out.min(c.duration - c.fade_in);
+                c.dissolve = c.dissolve.min(c.duration);
+                if *id == *clip_id {
+                    end = c.end();
+                }
+                touched.push((ti, ci));
+            }
+            let shift = end - old_end;
+            if *ripple && !shift.is_zero() {
+                check_ripple_locked(seq, old_end)?;
+                for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+                    shift_track(t, old_end, shift, &group);
+                }
+                if shift.is_negative() {
+                    ripple_delete_metadata(seq, &TimeRange::new(end, -shift));
+                } else {
+                    ripple_insert_metadata(seq, old_end, shift);
+                }
+            }
+            check_clips(seq, ctx, &touched)?;
+            for t in &seq.tracks {
+                for w in t.clips.windows(2) {
+                    if w[0].end() > w[1].start {
+                        return Err(EditError::Overlap(t.name.clone()));
+                    }
+                }
+            }
+        }
+        Command::SetClipSpeedRamp { clip_id, from, to, ripple } => {
+            let group = link_group(seq, *clip_id)?;
+            check_group_unlocked(seq, &group)?;
+            let first = seq.clip(*clip_id).unwrap().clone();
+            let (from, to) = (*from, *to);
+            let lo = Rational::new(1, 10);
+            let hi = Rational::int(10);
+            if from < lo || from > hi || to < lo || to > hi {
+                return Err(EditError::BadSetting);
+            }
+            if ai {
+                check_locks(seq, first.range())?;
+            }
+            let old_end = first.end();
+            let mut touched = vec![];
+            let mut end = old_end;
+            for id in &group {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let c = &mut seq.tracks[ti].clips[ci];
+                if c.nested.is_some() {
+                    return Err(EditError::BadSetting);
+                }
+                let part = c.source_range();
+                let average = (from + to).div(Rational::int(2));
+                // whole frames, never more than the source part holds
+                let n = part
+                    .duration
+                    .div(average)
+                    .mul(seq.frame_rate)
+                    .floor()
+                    .max(1);
+                let d = Rational::int(n).div(seq.frame_rate);
+                c.source_in = part.start;
+                c.duration = d;
+                c.speed = average;
+                c.speed_keys = vec![
+                    SpeedKey { time: Rational::ZERO, speed: from },
+                    SpeedKey { time: d, speed: to },
+                ];
                 c.fade_in = c.fade_in.min(c.duration);
                 c.fade_out = c.fade_out.min(c.duration - c.fade_in);
                 c.dissolve = c.dissolve.min(c.duration);
@@ -1651,6 +1733,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 keys: vec![],
                 keys_linear: false,
                 speed: Rational::int(1),
+                speed_keys: vec![],
                 dissolve: Rational::ZERO,
                 multicam: None,
             };
@@ -1831,6 +1914,12 @@ pub fn check_invariants(seq: &Sequence) -> EditResult {
             {
                 return Err(EditError::Invariant(format!(
                     "clip {} off frame grid",
+                    c.id
+                )));
+            }
+            if !speed_keys_valid(&c.speed_keys, c.duration) {
+                return Err(EditError::Invariant(format!(
+                    "clip {} has an invalid speed ramp",
                     c.id
                 )));
             }

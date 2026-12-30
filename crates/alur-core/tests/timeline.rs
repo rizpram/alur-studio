@@ -1312,6 +1312,7 @@ fn nesting_rejects_duplicates_and_cycles() {
         keys: vec![],
         keys_linear: false,
         speed: Rational::int(1),
+        speed_keys: vec![],
         dissolve: Rational::ZERO,
         multicam: None,
     };

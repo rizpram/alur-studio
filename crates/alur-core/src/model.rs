@@ -80,6 +80,22 @@ impl Asset {
     }
 }
 
+/// One point of a changing-speed curve, at clip-local time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeedKey {
+    /// From the start of the clip.
+    pub time: Time,
+    /// Source seconds per timeline second; must be positive.
+    pub speed: Rational,
+}
+
+impl Default for SpeedKey {
+    fn default() -> Self {
+        SpeedKey { time: Rational::ZERO, speed: Rational::int(1) }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: Id,
@@ -124,6 +140,10 @@ pub struct Clip {
     /// `source_in`, 0 holds one picture and is silent.
     #[serde(default = "one")]
     pub speed: Rational,
+    /// Gradual speed inside the clip, at clip-local times, always positive.
+    /// Empty keeps the constant `speed` behaviour.
+    #[serde(default)]
+    pub speed_keys: Vec<SpeedKey>,
     /// Blend from the clip that ends where this one starts, over this long.
     #[serde(default = "zero")]
     pub dissolve: Time,
@@ -144,6 +164,110 @@ fn yes() -> bool {
     true
 }
 
+/// Speed at clip-local time `t`; linear between keys, held outside them.
+pub fn ramp_speed(keys: &[SpeedKey], constant: Rational, t: Time) -> Rational {
+    if keys.is_empty() {
+        return constant;
+    }
+    if t <= keys[0].time {
+        return keys[0].speed;
+    }
+    for w in keys.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if t <= b.time {
+            let span = b.time - a.time;
+            if span <= Rational::ZERO {
+                return b.speed;
+            }
+            return a.speed + (b.speed - a.speed).mul((t - a.time).div(span));
+        }
+    }
+    keys.last().unwrap().speed
+}
+
+/// Source time consumed over `t` seconds of clip-local time: the integral of
+/// the speed curve from 0 to `t`. Exact, so picture and sound share it.
+pub fn ramp_offset(keys: &[SpeedKey], constant: Rational, t: Time) -> Time {
+    if keys.is_empty() {
+        return t.mul(constant);
+    }
+    if t <= Rational::ZERO {
+        return t.mul(keys[0].speed);
+    }
+    let mut total = Rational::ZERO;
+    let mut at = Rational::ZERO;
+    if keys[0].time > Rational::ZERO {
+        let end = t.min(keys[0].time);
+        total = end.mul(keys[0].speed);
+        at = end;
+        if t <= keys[0].time {
+            return total;
+        }
+    }
+    for w in keys.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let start = a.time.max(at);
+        if start >= t {
+            break;
+        }
+        let end = b.time.min(t);
+        if end > start {
+            let span = b.time - a.time;
+            let v0 = if span <= Rational::ZERO {
+                b.speed
+            } else {
+                a.speed + (b.speed - a.speed).mul((start - a.time).div(span))
+            };
+            let v1 = if span <= Rational::ZERO {
+                b.speed
+            } else {
+                a.speed + (b.speed - a.speed).mul((end - a.time).div(span))
+            };
+            total = total + (end - start).mul((v0 + v1).div(Rational::int(2)));
+            at = end;
+        }
+        if at >= t {
+            return total;
+        }
+    }
+    if at < t {
+        total = total + (t - at).mul(keys.last().unwrap().speed);
+    }
+    total
+}
+
+/// Speed keys for a piece starting `at` seconds into the clip: keys before
+/// it are dropped, and a key at 0 holds the rate where the piece starts.
+pub fn cut_speed_keys(keys: &[SpeedKey], constant: Rational, at: Time) -> Vec<SpeedKey> {
+    if keys.is_empty() {
+        return vec![];
+    }
+    let rate = ramp_speed(keys, constant, at);
+    let mut out: Vec<SpeedKey> = keys
+        .iter()
+        .filter(|k| k.time > at)
+        .map(|k| SpeedKey { time: k.time - at, speed: k.speed })
+        .collect();
+    if out.first().map_or(true, |k| k.time > Rational::ZERO) {
+        out.insert(0, SpeedKey { time: Rational::ZERO, speed: rate });
+    }
+    out
+}
+
+/// Sorted, starting at 0, positive speeds inside the allowed range, and not
+/// reaching past the clip.
+pub fn speed_keys_valid(keys: &[SpeedKey], duration: Time) -> bool {
+    if keys.is_empty() {
+        return true;
+    }
+    let lo = Rational::new(1, 10);
+    let hi = Rational::int(10);
+    keys[0].time == Rational::ZERO
+        && keys.last().unwrap().time <= duration
+        && keys.iter().all(|k| k.speed >= lo && k.speed <= hi)
+        && keys.windows(2).all(|w| w[0].time < w[1].time)
+}
+
 impl Clip {
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
@@ -157,13 +281,28 @@ impl Clip {
     }
     /// Map a sequence time inside this clip to source time.
     pub fn to_source(&self, t: Time) -> Time {
-        self.source_in + (t - self.start).mul(self.speed)
+        self.source_in + ramp_offset(&self.speed_keys, self.speed, t - self.start)
+    }
+    /// Source seconds per timeline second at clip-local time `u`.
+    pub fn speed_at(&self, u: Time) -> Rational {
+        ramp_speed(&self.speed_keys, self.speed, u)
+    }
+    /// True when the clip changes speed gradually.
+    pub fn ramped(&self) -> bool {
+        !self.speed_keys.is_empty()
     }
     /// Take `d` off the front, or put it back when negative. The clip's end
     /// stays where it is in the source; `start` is up to the caller.
     pub fn cut_front(&mut self, d: Time) {
-        self.source_in = self.source_in + d.mul(self.speed);
+        self.source_in = self.to_source(self.start + d);
         self.duration = self.duration - d;
+        if !self.speed_keys.is_empty() {
+            self.speed_keys = cut_speed_keys(&self.speed_keys, self.speed, d);
+            if self.speed_keys.len() == 1 {
+                self.speed = self.speed_keys[0].speed;
+                self.speed_keys.clear();
+            }
+        }
         for k in self.keys.iter_mut() {
             k.time = k.time - d;
         }
