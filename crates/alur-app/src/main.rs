@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
 mod audio;
+mod auto_edit;
 mod deliver;
 mod media_files;
 mod messages;
@@ -1840,8 +1841,9 @@ fn main() {
             screens::import_transcript,
             screens::get_transcript,
             screens::add_quote,
-            screens::find_pauses,
-            screens::cut_pauses,
+            auto_edit::find_pauses,
+            auto_edit::cut_pauses,
+            auto_edit::auto_mix,
             screens::save_gaps,
             screens::import_subtitles,
             screens::set_text,

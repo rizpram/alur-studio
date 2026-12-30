@@ -189,7 +189,8 @@ jobs:
           code=0
           node clickthrough.mjs || code=1
           node screens.mjs || code=1
+          node auto.mjs || code=1
           exit $code
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: e2e-linux, path: "work/e2e*/*.png" }
+        with: { name: e2e-linux, path: "work/e2e*/**/*.png" }

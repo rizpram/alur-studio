@@ -357,11 +357,17 @@ impl AudioMix {
         }
         let mut out = vec![0.0f32; n * 2];
         let mut levels = Levels::default();
-        // the first audio track (dialogue) keys the ducking of the others
-        let mut key: Vec<f32> = vec![];
-        for (i, t) in tracks.iter().enumerate() {
-            let ducks = !t.fx.bypass && t.fx.duck_db.is_some();
-            if stem.is_some_and(|x| x != t.index) && !(i == 0 && tracks.iter().any(|t| t.fx.duck_db.is_some())) {
+        // speech goes first: its sound tells the others when to duck
+        if !tracks.iter().any(|t| t.fx.speech) {
+            if let Some(t) = tracks.first_mut() {
+                t.fx.speech = true;
+            }
+        }
+        tracks.sort_by_key(|t| !t.fx.speech);
+        let ducking = tracks.iter().any(|t| !t.fx.speech && t.fx.duck_db.is_some());
+        let mut key = vec![0.0f32; n * 2];
+        for t in &tracks {
+            if stem.is_some_and(|x| x != t.index) && !(t.fx.speech && ducking) {
                 continue;
             }
             let mut buf = vec![0.0f32; n * 2];
@@ -370,7 +376,7 @@ impl AudioMix {
             }
             let rate = self.rate;
             let chain = self.chains.entry(t.index).or_insert_with(|| TrackChain::new(rate));
-            chain.run(&t.fx, &mut buf, if ducks && i > 0 { Some(&key) } else { None });
+            chain.run(&t.fx, &mut buf, (!t.fx.speech).then_some(&key[..]));
             let g = gain(t.gain_db);
             // balance: the far side falls, the near side keeps its level
             let (l, r) = (g * (1.0 - t.pan.max(0.0)), g * (1.0 + t.pan.min(0.0)));
@@ -381,8 +387,10 @@ impl AudioMix {
                 peak = [peak[0].max(v[0].abs()), peak[1].max(v[1].abs())];
             }
             levels.tracks.push((t.index, peak));
-            if i == 0 {
-                key = buf.clone();
+            if t.fx.speech {
+                for (k, v) in key.iter_mut().zip(&buf) {
+                    *k += v;
+                }
             }
             if stem.is_none_or(|x| x == t.index) {
                 for (o, v) in out.iter_mut().zip(&buf) {

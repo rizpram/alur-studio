@@ -151,6 +151,14 @@ try {
   await click('#pause-find');
   await until(async () => (await b.$$('#pause-list li')).length > 0, 20000, 'pauses');
   const found = (await b.$$('#pause-list li')).length;
+  // the fixture's made-up voice: no chosen cut may touch it
+  const fps = await b.execute(() => fpsNum()), said = JSON.parse(fs.readFileSync(path.join(FIX, 'fixture.json'), 'utf8')).speech;
+  const chosen = await b.execute(() => pauses.slices.filter((p) => p.on).map((p) => [p.start, p.end]));
+  const heard = chosen.filter(([from, to]) => tr(st, 'A1').clips.some((c) => {
+    const at = (f) => (Math.min(Math.max(f, c.start), c.start + c.frames) - c.start + c.source_in) / fps;
+    return at(to) > at(from) && said.some((x) => at(to) > x.start_s && at(from) < x.end_s);
+  }));
+  record('Chosen cuts touch no speech', chosen.length > 1 && !heard.length, JSON.stringify([chosen, heard]));
   await click('#pause-list li input'); await sleep(200);
   await click('#pause-cut'); await sleep(800);
   st = await state();

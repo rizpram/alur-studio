@@ -247,6 +247,19 @@ function drawStory(c, w) {
   if (!S.story.length && S.duration_frames) label(c, 'Belum ada bagian cerita. Tekan M di awal setiap bagian.', 8, RULER + 16, w - 16, COL.muted);
   c.fillStyle = COL.gap; c.fillRect(0, RULER + STORY - 1, w, 1);
 }
+// Proposed cuts, dashed until they are applied.
+function drawPauses(c, w) {
+  if (ws !== 'story' || !pauses || pausesFor !== S.revision) return;
+  c.lineWidth = 1; c.setLineDash([4, 3]);
+  for (const p of pauses.slices) {
+    const x = xOf(p.start), pw = (p.end - p.start) * pxPerFrame;
+    if (x > w || x + pw < 0) continue;
+    if (p.on) { c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(x, RULER + STORY, pw, tlHeight); }
+    c.strokeStyle = p.on ? COL.text : COL.muted;
+    c.strokeRect(x + 0.5, RULER + STORY + 0.5, Math.max(1, pw - 1), tlHeight - RULER - STORY - 2);
+  }
+  c.setLineDash([]);
+}
 function drawGhost(c, w) {
   if (!drag || !drag.op || !drag.delta) return;
   const cl = findClip(drag.clipId);
@@ -345,6 +358,7 @@ function paintTimeline() {
     if (markIn !== null) c.fillRect(xOf(markIn), 0, 2, h);
     if (markOut !== null) c.fillRect(xOf(markOut) - 2, 0, 2, h);
   }
+  drawPauses(c, w);
   drawGhost(c, w);
   const px = xOf(playhead);
   c.fillStyle = COL.accent;

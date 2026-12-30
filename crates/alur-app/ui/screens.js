@@ -68,7 +68,7 @@ function newProject() {
   setLoop(false);
   resetVersions();
   rdEdit = pauses = groupId = transcriptsFor = attrFrom = null;
-  finding = false; newGroup = false; mixTrack = null; checkedFor = null;
+  finding = false; newGroup = false; mixTrack = null; mixReport = null; mixRoles = {}; checkedFor = null;
   $('rd-form').hidden = true; $('find-box').hidden = true;
   $('find-toggle').setAttribute('aria-pressed', 'false');
   meterCh.clear();

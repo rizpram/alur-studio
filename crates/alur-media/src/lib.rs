@@ -2,11 +2,13 @@
 //! export and objective verification. FFmpeg libraries are used through
 //! dynamic linking; see docs/decisions/ADR-0001.
 
+pub mod auto;
 pub mod bench;
 pub mod decode;
 pub mod export;
 pub mod fixture;
 pub mod fx;
+pub mod listen;
 pub mod loudness;
 pub mod lut;
 pub mod probe;
