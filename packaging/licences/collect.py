@@ -5,6 +5,7 @@
 GPL section 6: whoever gets the binary must be able to get the matching
 source, so SUMBER-KODE.txt names the exact commit and FFmpeg build."""
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -23,6 +24,11 @@ shutil.copy(root / "LICENSE", a.out / "GPL-3.0.txt")
 for where in ("alur-app/ui", "alur-media"):
     for f in (root / "crates" / where / "fonts").glob("OFL*.txt"):
         shutil.copy(f, a.out / f"HURUF-{where.split('/')[0]}-{f.name}")
+# whisper.cpp comes inside the whisper-rs-sys crate, under its own licence
+meta = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=root, text=True, encoding="utf-8"))
+for p in meta["packages"]:
+    if p["name"] == "whisper-rs-sys":
+        shutil.copy(Path(p["manifest_path"]).parent / "whisper.cpp/LICENSE", a.out / "whisper.cpp-LICENSE.txt")
 for f in a.ffmpeg_licence:
     shutil.copy(f, a.out / f.name)
 

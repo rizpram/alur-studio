@@ -52,6 +52,23 @@ jobs:
           Kode sumber FFmpeg: https://github.com/FFmpeg/FFmpeg (cabang release/8.1),
           pada commit yang tertulis setelah huruf g di versi di bawah ini.
           "@ | Out-File -Encoding utf8NoBOM work\ffmpeg-source.txt
+      # Offline transcripts use the graphics card through Vulkan. Only the
+      # build needs the SDK; the driver brings vulkan-1.dll. The version and
+      # the short build folder are explained in ci.yml, job app-build.
+      - name: Vulkan SDK, when this source has offline transcripts
+        shell: pwsh
+        run: |
+          "CARGO_TARGET_DIR=C:\t" | Out-File -Append $env:GITHUB_ENV
+          New-Item -ItemType Directory C:\t | Out-Null
+          New-Item -ItemType Junction -Path target -Target C:\t | Out-Null
+          if (-not (Select-String -Quiet '^vulkan = ' crates\alur-app\Cargo.toml)) { exit 0 }
+          $v = "1.4.313.2"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe" -OutFile vulkan-sdk.exe
+          Start-Process .\vulkan-sdk.exe -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install" -Wait
+          $sdk = (Get-ChildItem C:\VulkanSDK)[0].FullName
+          "VULKAN_SDK=$sdk" | Out-File -Append $env:GITHUB_ENV
+          "$sdk\Bin" | Out-File -Append $env:GITHUB_PATH
+          "TAURI_FEATURES=--features=vulkan" | Out-File -Append $env:GITHUB_ENV
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-about@0.9.3 }
       - name: Licences
@@ -60,11 +77,13 @@ jobs:
         shell: pwsh
         working-directory: crates/alur-app
         env:
-          # bindgen in ffmpeg-sys-next's build script overflows the default 1 MB stack
-          RUSTFLAGS: "-C link-arg=/STACK:8388608"
+          # bindgen in ffmpeg-sys-next's build script overflows the default 1 MB stack;
+          # crt-static also links the C++ runtime of whisper.cpp into the app,
+          # because a user's PC may not have it
+          RUSTFLAGS: "-C link-arg=/STACK:8388608 -C target-feature=+crt-static"
         run: |
           "{ `"version`": `"$env:VERSION`" }" | Out-File -Encoding utf8NoBOM ..\..\work\version.json
-          npx --yes $env:TAURI_CLI build --config ../../packaging/windows/tauri.json --config ../../work/version.json -- --locked
+          npx --yes $env:TAURI_CLI build --config ../../packaging/windows/tauri.json --config ../../work/version.json $env:TAURI_FEATURES -- --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --release -p alur-spike --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
