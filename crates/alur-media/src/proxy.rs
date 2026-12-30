@@ -74,6 +74,7 @@ pub fn make_proxy(src: &Path, out_dir: &Path, codec: ProxyCodec, height: u32, du
     make_proxy_with_progress(src, out_dir, codec, height, duration_s, |_| {})
 }
 
+/// `height` is the short side, so upright video keeps as much detail.
 /// Same as `make_proxy`, reporting measured progress (0..1) from ffmpeg's
 /// `-progress` output, never an estimate.
 pub fn make_proxy_with_progress(src: &Path, out_dir: &Path, codec: ProxyCodec, height: u32, duration_s: f64, mut on_progress: impl FnMut(f64)) -> Result<ProxyResult> {
@@ -88,7 +89,7 @@ pub fn make_proxy_with_progress(src: &Path, out_dir: &Path, codec: ProxyCodec, h
         .arg(src)
         // JPEG frames are always read back as BT.601 full range, so convert to
         // it here; other codecs keep the source's matrix
-        .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &format!("scale=-2:{height}:flags=bilinear{}", if codec == ProxyCodec::Mjpeg { ":out_color_matrix=bt601:out_range=pc" } else { "" })])
+        .args(["-map", "0:v:0", "-map", "0:a?", "-vf", &format!("scale=w='if(gte(iw,ih),-2,{height})':h='if(gte(iw,ih),{height},-2)':flags=bilinear{}", if codec == ProxyCodec::Mjpeg { ":out_color_matrix=bt601:out_range=pc" } else { "" })])
         // keep every source frame and its timestamp: no fps conversion
         .args(["-fps_mode", "passthrough"])
         .args(codec.args())

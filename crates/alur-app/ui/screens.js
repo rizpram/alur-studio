@@ -96,6 +96,7 @@ function saveLayout() {
 }
 
 // ---------- small pictures ----------
+// Camera pictures. Program pictures follow the sequence, see S.small.
 const SMALL_W = 480, SMALL_H = 270;
 function smallLoader(use) {
   // newest request wins; one at a time so scrubbing cannot pile up
@@ -105,7 +106,9 @@ function smallLoader(use) {
     busy = true;
     fetch(alurUrl(url)).then(async (r) => {
       if (!r.ok) throw new Error(r.headers.get('X-Error') || String(r.status));
-      use(new ImageData(new Uint8ClampedArray(await r.arrayBuffer()), SMALL_W, SMALL_H));
+      const px = new Uint8ClampedArray(await r.arrayBuffer()), [w, h] = S.small;
+      // a picture from before the shape changed no longer fits
+      if (px.length === w * h * 4) use(new ImageData(px, w, h));
     }).catch((e) => use(null, e)).finally(() => {
       busy = false;
       if (next !== null) { const n = next; next = null; load(n); }

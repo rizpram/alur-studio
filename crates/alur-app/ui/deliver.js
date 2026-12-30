@@ -4,7 +4,8 @@
 const PRESETS = [
   { id: 'yt', label: 'YouTube 1080p', note: '16:9, H.264', kind: 'video', ratio: [16, 9], width: 1920, height: 1080, codec: 'h264', mbps: 16, target: -14, on: true, suffix: '16x9' },
   { id: 'reels', label: 'Reels dan TikTok', note: '9:16, H.264', kind: 'video', ratio: [9, 16], width: 1080, height: 1920, codec: 'h264', mbps: 12, target: -14, burn: true, suffix: '9x16' },
-  { id: 'feed', label: 'Feed Instagram', note: '1:1, H.264', kind: 'video', ratio: [1, 1], width: 1080, height: 1080, codec: 'h264', mbps: 8, target: -14, burn: true, suffix: '1x1' },
+  { id: 'potret', label: 'Feed Instagram 4:5', note: '4:5, H.264', kind: 'video', ratio: [4, 5], width: 1080, height: 1350, codec: 'h264', mbps: 10, target: -14, burn: true, suffix: '4x5' },
+  { id: 'feed', label: 'Feed Instagram 1:1', note: '1:1, H.264', kind: 'video', ratio: [1, 1], width: 1080, height: 1080, codec: 'h264', mbps: 8, target: -14, burn: true, suffix: '1x1' },
   { id: 'master', label: 'Master untuk arsip', note: '16:9, ProRes 422 HQ', kind: 'video', ratio: [16, 9], width: 1920, height: 1080, codec: 'prores', mbps: 0, target: null, suffix: 'master' },
   { id: 'stems', label: 'Suara terpisah', note: 'Satu WAV 24-bit per track', kind: 'stems', suffix: 'suara' },
   { id: 'srt', label: 'Subtitle', note: 'SRT', kind: 'srt', suffix: 'subtitle' },
@@ -12,7 +13,13 @@ const PRESETS = [
 const captions = () => S.subtitles.filter((t) => t.style === 'caption');
 const CODEC = { h264: 'H.264', hevc: 'H.265', prores: 'ProRes 422 HQ' };
 let versions = null, currentVersion = 'yt', deliverFolder = '', deliverRange = 'all', checks = null, freeDisk = null;
-function resetVersions() { versions = PRESETS.map((p) => ({ ...p, on: !!p.on, name: `${S.project} ${p.suffix}` })); currentVersion = 'yt'; deliverFolder = ''; deliverRange = 'all'; checks = null; }
+function resetVersions() { versions = PRESETS.map((p) => ({ ...p, on: !!p.on, name: `${S.project} ${p.suffix}` })); deliverFolder = ''; deliverRange = 'all'; checks = null; matchVersions(); }
+// Of the picture versions, start with the one in the shape of the sequence.
+function matchVersions() {
+  const fits = versions.find((v) => v.ratio && sameRatio(v.ratio, S.size)) || versions[0];
+  for (const v of versions) if (v.ratio) v.on = v === fits;
+  currentVersion = fits.id;
+}
 layoutParts.deliver = {
   get: () => ({ folder: deliverFolder, range: deliverRange, versions: (versions || []).map(({ id, on, name, width, height, codec, mbps, target, burn }) => ({ id, on, name, width, height, codec, mbps, target, burn })) }),
   set: (v) => {
@@ -96,7 +103,6 @@ function renderSettings() {
 // window can be dragged, and its place is kept per ratio.
 let frameIm = null, frameDrag = null;
 const frameBuf = document.createElement('canvas');
-frameBuf.width = SMALL_W; frameBuf.height = SMALL_H;
 function framePos(v) {
   if (frameDrag && frameDrag.id === v.id) return frameDrag;
   const r = S.reframes.find((x) => Math.abs(x.width / x.height - v.ratio[0] / v.ratio[1]) < 0.01);
@@ -114,21 +120,24 @@ function renderFrames() {
       const cv = el('canvas', { tabIndex: 0, title: 'Tarik untuk menggeser bingkai' });
       cv.dataset.id = v.id;
       cv.setAttribute('role', 'slider');
-      cv.setAttribute('aria-label', `Bingkai ${v.ratio.join(':')}. Panah kiri dan kanan menggesernya.`);
-      const move = (x) => { frameDrag = { id: v.id, x: Math.max(0, Math.min(1, x)), y: 0.5 }; drawFrames(); };
+      cv.setAttribute('aria-label', `Bingkai ${v.ratio.join(':')}. Tombol panah menggesernya.`);
+      const across = () => v.ratio[0] / v.ratio[1] < S.size[0] / S.size[1] ? 'x' : 'y';
+      const move = (at) => { frameDrag = { id: v.id, x: 0.5, y: 0.5, [across()]: Math.max(0, Math.min(1, at)) }; drawFrames(); };
       const save = async () => { const d = frameDrag; await call('set_reframe', { width: v.ratio[0], height: v.ratio[1], x: +d.x.toFixed(4), y: d.y }); frameDrag = null; drawFrames(); };
       let from = null;
-      cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); from = { x: e.clientX, at: framePos(v).x }; });
+      cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); from = { x: e.clientX, y: e.clientY, at: framePos(v)[across()] }; });
       cv.addEventListener('pointermove', (e) => {
         if (!from) return;
-        const spare = cv.clientHeight * S.size[0] / S.size[1] - cv.clientWidth;
-        move(from.at - (e.clientX - from.x) / spare);
+        const x = across() === 'x', wide = S.size[0] / S.size[1];
+        const spare = x ? cv.clientHeight * wide - cv.clientWidth : cv.clientWidth / wide - cv.clientHeight;
+        move(from.at - (x ? e.clientX - from.x : e.clientY - from.y) / spare);
       });
       cv.addEventListener('pointerup', () => { from = null; if (frameDrag) save(); });
       cv.addEventListener('keydown', (e) => {
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        const step = { ArrowLeft: -0.02, ArrowUp: -0.02, ArrowRight: 0.02, ArrowDown: 0.02 }[e.key];
+        if (!step) return;
         e.preventDefault(); e.stopPropagation();
-        move(framePos(v).x + (e.key === 'ArrowLeft' ? -0.02 : 0.02)); save();
+        move(framePos(v)[across()] + step); save();
       });
       box.append(el('figure', { className: v.id === currentVersion ? 'current' : '' }, cv, el('figcaption', {}, el('strong', {}, v.ratio.join(':')), ` ${v.width}x${v.height}`)));
     }
@@ -143,14 +152,14 @@ function drawFrames() {
     cv.style.width = `${Math.round(Math.min(h * a, 260))}px`;
     cv.style.flex = 'none';
     cv.style.height = `${Math.round(Math.min(h, 260 / a))}px`;
-    cv.setAttribute('aria-valuenow', String(Math.round(framePos(v).x * 100)));
+    cv.setAttribute('aria-valuenow', String(Math.round(framePos(v)[a < S.size[0] / S.size[1] ? 'x' : 'y'] * 100)));
     if (!frameIm) continue;
     const { c, w, h: ch } = sized(cv);
-    const sw = Math.min(SMALL_W, SMALL_H * a);
-    c.drawImage(frameBuf, (SMALL_W - sw) * framePos(v).x, 0, sw, SMALL_H, 0, 0, w, ch);
+    const { width: iw, height: ih } = frameBuf, sw = Math.min(iw, ih * a), sh = Math.min(ih, iw / a), at = framePos(v);
+    c.drawImage(frameBuf, (iw - sw) * at.x, (ih - sh) * at.y, sw, sh, 0, 0, w, ch);
   }
 }
-const loadFrames = smallLoader((im) => { frameIm = im; if (im) frameBuf.getContext('2d').putImageData(im, 0, 0); drawFrames(); });
+const loadFrames = smallLoader((im) => { frameIm = im; if (im) { frameBuf.width = im.width; frameBuf.height = im.height; frameBuf.getContext('2d').putImageData(im, 0, 0); } drawFrames(); });
 onResize($('frames'), drawFrames);
 
 // ---------- checks ----------
@@ -235,7 +244,7 @@ function renderDeliver() {
   if (!versions) resetVersions();
   renderVersionsList(); renderSettings(); renderFrames(); renderChecks(); renderQueueButton(); renderQueue();
   // new content needs a new check; proxies finishing do not
-  const key = [S.path, S.revision, S.assets.filter((a) => a.offline).length, S.luts.length, S.loudness && S.loudness.revision, deliverSpan().join()].join('|');
+  const key = [S.path, S.sequence_id, S.revision, S.assets.filter((a) => a.offline).length, S.luts.length, S.loudness && S.loudness.revision, deliverSpan().join()].join('|');
   if (checkedFor !== key) { checkedFor = key; runChecks(); }
 }
 screens.deliver.render = renderDeliver;

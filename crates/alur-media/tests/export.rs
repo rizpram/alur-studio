@@ -1,7 +1,7 @@
 //! Export through the preview compositor and the playback mixer: colours,
 //! frame counts, framing, loudness and what a cancelled export leaves.
 
-use alur_core::look::{ChromaKey, Grade, Master};
+use alur_core::look::{ChromaKey, Framing, Grade, Master};
 use alur_core::model::{new_id, Id};
 use alur_core::render::{AudioSegment, Layer, RenderPlan, VideoSegment};
 use alur_core::time::Rational;
@@ -45,10 +45,11 @@ fn plan(id: Id) -> RenderPlan {
     let int = Rational::int;
     RenderPlan {
         frame_rate: int(25),
+        size: (1920, 1080),
         total_frames: 100,
         video: vec![
-            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), speed: Rational::int(1), speed_keys: vec![], grades: vec![], places: vec![], fades: vec![], chroma: None }] },
-            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), speed: Rational::int(1), speed_keys: vec![], grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![], chroma: None }] },
+            VideoSegment { start_frame: 0, frames: 60, layers: vec![Layer { asset_id: id, source_in: int(1), speed: Rational::int(1), speed_keys: vec![], grades: vec![], places: vec![], fades: vec![], framing: Framing::default(), chroma: None }] },
+            VideoSegment { start_frame: 60, frames: 40, layers: vec![Layer { asset_id: id, source_in: int(0), speed: Rational::int(1), speed_keys: vec![], grades: vec![Grade { saturation: 0.0, ..Grade::default() }], places: vec![], fades: vec![], framing: Framing::default(), chroma: None }] },
         ],
         audio: vec![AudioSegment { track_index: 1, start: int(0), duration: int(4), asset_id: id, source_in: int(0), speed: Rational::int(1), speed_keys: vec![], gain_db: 0.0, fades: vec![], joined_in: false, joined_out: false }],
         texts: vec![],

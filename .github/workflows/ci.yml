@@ -195,6 +195,7 @@ jobs:
           node screens.mjs || code=1
           node transcribe.mjs || code=1
           node auto.mjs || code=1
+          node vertical.mjs || code=1
           exit $code
       - if: always()
         uses: actions/upload-artifact@v4

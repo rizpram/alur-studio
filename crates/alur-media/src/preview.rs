@@ -5,7 +5,7 @@
 use crate::decode::{VideoFrame, VideoReader};
 use crate::lut::Grader;
 use crate::titles::Titles;
-use alur_core::look::{Blend, ChromaKey, MaskShape, Place};
+use alur_core::look::{Blend, ChromaKey, Fit, Framing, MaskShape, Place};
 use alur_core::model::Id;
 use alur_core::render::RenderPlan;
 use alur_core::time::{frames_to_time, Rational};
@@ -50,6 +50,9 @@ struct Slot {
     last: Option<VideoFrame>,
 }
 
+/// How bright a blurred backdrop stays, so the picture on it stands out.
+const BACKDROP: f32 = 0.7;
+
 /// Decoding forward this many frames is cheaper than seeking.
 const FORWARD: i64 = 12;
 
@@ -81,8 +84,12 @@ impl Slot {
 struct Picture {
     data: Vec<u8>,
     size: (u32, u32),
-    /// the size at which it fits the canvas
+    /// the size it is shown at before it is moved or scaled
     fit: (u32, u32),
+    /// how far its middle is from the middle of the canvas
+    shift: (f64, f64),
+    /// sticks out of the frame on purpose, see `Fit::Fill`
+    fill: bool,
     index: i64,
 }
 
@@ -101,6 +108,56 @@ fn write_matte(p: &mut Picture, key: ChromaKey) {
             });
         }
     });
+}
+
+/// A small, soft copy of a picture that fills the canvas. Its size depends on
+/// the shapes only, so a preview and an export blur by the same amount.
+fn backdrop(p: &Picture, canvas: (u32, u32)) -> Picture {
+    let (sw, sh) = (p.size.0 as usize, p.size.1 as usize);
+    let (cw, ch) = (canvas.0 as f64, canvas.1 as f64);
+    // the shape comes from the size it fits at, which knows the source's
+    let k = (cw / p.fit.0 as f64).max(ch / p.fit.1 as f64);
+    let fit = (p.fit.0 as f64 * k, p.fit.1 as f64 * k);
+    let small = 128.0 / cw.max(ch);
+    let (w, h) = (((fit.0 * small).round() as usize).clamp(2, sw.max(2)), ((fit.1 * small).round() as usize).clamp(2, sh.max(2)));
+    let mut a = vec![[0f32; 3]; w * h];
+    for y in 0..h {
+        let (y0, y1) = (y * sh / h, ((y + 1) * sh / h).max(y * sh / h + 1));
+        for x in 0..w {
+            let (x0, x1) = (x * sw / w, ((x + 1) * sw / w).max(x * sw / w + 1));
+            let mut sum = [0u32; 3];
+            for v in y0..y1 {
+                for px in p.data[(v * sw + x0) * 4..(v * sw + x1) * 4].chunks(4) {
+                    for c in 0..3 {
+                        sum[c] += px[c] as u32;
+                    }
+                }
+            }
+            a[y * w + x] = sum.map(|s| s as f32 / ((y1 - y0) * (x1 - x0)) as f32);
+        }
+    }
+    // three box blurs come close to a round one
+    let r = 4isize;
+    for _ in 0..3 {
+        for (lines, len, line, step) in [(h, w, w, 1), (w, h, 1, w)] {
+            let mut b = a.clone();
+            for i in 0..lines {
+                for j in 0..len {
+                    let mut sum = [0f32; 3];
+                    for d in -r..=r {
+                        let at = (j as isize + d).clamp(0, len as isize - 1) as usize;
+                        for c in 0..3 {
+                            sum[c] += a[i * line + at * step][c];
+                        }
+                    }
+                    b[i * line + j * step] = sum.map(|s| s / (2 * r + 1) as f32);
+                }
+            }
+            a = b;
+        }
+    }
+    let data = a.iter().flat_map(|c| [c[0], c[1], c[2]].map(|v| (v * BACKDROP + 0.5) as u8).into_iter().chain([255])).collect();
+    Picture { data, size: (w as u32, h as u32), fit: (fit.0.ceil() as u32, fit.1.ceil() as u32), shift: (0.0, 0.0), fill: true, index: p.index }
 }
 
 /// Crop and mask of one place, tested per pixel of the window.
@@ -125,6 +182,17 @@ impl Cut {
             mask: q.mask.map(|k| (k.shape, k.x * w, k.y * h, k.w * w / 2.0, k.h * h / 2.0, (k.feather * h).max(px), k.invert)),
             px,
         }
+    }
+
+    /// Sides that nothing was cut from do not end at the frame either, so a
+    /// picture that sticks out of it can be moved into view.
+    fn open(mut self, crop: [f32; 4]) -> Self {
+        for (i, side) in self.crop.iter_mut().enumerate() {
+            if crop[i] == 0.0 {
+                *side = if i < 2 { f32::NEG_INFINITY } else { f32::INFINITY };
+            }
+        }
+        self
     }
 
     fn shows(&self, x: f32, y: f32) -> f32 {
@@ -161,6 +229,8 @@ pub struct Preview {
     pub text: bool,
     titles: Titles,
     threads: usize,
+    /// see `following`
+    short: Option<u32>,
 }
 
 pub struct PreviewFrame {
@@ -186,6 +256,7 @@ impl Preview {
             text: true,
             titles: Titles::default(),
             threads: 2,
+            short: None,
         }
     }
 
@@ -213,6 +284,20 @@ impl Preview {
         self.sources.insert(asset, src);
     }
 
+    /// Take the shape of each sequence shown, with `short` pixels on the
+    /// short side.
+    pub fn following(short: u32) -> Self {
+        let mut p = Preview::new(short, short);
+        p.short = Some(short);
+        p
+    }
+
+    /// The size `following(short)` gives a sequence of this shape.
+    pub fn size_for(short: u32, (w, h): (u32, u32)) -> (u32, u32) {
+        let long = |a: u32, b: u32| ((short as f64 * a as f64 / b as f64 / 2.0).round() as u32 * 2).max(2);
+        if w >= h { (long(w, h), short) } else { (short, long(h, w)) }
+    }
+
     /// Close every reader except these; each one holds a decoder.
     pub fn keep_only(&mut self, assets: &[Id]) {
         self.readers.retain(|(a, _), _| assets.contains(a));
@@ -222,9 +307,10 @@ impl Preview {
         PreviewFrame { width: self.width, height: self.height, rgba: [0u8, 0, 0, 255].repeat((self.width * self.height) as usize), asset: None, source_frame: None }
     }
 
-    /// Decode `asset` at `t` to `zoom` times the size that fits the canvas,
-    /// tightly packed, with the size it fits in. Never larger than the source.
-    fn picture(&mut self, key: (Id, usize), t: Rational, zoom: f64) -> Result<Option<Picture>> {
+    /// Decode `asset` at `t` to `zoom` times the size it has on the canvas,
+    /// tightly packed. Never larger than the source, unless it is shown whole
+    /// and as it is.
+    fn picture(&mut self, key: (Id, usize), t: Rational, zoom: f64, framing: Framing) -> Result<Option<Picture>> {
         let Some(src) = self.sources.get(&key.0) else { return Ok(None) };
         let idx = t.mul(src.fps).floor().max(0);
         if !self.readers.contains_key(&key) {
@@ -233,11 +319,23 @@ impl Preview {
         }
         let slot = self.readers.get_mut(&key).unwrap();
         let (sw, sh) = slot.reader.source_size();
-        let k = (self.canvas.0 as f64 / sw as f64).min(self.canvas.1 as f64 / sh as f64);
+        let (kx, ky) = (self.canvas.0 as f64 / sw as f64, self.canvas.1 as f64 / sh as f64);
         let even = |v: f64, max: u32| ((v / 2.0).round() as u32 * 2).clamp(2, max.max(2));
-        let fit = (even(sw as f64 * k, self.canvas.0), even(sh as f64 * k, self.canvas.1));
+        let fill = framing.fit == Fit::Fill;
+        let k = if fill { kx.max(ky) } else { kx.min(ky) };
+        let fit = if fill {
+            // never a pixel short of the edge
+            let up = |v: f64, least: u32| (((v / 2.0 - 1e-6).ceil() as u32) * 2).max(least);
+            (up(sw as f64 * k, self.canvas.0), up(sh as f64 * k, self.canvas.1))
+        } else {
+            (even(sw as f64 * k, self.canvas.0), even(sh as f64 * k, self.canvas.1))
+        };
+        let spare = |a: u32, b: u32, at: f32| if fill { (0.5 - at as f64) * (a - b) as f64 } else { 0.0 };
+        let shift = (spare(fit.0, self.canvas.0, framing.x), spare(fit.1, self.canvas.1, framing.y));
         let zoom = zoom.min((1.0 / k).max(1.0));
-        let size = if zoom == 1.0 { fit } else { (even(fit.0 as f64 * zoom, 8192), even(fit.1 as f64 * zoom, 8192)) };
+        let size = if fill && zoom * k > 1.0 {
+            (sw, sh)
+        } else if zoom == 1.0 { fit } else { (even(fit.0 as f64 * zoom, 8192), even(fit.1 as f64 * zoom, 8192)) };
         if slot.size != size {
             slot.reader.set_output(size.0, size.1);
             slot.size = size;
@@ -252,13 +350,13 @@ impl Preview {
         for r in f.data.chunks(f.stride).take(size.1 as usize) {
             data.extend_from_slice(&r[..row]);
         }
-        Ok(Some(Picture { data, size, fit, index: f.index }))
+        Ok(Some(Picture { data, size, fit, shift, fill, index: f.index }))
     }
 
     /// Source `asset` at `t`, letterboxed on the canvas, without correction.
     pub fn source_frame(&mut self, asset: Id, t: Rational) -> Result<PreviewFrame> {
         let mut out = self.black();
-        if let Some(p) = self.picture((asset, 0), t, 1.0)? {
+        if let Some(p) = self.picture((asset, 0), t, 1.0, Framing::default())? {
             self.put(&mut out.rgba, &p);
             out.asset = Some(asset);
             out.source_frame = Some(p.index);
@@ -266,11 +364,11 @@ impl Preview {
         Ok(out)
     }
 
-    /// Copy a picture that fits the canvas to its place in the middle.
+    /// Copy a picture of exactly the size it is shown at to its place.
     fn put(&self, rgba: &mut [u8], p: &Picture) {
         let (w, h) = (p.size.0 as i64, p.size.1 as i64);
-        let x = (self.canvas.0 as i64 - w) / 2 - self.origin.0 as i64;
-        let y = (self.canvas.1 as i64 - h) / 2 - self.origin.1 as i64;
+        let x = (self.canvas.0 as i64 - w) / 2 + p.shift.0.round() as i64 - self.origin.0 as i64;
+        let y = (self.canvas.1 as i64 - h) / 2 + p.shift.1.round() as i64 - self.origin.1 as i64;
         let (from, to) = (x.max(0), (x + w).min(self.width as i64));
         for row in y.max(0)..(y + h).min(self.height as i64) {
             if to > from {
@@ -289,9 +387,15 @@ impl Preview {
         let (cw, ch) = (self.canvas.0 as f64, self.canvas.1 as f64);
         let mut m = [1.0, 0.0, self.origin.0 as f64 + 0.5 - cw / 2.0, 0.0, 1.0, self.origin.1 as f64 + 0.5 - ch / 2.0];
         let mut zoom = 1.0;
-                // crop and mask are tested in the space of the picture they belong to
+        // crop and mask are tested in the space of the picture they belong to
         let mut cuts = vec![];
-        for (q, frame) in places.iter().rev() {
+        // inside a compound, what sticks out of the frame ends at its edge
+        let own = places.first().is_some_and(|p| !p.1) as usize;
+        let within = |m, zoom: f64| Cut::new(&Place::default(), m, (cw, ch), (1.0 / zoom) as f32);
+        for (i, (q, frame)) in places.iter().enumerate().rev() {
+            if i + 1 == own && p.fill && places.len() > own {
+                cuts.push(within(m, zoom));
+            }
             let (sin, cos) = (q.rotation as f64).to_radians().sin_cos();
             let k = 1.0 / q.scale as f64;
             zoom *= q.scale as f64;
@@ -305,10 +409,17 @@ impl Preview {
                 k * (cos * dy - sin * dx),
             ];
             if q.crop != [0.0; 4] || q.mask.is_some() {
-                let size = if *frame { (cw, ch) } else { (p.fit.0 as f64, p.fit.1 as f64) };
-                cuts.push(Cut::new(q, m, size, (1.0 / zoom) as f32));
+                // of a picture that fills the frame, the frame is what one sees
+                let size = if *frame || p.fill { (cw, ch) } else { (p.fit.0 as f64, p.fit.1 as f64) };
+                let cut = Cut::new(q, m, size, (1.0 / zoom) as f32);
+                cuts.push(if p.fill && !*frame { cut.open(q.crop) } else { cut });
             }
         }
+        if own == 0 && p.fill && !places.is_empty() {
+            cuts.push(within(m, zoom));
+        }
+        m[2] -= p.shift.0;
+        m[5] -= p.shift.1;
         let (w, h) = (p.size.0 as f64, p.size.1 as f64);
         let (kx, ky) = (w / p.fit.0 as f64, h / p.fit.1 as f64);
         let m = [m[0] * kx, m[1] * kx, m[2] * kx + w / 2.0, m[3] * ky, m[4] * ky, m[5] * ky + h / 2.0].map(|v| v as f32);
@@ -368,6 +479,10 @@ impl Preview {
     }
 
     pub fn frame(&mut self, plan: &RenderPlan, k: i64) -> Result<PreviewFrame> {
+        if let Some(short) = self.short {
+            self.canvas = Preview::size_for(short, plan.size);
+            (self.width, self.height) = self.canvas;
+        }
         let mut out = self.compose(plan, k, true)?;
         if let Some(split) = self.compare {
             let before = self.compose(plan, k, false)?;
@@ -403,7 +518,7 @@ impl Preview {
             // mean a new seek per frame
             let zoom: f64 = l.places.iter().map(|p| p.keys.iter().map(|k| k.place.scale).fold(0.0, f32::max) as f64).product();
             let t = l.source_time(k - seg.start_frame, plan.frame_rate);
-            let Some(mut p) = self.picture((l.asset_id, nth), t, zoom)? else { continue };
+            let Some(mut p) = self.picture((l.asset_id, nth), t, zoom, l.framing)? else { continue };
             if let Some(key) = l.chroma {
                 // from the colours as filmed, so a correction cannot undo the key
                 write_matte(&mut p, key);
@@ -414,12 +529,36 @@ impl Preview {
                 }
             }
             let clear = plan.see_through.contains(&l.asset_id);
-            if l.covers() && !clear {
+            let keyed = clear || l.chroma.is_some();
+            let outer = &places[places.first().is_some_and(|p| !p.1) as usize..];
+            if l.framing.fit == Fit::Blur && !keyed {
+                let back = backdrop(&p, self.canvas);
+                if outer.is_empty() {
+                    // put together first, then faded as one picture
+                    let mut whole = self.black().rgba;
+                    self.blend(&mut whole, &back, &[], 1.0, false);
+                    self.blend(&mut whole, &p, &places, 1.0, false);
+                    if opacity >= 1.0 {
+                        out.rgba = whole;
+                    } else {
+                        for (o, w) in out.rgba.iter_mut().zip(&whole) {
+                            *o = (*o as f32 + (*w as f32 - *o as f32) * opacity + 0.5) as u8;
+                        }
+                    }
+                } else {
+                    self.blend(&mut out.rgba, &back, outer, opacity, false);
+                    self.blend(&mut out.rgba, &p, &places, opacity, false);
+                }
+            } else if l.covers() && !clear {
                 // bars beside a picture of another shape hide what is below
                 out = self.black();
-                self.put(&mut out.rgba, &p);
+                if p.size == p.fit {
+                    self.put(&mut out.rgba, &p);
+                } else {
+                    self.blend(&mut out.rgba, &p, &[], 1.0, false);
+                }
             } else {
-                self.blend(&mut out.rgba, &p, &places, opacity, clear || l.chroma.is_some());
+                self.blend(&mut out.rgba, &p, &places, opacity, keyed);
             }
             out.asset = Some(l.asset_id);
             out.source_frame = Some(p.index);

@@ -29,17 +29,17 @@ mod deliver;
 mod media_files;
 mod messages;
 mod screens;
+mod shape;
 mod viewer;
 use audio::AudioOut;
 use viewer::NativeViewer;
 
 /// Canvas fallback: frames cross into the webview, so keep them small
 /// (see ADR-0002 handoff numbers).
-const PREVIEW_W: u32 = 640;
-const PREVIEW_H: u32 = 360;
-/// Native surface: decode at proxy resolution.
-const NATIVE_W: u32 = 1280;
-const NATIVE_H: u32 = 720;
+const PREVIEW_SHORT: u32 = 360;
+/// Native surface: decode at proxy resolution. Both count the short side;
+/// the long one follows the shape of the sequence.
+const NATIVE_SHORT: u32 = 720;
 
 struct Session {
     editor: Editor,
@@ -185,6 +185,7 @@ fn clip_json(p: &Project, seq: &Sequence, c: &Clip) -> Value {
         "fade_out": time_to_frame(c.fade_out, fps),
         "grade": c.grade,
         "place": c.place,
+        "framing": c.framing,
         "chroma": c.chroma,
         "speed": if c.speed_keys.is_empty() { c.speed.to_f64() } else { c.source_range().duration.to_f64() / c.duration.to_f64() },
         // points of a speed ramp: frames from the start of the clip, speed
@@ -226,10 +227,11 @@ fn snapshot(st: &AppState) -> Value {
             json!({
                 "id": a.id, "name": a.name,
                 "duration_frames": a.duration(StreamKind::Video).or(a.duration(StreamKind::Audio)).map(|d| time_to_frame(d, fps)).unwrap_or(0),
+                "size": a.stream(StreamKind::Video).map(|v| v.shown_size()),
                 "has_video": a.stream(StreamKind::Video).is_some(),
                 "alpha": a.see_through(),
                 "has_audio": a.stream(StreamKind::Audio).is_some(),
-                "video": a.stream(StreamKind::Video).map(|v| format!("{} {}x{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0))),
+                "video": a.stream(StreamKind::Video).map(|v| { let (w, h) = v.shown_size(); format!("{} {w}x{h}", v.codec) }),
                 "offline": is_offline(a),
                 "path": a.path,
                 "bin": a.bin,
@@ -285,6 +287,7 @@ fn snapshot(st: &AppState) -> Value {
         "subtitles": seq.subtitles.iter().map(|t| json!({ "id": t.id, "text": t.text, "style": t.style, "motion": t.motion, "accent": t.accent, "start": time_to_frame(t.range.start, fps), "end": time_to_frame(t.range.end(), fps) })).collect::<Vec<_>>(),
     });
     screens::extend(st, s, seq, &mut v);
+    shape::extend(s, seq, &mut v);
     v
 }
 
@@ -331,6 +334,7 @@ fn set_draft(st: S, command: Option<Command>) -> Result<(), String> {
                 | Command::SetMaster { .. }
                 | Command::SetClipGain { .. }
                 | Command::SetClipPlace { .. }
+                | Command::SetClipFraming { .. }
         ) {
             return Err("Perubahan ini tidak bisa dicoba dulu.".into());
         }
@@ -354,13 +358,18 @@ fn notify(app: &tauri::AppHandle) {
 
 /// Commit, journal, and mark dirty. Errors come back as readable text.
 fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result<Value, String> {
+    commit_to(app, None, label, commands)
+}
+
+/// `commit` on a sequence that need not be the open one.
+fn commit_to(app: &tauri::AppHandle, sequence: Option<Id>, label: &str, commands: Vec<Command>) -> Result<Value, String> {
     let st: S = app.state();
     *st.draft.lock().unwrap() = None;
     {
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or("Tidak ada proyek yang terbuka")?;
         let tx = Transaction {
-            sequence_id: s.seq,
+            sequence_id: sequence.unwrap_or(s.seq),
             label: label.into(),
             origin: Origin::User,
             commands,
@@ -378,18 +387,18 @@ fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result
 fn install_session(st: &AppState, mut editor: Editor, path: PathBuf) -> Result<(), String> {
     connections::stop(st);
     let moved = media_files::settle_paths(&mut editor.project, &path);
-    let seq = *editor
-        .project
-        .sequences
-        .keys()
-        .next()
+    let p = &editor.project;
+    let seq = p
+        .open_sequence
+        .filter(|id| p.sequences.contains_key(id))
+        .or_else(|| p.sequences.keys().next().copied())
         .ok_or("Proyek tidak punya sequence")?;
     *st.preview.lock().unwrap() = Some(if st.native() {
-        Preview::new(NATIVE_W, NATIVE_H)
+        Preview::following(NATIVE_SHORT)
     } else {
-        Preview::new(PREVIEW_W, PREVIEW_H)
+        Preview::following(PREVIEW_SHORT)
     });
-    let mut small = Preview::new(screens::SMALL.0, screens::SMALL.1);
+    let mut small = Preview::following(screens::SMALL.1);
     small.text = false; // scopes measure the picture; exports lay text out per ratio
     *st.small.lock().unwrap() = Some(small);
     *st.angles.lock().unwrap() = Some(Preview::new(screens::SMALL.0, screens::SMALL.1));
@@ -423,7 +432,9 @@ fn create_project(
     st: S,
     folder: String,
     name: String,
+    size: Option<(u32, u32)>,
 ) -> Result<Value, String> {
+    let (width, height) = shape::checked(size.unwrap_or((1920, 1080)))?;
     let name = name.trim();
     if name.is_empty() {
         return Err("Nama proyek belum diisi".into());
@@ -448,7 +459,8 @@ fn create_project(
         ));
     }
     let mut p = Project::new(name);
-    let mut seq = Sequence::new("Sequence 1", Rational::int(25), 1920, 1080, 48_000);
+    let mut seq = Sequence::new("Sequence 1", Rational::int(25), width, height, 48_000);
+    seq.fit = shape::usual_fit((width, height));
     // name, then the role the UI shows next to it
     for (name, kind) in [
         ("V1 Kamera", StreamKind::Video),
@@ -1000,6 +1012,11 @@ fn history_step(app: &tauri::AppHandle, st: &AppState, undo: bool) -> Result<Val
             s.editor.redo()
         }
         .map_err(messages::tx)?;
+        // show what changed, or what is left when it was taken away
+        let left = |id: &Id| s.editor.project.sequences.contains_key(id);
+        let next = s.editor.touched().filter(left).or(Some(s.seq).filter(left));
+        s.seq = next.or_else(|| s.editor.project.sequences.keys().next().copied()).unwrap();
+        s.editor.project.open_sequence = Some(s.seq);
         // undo/redo are not journal entries; persist the whole manifest now
         s.dirty = true;
     }
@@ -1466,6 +1483,7 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
             app.state(),
             dir.to_string_lossy().into(),
             "Selftest".into(),
+            None,
         )?;
         import_media(
             app.clone(),
@@ -1614,7 +1632,7 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
         let late_n = late.len();
         late.truncate(12);
         report["playback"] = json!({
-            "frames": n, "late": late_n, "late_first": late, "frame_w": NATIVE_W, "frame_h": NATIVE_H,
+            "frames": n, "late": late_n, "late_first": late, "frame_short": NATIVE_SHORT,
             "wall_s": t0.elapsed().as_secs_f64(),
             "sleep_overshoot_ms_max": oversleep,
             "decode_ms_p50": pct(&mut dec, 0.5), "decode_ms_p95": pct(&mut dec, 0.95),
@@ -1842,6 +1860,11 @@ fn main() {
             screens::set_master,
             screens::measure_loudness,
             screens::set_reframe,
+            shape::set_shape,
+            shape::copy_shape,
+            shape::open_sequence,
+            shape::remove_sequence,
+            shape::set_framing,
             screens::sync_cameras,
             screens::set_offset,
             screens::place_multicam,

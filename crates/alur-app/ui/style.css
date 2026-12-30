@@ -336,6 +336,14 @@ input[type="range"]:not(.tl-scroll)::-webkit-slider-thumb { appearance: none; wi
 #lut-list { margin-bottom: 10px; }
 #lut-list button { width: 100%; display: grid; gap: 0; text-align: left; background: none; border-bottom: 1px solid var(--gap); border-radius: 0; }
 #lut-list button.on { background: var(--panel-2); }
+.safe { position: absolute; pointer-events: none; }
+#safe-shade { stroke: none; fill: var(--gap); opacity: 0.55; }
+#safe-line { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 6 4; }
+#seq-pick { max-width: 240px; font-weight: 600; }
+#safe-pick { width: auto; max-width: 180px; }
+#shape-block .field { margin-bottom: 4px; }
+#shape-block .field select, #frame-block select, #fr-pos { width: 100%; min-width: 0; }
+#frame-block .field { grid-template-columns: 126px 1fr; margin-bottom: 4px; }
 .compare { position: absolute; width: 2px; background: var(--text); cursor: ew-resize; touch-action: none; }
 .compare::before { content: ""; position: absolute; inset: 0 -8px; }
 .compare span { position: absolute; top: 8px; background: var(--bg); padding: 1px 8px; font-weight: 600; }
@@ -432,3 +440,4 @@ button.rd-row:focus-visible { outline-offset: -2px; }
 .quote .picks { font-size: 16px; line-height: 1.6; }
 .quote button.say[aria-pressed="true"] { background: var(--story-active); }
 .quote .acts { display: grid; gap: 4px; align-content: start; }
+@media (max-width: 1240px) { #safe-pick { width: 84px; } #safe-pick:not([hidden]) ~ #duration { display: none; } }

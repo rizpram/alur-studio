@@ -16,6 +16,7 @@ const NO_PROJECT: &str = "Tidak ada proyek yang terbuka";
 
 #[derive(Clone, Serialize)]
 pub struct Measured {
+    pub sequence: Id,
     pub revision: u64,
     /// in timeline frames
     pub from: i64,
@@ -29,7 +30,7 @@ pub fn extend(st: &AppState, s: &Session, seq: &Sequence, v: &mut Value) {
     let at = |t| time_to_frame(t, fps);
     v["master"] = json!(seq.master);
     v["reframes"] = json!(seq.reframes);
-    v["loudness"] = json!(*st.loudness.lock().unwrap());
+    v["loudness"] = json!(st.loudness.lock().unwrap().as_ref().filter(|m| m.sequence == seq.id));
     v["luts"] = json!(st
         .luts
         .lock()
@@ -216,10 +217,13 @@ pub fn copy_attributes(
         let seq = s.editor.sequence(s.seq).ok_or(NO_PROJECT)?;
         let src = seq.clip(from).ok_or("Klip asal sudah tidak ada")?;
         if src.kind == StreamKind::Video {
-            let (spot, key) = (src.place, src.chroma);
+            let (spot, key, framing) = (src.place, src.chroma, src.framing);
             for id in &to {
                 if seq.clip(*id).is_some_and(|c| c.nested.is_none()) {
                     commands.push(Command::SetChromaKey { clip_id: *id, key });
+                    if src.nested.is_none() {
+                        commands.push(Command::SetClipFraming { clip_id: *id, framing });
+                    }
                 }
                 commands.push(Command::SetClipPlace { clip_id: *id, place: spot, at: None });
                 if !src.keys.is_empty() {
@@ -315,6 +319,7 @@ pub fn freeze_frame(app: tauri::AppHandle, st: S, clip_id: Id, at: i64, frames: 
             Command::SetClipGrade { clip_id: id, grade: c.grade.clone() },
             Command::SetClipPlace { clip_id: id, place, at: None },
             Command::SetChromaKey { clip_id: id, key: c.chroma },
+            Command::SetClipFraming { clip_id: id, framing: c.framing },
         ]
     };
     commit(&app, "Tahan gambar", commands)
@@ -428,11 +433,11 @@ pub fn measure_loudness(
     from: i64,
     to: i64,
 ) -> Result<Value, String> {
-    let (plan, revision) = {
+    let (plan, revision, sequence) = {
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or(NO_PROJECT)?;
         let seq = s.editor.sequence(s.seq).unwrap();
-        (render::plan(seq), seq.revision)
+        (render::plan(seq), seq.revision, seq.id)
     };
     let range = (from.max(0), to.min(plan.total_frames));
     if range.1 <= range.0 || plan.audio.is_empty() {
@@ -459,6 +464,7 @@ pub fn measure_loudness(
         }
     })?;
     *st.loudness.lock().unwrap() = Some(Measured {
+        sequence,
         revision,
         from: range.0,
         to: range.1,
@@ -610,18 +616,25 @@ pub fn set_offset(
             .get(&group)
             .and_then(|g| g.offsets.get(&asset_id))
             .ok_or("Kamera itu tidak ada di grup sinkron ini.")?;
-        let seq = s.editor.sequence(s.seq).unwrap();
-        let clips = seq.tracks.iter().flat_map(|t| t.clips.iter());
-        clips
-            .filter(|c| c.multicam == Some(group) && c.asset_id == asset_id)
-            .map(|c| Command::ShiftSource {
-                clip_id: c.id,
-                delta: new - old,
-            })
-            .collect::<Vec<_>>()
+        let moves = |seq: &Sequence| {
+            let clips = seq.tracks.iter().flat_map(|t| t.clips.iter());
+            clips
+                .filter(|c| c.multicam == Some(group) && c.asset_id == asset_id)
+                .map(|c| Command::ShiftSource {
+                    clip_id: c.id,
+                    delta: new - old,
+                })
+                .collect::<Vec<_>>()
+        };
+        // the open sequence last, so that it is the first to be undone
+        let mut all: Vec<_> = s.editor.project.sequences.values().map(|q| (q.id, moves(q))).collect();
+        all.sort_by_key(|(id, _)| *id == s.seq);
+        all
     };
-    if !moves.is_empty() {
-        commit(&app, "Geser sinkronisasi", moves)?;
+    for (id, moves) in moves {
+        if !moves.is_empty() {
+            commit_to(&app, Some(id), "Geser sinkronisasi", moves)?;
+        }
     }
     {
         let mut g = st.session.lock().unwrap();
@@ -644,8 +657,7 @@ pub fn remove_group(app: tauri::AppHandle, st: S, group: Id) -> Result<Value, St
     {
         let mut g = st.session.lock().unwrap();
         let s = g.as_mut().ok_or(NO_PROJECT)?;
-        let seq = s.editor.sequence(s.seq).unwrap();
-        let mut clips = seq.tracks.iter().flat_map(|t| t.clips.iter());
+        let mut clips = s.editor.project.sequences.values().flat_map(|q| q.tracks.iter()).flat_map(|t| t.clips.iter());
         if clips.any(|c| c.multicam == Some(group)) {
             return Err("Grup ini masih dipakai di timeline. Hapus klip multicam-nya dulu.".into());
         }

@@ -1,7 +1,7 @@
 //! Timeline commands. Every change to a sequence goes through `Command`,
 //! which is also the allowlist that AI proposals are restricted to.
 
-use crate::look::{ChromaKey, Grade, Master, TrackFx, Place, PlaceKey};
+use crate::look::{ChromaKey, Fit, Framing, Grade, Master, Place, PlaceKey, TrackFx};
 use crate::model::*;
 use crate::time::{is_on_frame_boundary, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -182,6 +182,19 @@ pub enum Command {
     SetReframe {
         reframe: Reframe,
     },
+    /// Give the sequence another shape. `fit` counts for clips without a
+    /// framing of their own; positions chosen for this ratio on the Deliver
+    /// screen carry over, and pictures made smaller stay whole.
+    SetFrame {
+        width: u32,
+        height: u32,
+        fit: Fit,
+    },
+    /// `None` does as the sequence says.
+    SetClipFraming {
+        clip_id: Id,
+        framing: Option<Framing>,
+    },
     SetTrackState {
         track_id: Id,
         locked: Option<bool>,
@@ -294,6 +307,8 @@ impl Command {
             Command::SetTrackMix { .. } => "set_track_mix",
             Command::SetMaster { .. } => "set_master",
             Command::SetReframe { .. } => "set_reframe",
+            Command::SetFrame { .. } => "set_frame",
+            Command::SetClipFraming { .. } => "set_clip_framing",
             Command::SetTrackState { .. } => "set_track_state",
             Command::SelectAngle { .. } => "select_angle",
             Command::SetMulticam { .. } => "set_multicam",
@@ -323,6 +338,7 @@ impl Command {
                 | Command::RemoveStoryLock { .. }
                 | Command::SetTrackState { .. }
                 | Command::AddTrack { .. }
+                | Command::SetFrame { .. }
                 | Command::CompoundClip { .. }
                 | Command::ExpandCompound { .. }
                 | Command::SetRundown { .. }
@@ -981,6 +997,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     fade_out: Rational::ZERO,
                     grade: None,
                     place: None,
+                    framing: None,
                     chroma: None,
                     keys: vec![],
                     keys_linear: false,
@@ -1521,6 +1538,38 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             seq.reframes.retain(|r| !same(r));
             seq.reframes.push(reframe.clone());
         }
+        Command::SetFrame { width, height, fit } => {
+            let ok = |v: u32| (16..=7680).contains(&v) && v % 2 == 0;
+            if !ok(*width) || !ok(*height) {
+                return Err(EditError::BadSetting);
+            }
+            let ratio = *width as f32 / *height as f32;
+            let chosen = seq
+                .reframes
+                .iter()
+                .find(|r| *fit == Fit::Fill && (r.width as f32 / r.height as f32 - ratio).abs() < 0.01)
+                .map(|r| Framing { fit: Fit::Fill, x: r.x, y: r.y });
+            let inner = seq.nested.values_mut().flat_map(|n| n.tracks.iter_mut());
+            let clips = seq.tracks.iter_mut().chain(inner).flat_map(|t| t.clips.iter_mut());
+            for c in clips.filter(|c| c.kind == StreamKind::Video && c.nested.is_none() && c.framing.is_none()) {
+                let small = |p: &Place| p.scale < 1.0;
+                let is_small = if c.keys.is_empty() { c.place.as_ref().is_some_and(small) } else { c.keys.iter().any(|k| small(&k.place)) };
+                c.framing = if is_small { Some(Framing::of(Fit::Whole)) } else { chosen };
+            }
+            (seq.width, seq.height, seq.fit) = (*width, *height, *fit);
+        }
+        Command::SetClipFraming { clip_id, framing } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).ok_or(EditError::ClipNotFound(*clip_id))?;
+            let c = &mut seq.tracks[ti].clips[ci];
+            if c.kind != StreamKind::Video {
+                return Err(EditError::KindMismatch);
+            }
+            if c.nested.is_some() || framing.is_some_and(|f| !f.valid()) {
+                return Err(EditError::BadSetting);
+            }
+            c.framing = *framing;
+        }
         Command::SetTrackState {
             track_id,
             locked,
@@ -1780,6 +1829,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 fade_out: Rational::ZERO,
                 grade: None,
                 place: None,
+                framing: None,
                 chroma: None,
                 keys: vec![],
                 keys_linear: false,

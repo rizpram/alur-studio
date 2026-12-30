@@ -164,6 +164,44 @@ impl ChromaKey {
     }
 }
 
+/// How a picture of another shape than the frame is made to fit it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// all of it, with bars beside it
+    #[default]
+    Whole,
+    /// no bars; what sticks out is cut off
+    Fill,
+    /// all of it, over a blurred copy that fills the frame
+    Blur,
+}
+
+/// Which part of a picture fills the frame. `Place` moves and scales the
+/// result, so a zoom or a move keeps working in every shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Framing {
+    pub fit: Fit,
+    /// for `Fill`: 0 shows the left (top) end, 1 the right (bottom) end
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for Framing {
+    fn default() -> Self {
+        Framing::of(Fit::Whole)
+    }
+}
+
+impl Framing {
+    pub fn of(fit: Fit) -> Self {
+        Framing { fit, x: 0.5, y: 0.5 }
+    }
+    pub fn valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.x) && (0.0..=1.0).contains(&self.y)
+    }
+}
+
 /// Position of a picture on the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

@@ -2,7 +2,7 @@
 //! Compound clips are expanded recursively so preview/export see the media
 //! inside them at the right place and source offset.
 
-use crate::look::{place_at, ChromaKey, Grade, Master, Place, PlaceKey, TrackFx};
+use crate::look::{place_at, ChromaKey, Fit, Framing, Grade, Master, Place, PlaceKey, TrackFx};
 use crate::model::{ramp_offset, shift_speed_keys, Asset, Clip, Id, Motion, Ramp, Sequence, SpeedKey, StreamKind, TextStyle, Track};
 use crate::time::{frames_to_time, time_to_frame, Rational, Time};
 use serde::Serialize;
@@ -39,6 +39,9 @@ pub struct Layer {
     pub places: Vec<Placed>,
     /// opacity ramps that touch this segment
     pub fades: Vec<Fade>,
+    /// how the picture fills the frame, before `places`
+    #[serde(default)]
+    pub framing: Framing,
     /// colour removed from this picture; transparent where it matches
     #[serde(default)]
     pub chroma: Option<ChromaKey>,
@@ -173,6 +176,8 @@ pub struct TextCue {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct RenderPlan {
     pub frame_rate: Rational,
+    /// width and height of the sequence
+    pub size: (u32, u32),
     pub total_frames: i64,
     pub video: Vec<VideoSegment>,
     pub audio: Vec<AudioSegment>,
@@ -208,6 +213,7 @@ struct Flat {
     muted: bool,
     solo: bool,
     fades: Vec<Fade>,
+    framing: Option<Framing>,
     chroma: Option<ChromaKey>,
     grades: Vec<Grade>,
     places: Vec<Placed>,
@@ -298,6 +304,7 @@ fn collect(
                         muted: here.muted,
                         solo: here.solo,
                         fades: fades.clone(),
+                        framing: p.framing,
                         chroma: p.chroma,
                         grades: under,
                         places: spot,
@@ -325,6 +332,7 @@ fn collect(
                     muted: here.muted,
                     solo: here.solo,
                     fades,
+                    framing: c.framing,
                     chroma: c.chroma,
                     grades: looks,
                     places: spots,
@@ -440,6 +448,8 @@ fn plan_with(seq: &Sequence, see_through: HashSet<Id>) -> RenderPlan {
                     .filter(|f| a < f.start + f.fade_in || b > f.end - f.fade_out)
                     .cloned()
                     .collect(),
+                // a logo or strap with transparent parts would lose its ends
+                framing: c.framing.unwrap_or(Framing::of(if see_through.contains(&c.asset_id) { Fit::Whole } else { seq.fit })),
                 chroma: c.chroma,
             })
             .collect();
@@ -512,6 +522,7 @@ fn plan_with(seq: &Sequence, see_through: HashSet<Id>) -> RenderPlan {
         .collect();
     RenderPlan {
         frame_rate: fps,
+        size: (seq.width, seq.height),
         total_frames: total,
         video,
         audio,
