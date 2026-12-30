@@ -4,6 +4,7 @@
 //! many cuts the timeline has.
 
 use crate::audio::AudioMix;
+use crate::listen::{together, Loud, PER_SEC};
 use crate::loudness::{Loudness, Meter};
 use crate::preview::{Preview, PreviewSource};
 use alur_core::model::Id;
@@ -137,6 +138,29 @@ pub fn measure(plan: &RenderPlan, media: &HashMap<Id, MediaRef>, range: (i64, i6
         bail!("an audio file could not be read");
     }
     meter.result()
+}
+
+/// Loudness of one track after its effects and fader, over the 10 ms steps of
+/// the timeline where `count` is true.
+pub fn stem_level(plan: &RenderPlan, media: &HashMap<Id, MediaRef>, track: usize, count: &[bool], mut progress: impl FnMut(f64) -> bool) -> Result<Option<f32>> {
+    let rate = 48_000;
+    let hop = rate as usize / PER_SEC;
+    let mut mix = mixer(media, rate);
+    let mut loud = Loud::default();
+    let mut levels = vec![];
+    for (n, block) in count.chunks(PER_SEC / 2).enumerate() {
+        let at = n * PER_SEC / 2 * hop;
+        let s = mix.render_stem(plan, track, at as i64, block.len() * hop)?;
+        let heard: Vec<f32> = s.chunks_exact(hop * 2).map(|b| loud.block(b)).collect();
+        levels.extend(heard.into_iter().zip(block).filter(|(_, c)| **c).map(|(l, _)| l));
+        if !progress((n * PER_SEC / 2) as f64 / count.len() as f64) {
+            bail!(CANCELLED);
+        }
+    }
+    if mix.has_failed() {
+        bail!("an audio file could not be read");
+    }
+    Ok(together(levels.into_iter()))
 }
 
 /// One track as a 24-bit stereo WAV, after its effects and fader.

@@ -40,6 +40,7 @@ pub fn edit(e: &EditError) -> String {
         StoryBeatTaken => "Sudah ada bagian cerita yang mulai di frame ini. Geser playhead dulu.".into(),
         MarkerNotFound(_) => "Marker itu sudah tidak ada.".into(),
         BadSetting => "Nilainya di luar batas yang bisa dipakai.".into(),
+        LinkedLengths => "Klip gambar dan suara pasangannya harus mulai dan selesai bersama. Samakan dulu ujungnya.".into(),
         EmptyTitle => "Isi nama bagian cerita dulu.".into(),
         Invariant(d) => format!("Edit dibatalkan karena timeline akan rusak ({d})."),
     }
@@ -62,5 +63,23 @@ pub fn snapshot(e: SnapshotError) -> String {
         SnapshotError::Invalid(d) => {
             format!("Isi versi ini rusak, jadi timeline tidak diubah ({d}).")
         }
+    }
+}
+
+/// Why a transcription or a connection test stopped, and what to do.
+pub fn speech(e: &alur_media::speech::Fail) -> String {
+    use alur_media::speech::Fail::*;
+    match e {
+        Cancelled => "Dihentikan.".into(),
+        Key => "Kunci API ini ditolak Google. Periksa atau ganti kuncinya di Koneksi AI.".into(),
+        Denied => "Kunci ini tidak diizinkan memakai Gemini API. Periksa izin kuncinya di Google AI Studio.".into(),
+        Quota => "Jatah pemakaian Gemini untuk kunci ini habis. Coba lagi nanti, atau aktifkan penagihan di Google AI Studio.".into(),
+        Busy => "Layanan Gemini sedang sibuk. Coba lagi beberapa menit lagi.".into(),
+        Network => "Gemini tidak bisa dihubungi. Periksa sambungan internet, lalu coba lagi.".into(),
+        Model => "Model transkrip itu tidak tersedia untuk akun ini. Tekan Uji di Koneksi AI untuk memuat daftar terbaru.".into(),
+        Blocked => "Gemini menolak memproses rekaman ini.".into(),
+        NoSpeech => "Gemini tidak menemukan ucapan di rekaman ini.".into(),
+        Incomplete => "Transkripnya terpotong sebelum rekaman selesai, jadi tidak disimpan. Coba lagi, atau bagi rekamannya jadi lebih pendek.".into(),
+        Other(d) => format!("Transkrip gagal dibuat ({d})."),
     }
 }

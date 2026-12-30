@@ -152,8 +152,9 @@ function drawWave(c, cl, x0, x1, y, h, w) {
   c.fillStyle = COL.wave;
   c.beginPath();
   for (let px = Math.max(0, Math.floor(x0)); px < Math.min(w, x1); px += 1) {
-    const src = (px / pxPerFrame + scrollFrame - cl.start) * cl.speed + cl.source_in, wide = cl.speed / pxPerFrame;
-    const f0 = Math.min(src, src + wide) * perFrame, f1 = Math.max(src, src + wide) * perFrame;
+    const from = px / pxPerFrame + scrollFrame - cl.start;
+    const src = cl.source_in + sourceOffset(cl, from), next = cl.source_in + sourceOffset(cl, from + 1 / pxPerFrame);
+    const f0 = Math.min(src, next) * perFrame, f1 = Math.max(src, next) * perFrame;
     let m = 0;
     for (let i = Math.max(0, Math.floor(f0)), n = Math.max(i + 1, Math.ceil(f1)); i < n && i < p.length; i += 1) if (p[i] > m) m = p[i];
     const at = px / pxPerFrame + scrollFrame - cl.start;
@@ -194,7 +195,7 @@ function drawClip(c, t, cl, r, w) {
   }
   if (!isVideo && !cl.compound) drawWave(c, cl, x0, x1, y, h, w);
   const room = x1 - tx - 6;
-  const pace = cl.speed === 0 ? 'Gambar diam' : cl.speed !== 1 ? `${+(Math.abs(cl.speed) * 100).toFixed(1)}%${cl.speed < 0 ? ' mundur' : ''}`.replace('.', ',') : '';
+  const pace = cl.ramp.length ? `${rampPercent(cl, 0)}% ke ${rampPercent(cl, cl.frames)}%`.replaceAll('.', ',') : cl.speed === 0 ? 'Gambar diam' : cl.speed !== 1 ? `${+(Math.abs(cl.speed) * 100).toFixed(1)}%${cl.speed < 0 ? ' mundur' : ''}`.replace('.', ',') : '';
   const name = pace && !isVideo ? `${cl.name}, ${pace}` : cl.name;
   if (!isVideo && room > 14) {
     c.fillStyle = COL['clip-audio'];
@@ -246,6 +247,19 @@ function drawStory(c, w) {
   });
   if (!S.story.length && S.duration_frames) label(c, 'Belum ada bagian cerita. Tekan M di awal setiap bagian.', 8, RULER + 16, w - 16, COL.muted);
   c.fillStyle = COL.gap; c.fillRect(0, RULER + STORY - 1, w, 1);
+}
+// Proposed cuts, dashed until they are applied.
+function drawPauses(c, w) {
+  if (ws !== 'story' || !pauses || pausesFor !== S.revision) return;
+  c.lineWidth = 1; c.setLineDash([4, 3]);
+  for (const p of pauses.slices) {
+    const x = xOf(p.start), pw = (p.end - p.start) * pxPerFrame;
+    if (x > w || x + pw < 0) continue;
+    if (p.on) { c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(x, RULER + STORY, pw, tlHeight); }
+    c.strokeStyle = p.on ? COL.text : COL.muted;
+    c.strokeRect(x + 0.5, RULER + STORY + 0.5, Math.max(1, pw - 1), tlHeight - RULER - STORY - 2);
+  }
+  c.setLineDash([]);
 }
 function drawGhost(c, w) {
   if (!drag || !drag.op || !drag.delta) return;
@@ -345,6 +359,7 @@ function paintTimeline() {
     if (markIn !== null) c.fillRect(xOf(markIn), 0, 2, h);
     if (markOut !== null) c.fillRect(xOf(markOut) - 2, 0, 2, h);
   }
+  drawPauses(c, w);
   drawGhost(c, w);
   const px = xOf(playhead);
   c.fillStyle = COL.accent;

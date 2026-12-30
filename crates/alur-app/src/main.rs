@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 
 mod audio;
+mod auto_edit;
+mod connections;
 mod deliver;
 mod media_files;
 mod messages;
@@ -69,6 +71,7 @@ struct AppState {
     /// LUT files beside the project, with the reason when one is unreadable
     luts: Mutex<Vec<(String, Option<String>)>>,
     exports: Mutex<deliver::Queue>,
+    transcribing: Mutex<Option<connections::Task>>,
     draft: Mutex<Option<Command>>,
     jobs: Mutex<Vec<Job>>,
     metrics: Mutex<Vec<Value>>,
@@ -182,7 +185,10 @@ fn clip_json(p: &Project, seq: &Sequence, c: &Clip) -> Value {
         "fade_out": time_to_frame(c.fade_out, fps),
         "grade": c.grade,
         "place": c.place,
-        "speed": c.speed.to_f64(),
+        "chroma": c.chroma,
+        "speed": if c.speed_keys.is_empty() { c.speed.to_f64() } else { c.source_range().duration.to_f64() / c.duration.to_f64() },
+        // points of a speed ramp: frames from the start of the clip, speed
+        "ramp": c.speed_keys.iter().map(|k| (k.time.to_f64() * fps.to_f64(), k.speed.to_f64())).collect::<Vec<_>>(),
         "keys": c.keys.iter().map(|k| json!({ "at": time_to_frame(c.start + k.time, fps), "place": k.place })).collect::<Vec<_>>(),
         "keys_linear": c.keys_linear,
         "dissolve": time_to_frame(c.dissolve, fps),
@@ -221,6 +227,7 @@ fn snapshot(st: &AppState) -> Value {
                 "id": a.id, "name": a.name,
                 "duration_frames": a.duration(StreamKind::Video).or(a.duration(StreamKind::Audio)).map(|d| time_to_frame(d, fps)).unwrap_or(0),
                 "has_video": a.stream(StreamKind::Video).is_some(),
+                "alpha": a.see_through(),
                 "has_audio": a.stream(StreamKind::Audio).is_some(),
                 "video": a.stream(StreamKind::Video).map(|v| format!("{} {}x{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0))),
                 "offline": is_offline(a),
@@ -275,7 +282,7 @@ fn snapshot(st: &AppState) -> Value {
         "size": [seq.width, seq.height],
         "story": seq.story.iter().map(|b| json!({ "id": b.id, "title": b.title, "start": time_to_frame(b.time, fps) })).collect::<Vec<_>>(),
         "locks": seq.locks.iter().map(|l| json!({ "id": l.id, "label": l.label, "start": time_to_frame(l.range.start, fps), "end": time_to_frame(l.range.end(), fps) })).collect::<Vec<_>>(),
-        "subtitles": seq.subtitles.iter().map(|t| json!({ "id": t.id, "text": t.text, "style": t.style, "start": time_to_frame(t.range.start, fps), "end": time_to_frame(t.range.end(), fps) })).collect::<Vec<_>>(),
+        "subtitles": seq.subtitles.iter().map(|t| json!({ "id": t.id, "text": t.text, "style": t.style, "motion": t.motion, "accent": t.accent, "start": time_to_frame(t.range.start, fps), "end": time_to_frame(t.range.end(), fps) })).collect::<Vec<_>>(),
     });
     screens::extend(st, s, seq, &mut v);
     v
@@ -293,10 +300,10 @@ fn planned(st: &AppState, s: &Session) -> render::RenderPlan {
             sync_groups: &s.editor.project.sync_groups,
         };
         if alur_core::edit::apply(&mut copy, &ctx, cmd, Origin::User).is_ok() {
-            return render::plan(&copy);
+            return render::plan_in(&copy, &s.editor.project.assets);
         }
     }
-    render::plan(seq)
+    render::plan_in(seq, &s.editor.project.assets)
 }
 
 fn play_plan(st: &AppState) {
@@ -369,6 +376,7 @@ fn commit(app: &tauri::AppHandle, label: &str, commands: Vec<Command>) -> Result
 }
 
 fn install_session(st: &AppState, mut editor: Editor, path: PathBuf) -> Result<(), String> {
+    connections::stop(st);
     let moved = media_files::settle_paths(&mut editor.project, &path);
     let seq = *editor
         .project
@@ -531,6 +539,8 @@ fn queue_missing_proxies(app: &tauri::AppHandle) {
         let assets = s.editor.project.assets.values();
         assets
             .filter(|a| a.stream(StreamKind::Video).is_some() && a.proxies.is_empty())
+            // proxies have no transparency
+            .filter(|a| !a.see_through())
             .filter(|a| !is_offline(a) && !jobs.iter().any(|j| j.asset_id == a.id))
             .cloned()
             .collect()
@@ -1818,10 +1828,12 @@ fn main() {
             set_draft,
             screens::set_clip_fades,
             screens::set_grade,
+            screens::set_chroma,
             screens::copy_attributes,
             screens::set_place,
             screens::set_keys,
             screens::set_speed,
+            screens::set_speed_ramp,
             screens::freeze_frame,
             screens::set_dissolve,
             screens::import_lut,
@@ -1840,10 +1852,19 @@ fn main() {
             screens::import_transcript,
             screens::get_transcript,
             screens::add_quote,
-            screens::find_pauses,
-            screens::cut_pauses,
+            connections::connections,
+            connections::save_connection,
+            connections::remove_connection,
+            connections::use_connection,
+            connections::test_connection,
+            connections::transcribe,
+            connections::stop_transcribe,
+            auto_edit::find_pauses,
+            auto_edit::cut_pauses,
+            auto_edit::auto_mix,
             screens::save_gaps,
             screens::import_subtitles,
+            screens::auto_motion,
             screens::set_text,
             screens::add_marker,
             screens::remove_marker,

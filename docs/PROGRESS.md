@@ -134,8 +134,8 @@ Selesai, rincian dan bukti di `docs/G2-other-screens.md`:
 Belum:
 
 * Dicoba orang di Mac dan Windows, dan dengan rekaman asli.
-* Yang butuh model AI (transkrip otomatis, saran kamera, chat): belum ada
-  penyedia yang terhubung.
+* Yang butuh model AI (saran kamera, chat): belum ada. Transkrip otomatis:
+  lihat bagian terakhir.
 
 ## Crop, mask, keyframe, dan kecepatan (branch feat/visual-tools, dari main)
 
@@ -152,3 +152,117 @@ Belum:
 Belum:
 
 * Kecepatan untuk compound clip, dan kelancaran putar mundur di Mac dan Windows.
+
+## Chroma key per klip
+
+Selesai:
+
+* Model: `Clip.chroma: Option<ChromaKey>` (warna RGB, kemiripan, tepi halus;
+  `serde(default)`, proyek lama tetap terbaca). `Command::SetChromaKey` hanya
+  untuk klip gambar biasa, tidak mengubah suara yang terhubung, menolak
+  compound, dan ikut tersalin lewat `CopyAttributes`.
+* Render: `Layer.chroma`; klip yang di-key tidak lagi dianggap menutup track
+  bawah. `alur_media::preview` menghitung matte yang sama untuk preview dan
+  ekspor (jarak kroma dihitung dari warna kunci, dengan tepi halus).
+* UI Edit: kontrol di inspector — aktif/nonaktif, warna yang dibuang,
+  kemiripan dan tepi halus. Compound clip belum bisa di-key.
+* Tes: core `chroma_key_is_per_picture_clip_and_reaches_the_render_plan`;
+  media `chroma_key_removes_the_key_colour_the_same_way_in_preview_and_export`;
+  tiga langkah uji klik di `tests/e2e/screens.mjs`.
+
+Perbaikan setelah ditinjau (30 Desember 2026):
+
+* Matte dihitung dari warna asli sebelum koreksi warna, jadi saturasi 0 tidak
+  memunculkan lagi layar hijaunya.
+* Menyalin koreksi di Color tidak ikut membawa atau menghapus key.
+  Tempel setelan di Edit tetap menyalin key.
+* Gambar yang ditahan membawa key klipnya. Di multicam, key tidak menyebar ke
+  potongan sebelahnya.
+* Setelan awal menjadi hijau studio `#3ca046`, kemiripan 15, tepi halus 8.
+* Uji klik memeriksa piksel: latar menjadi gambar track bawah, orangnya tetap.
+
+Belum:
+
+* Spill suppression, key pada compound clip, footage layar hijau nyata,
+  dicoba orang di Mac dan Windows.
+
+## Kecepatan bertahap (speed ramp)
+
+Selesai:
+
+* Satu klip bisa berubah dari satu kecepatan ke kecepatan lain secara merata,
+  10 sampai 1000 persen, maju saja. Suara pasangannya memakai kurva yang sama,
+  jadi tetap sinkron. Nada suara ikut berubah.
+* Bagian sumber yang dipakai tetap sama. Panjang klip mengikuti rata-rata
+  kecepatannya dan klip sesudahnya ikut bergeser.
+* Memotong dan memangkas klip tidak menggeser gambar atau suara di dalamnya.
+  Untuk ramp yang lebih rumit, potong klip lalu atur tiap potongannya.
+* Kontrol di inspector layar Edit: "Berubah bertahap di dalam klip", kecepatan
+  awal dan akhir. Gelombang suara, kutipan di Story, dan pencarian jeda
+  mengikuti kurvanya.
+* Diperbaiki sekalian: klip yang dipotong dua kali di waktu yang sama setelah
+  kecepatannya diubah bisa menghasilkan dua klip dengan id yang sama.
+
+Belum:
+
+* Mempertahankan nada suara, kurva melengkung, ramp mundur, ramp pada compound
+  clip, dan dicoba orang di Mac dan Windows.
+
+## Transkrip otomatis dan Koneksi AI
+
+* Menu Koneksi AI di layar awal dan bar atas: beberapa kunci API dengan nama,
+  uji kunci, pilih koneksi dan model untuk transkrip. Kunci disimpan di
+  Keychain atau Windows Credential Manager. Kunci layanan lain bisa disimpan,
+  dengan keterangan bahwa belum ada fitur yang memakainya.
+* Story: Buat transkrip mengirim suara rekaman ke Gemini setelah disetujui, dan
+  menyimpan waktu tiap kata. Bisa dihentikan. Kutipan menampilkan hanya kata
+  yang benar-benar ada di klipnya, dan sebagian kalimat bisa ditambahkan.
+* Diuji dengan layanan tiruan: tests/speech.rs dan tests/e2e/transcribe.mjs.
+
+Belum: dicoba dengan kunci dan wawancara asli, penyimpanan kunci di Mac dan
+Windows asli, memperbaiki teks transkrip dengan tangan, dan Whisper untuk mode
+offline (ADR-0004).
+
+## Animasi teks, grafik, dan video transparan
+
+* Teks bisa muncul pelan, naik per baris, geser dari kiri, diketik, muncul
+  kata demi kata, atau menyorot kata yang sedang diucapkan.
+* Grafik batang dan angka berjalan dibuat dari angka yang diketik.
+* "Buat animasi" di panel Klip (saat tidak ada klip terpilih) menggerakkan
+  semua teks yang masih diam dan memberi judul pada bagian Alur cerita. Teks
+  yang sudah diatur sendiri tidak diubah. Sekali Urungkan mengembalikan semua.
+* Video transparan ProRes 4444 dan WebM, misalnya hasil Remotion atau
+  HyperFrames, tampil di atas gambar lain. Video ini tidak dibuatkan proxy.
+* Remotion tidak dimasukkan ke aplikasi karena lisensinya; lihat ADR-0005.
+* Tes: 3 di core untuk angka dan grafik, 1 untuk animasi otomatis, 4 gambar
+  teks, 1 preview terhadap ekspor, dan 7 langkah uji klik.
+
+Belum:
+
+* Waktu tiap kata pada subtitle masih dikira-kira dari panjang katanya.
+* Animasi dari perintah teks, font lain, dan template buatan sendiri.
+* Dicoba di Mac dan Windows, dan dengan rekaman asli.
+
+## Potong dan mix otomatis
+
+* Potong otomatis (Story): ucapan dikenali di komputer pengguna dengan
+  `earshot` (MIT/Apache-2.0, tanpa file model). Bagian tanpa ucapan masuk
+  daftar dan digaris putus di timeline; tidak ada yang dipotong sebelum
+  pengguna memilih. Potong atau hanya belah, satu langkah Urungkan. Musik
+  latar bisa jalan terus.
+* Tepuk tangan, musik, dan suara lain hanya disebut, tidak pernah terpilih.
+  Ucapan di track lain, misalnya pertanyaan dari luar kamera, ikut dijaga.
+* Mix otomatis (Mix): volume klip diratakan, dialog diberi potong nada rendah
+  dan compressor, musik dan suasana turun di bawahnya, lalu master diukur
+  ulang sampai kena target. Isi musik hanya diatur loudness-nya.
+* Musik kini turun saat ada ucapan di semua track dialog, bukan hanya track
+  audio pertama.
+* Tes: 4 dengan ucapan Indonesia asli (FLEURS), 1 di core, 22 langkah uji klik.
+
+Belum:
+
+* Rekaman wawancara asli, Mac, dan Windows.
+* Dua pembicara di satu klip yang belum dibelah hanya diratakan compressor.
+* Musik keras tanpa ucapan di track bernama Dialog bisa dianggap ucapan. Musik
+  itu tetap aman, tapi bagian sunyi di dalamnya ikut terpilih di daftar.
+* Memotong kata pengisi dan pengulangan butuh waktu per kata dari transkrip.

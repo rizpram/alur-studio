@@ -137,6 +137,33 @@ impl Grade {
     }
 }
 
+/// Colour removed from a picture: pixels near `color` become transparent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChromaKey {
+    /// Key colour in RGB, 0..255.
+    pub color: [u8; 3],
+    /// Chroma distance at or below which a pixel is fully transparent.
+    pub similarity: f32,
+    /// Width of the soft edge after `similarity`.
+    pub smoothness: f32,
+}
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        ChromaKey { color: [60, 160, 70], similarity: 0.15, smoothness: 0.08 }
+    }
+}
+
+impl ChromaKey {
+    pub fn valid(&self) -> bool {
+        self.similarity.is_finite()
+            && self.smoothness.is_finite()
+            && (0.0..=1.0).contains(&self.similarity)
+            && (0.0..=1.0).contains(&self.smoothness)
+    }
+}
+
 /// Position of a picture on the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -300,8 +327,11 @@ pub struct TrackFx {
     pub low_cut: Option<f32>,
     pub eq: Option<Eq>,
     pub compressor: Option<Compressor>,
-    /// dB this track drops while the first audio track is speaking
+    /// dB this track drops while someone speaks
     pub duck_db: Option<f32>,
+    /// someone speaks on this track, so others drop under it; without any
+    /// such track the first audio track counts
+    pub speech: bool,
 }
 
 /// Low shelf 120 Hz, bell 2.5 kHz, high shelf 8 kHz; gains in dB.

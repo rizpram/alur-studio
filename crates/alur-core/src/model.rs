@@ -1,6 +1,6 @@
 //! Project data model. Identity is always a stable UUID, never a file name.
 
-use crate::look::{Grade, Master, TrackFx, Place, PlaceKey};
+use crate::look::{ChromaKey, Grade, Master, TrackFx, Place, PlaceKey};
 use crate::time::{FrameRate, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -37,6 +37,9 @@ pub struct MediaStream {
     pub rotation_deg: i32,
     #[serde(default)]
     pub color: Option<String>,
+    /// Pictures with transparent parts, which must show what is below.
+    #[serde(default)]
+    pub alpha: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +81,19 @@ impl Asset {
     pub fn duration(&self, kind: StreamKind) -> Option<Time> {
         self.stream(kind).map(|s| s.duration)
     }
+    pub fn see_through(&self) -> bool {
+        self.stream(StreamKind::Video).is_some_and(|s| s.alpha)
+    }
+}
+
+/// One point of a speed ramp.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeedKey {
+    /// From the start of the clip. Trimming moves the start, so a point can
+    /// lie before it or after the end.
+    pub time: Time,
+    /// Source seconds per timeline second, always positive.
+    pub speed: Rational,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +127,9 @@ pub struct Clip {
     /// Where the picture sits on the frame; `None` fills it.
     #[serde(default)]
     pub place: Option<Place>,
+    /// Colour removed from the picture; `None` keeps every pixel.
+    #[serde(default)]
+    pub chroma: Option<ChromaKey>,
     /// Moves over time, sorted. Not empty: these count instead of `place`.
     #[serde(default)]
     pub keys: Vec<PlaceKey>,
@@ -121,6 +140,11 @@ pub struct Clip {
     /// `source_in`, 0 holds one picture and is silent.
     #[serde(default = "one")]
     pub speed: Rational,
+    /// Speed that changes evenly from point to point; outside them it holds.
+    /// Empty: `speed` counts. Otherwise `speed` is only the average the ramp
+    /// was made with.
+    #[serde(default)]
+    pub speed_keys: Vec<SpeedKey>,
     /// Blend from the clip that ends where this one starts, over this long.
     #[serde(default = "zero")]
     pub dissolve: Time,
@@ -141,6 +165,121 @@ fn yes() -> bool {
     true
 }
 
+/// Ramps are summed in whole parts of this size, which holds a frame of every
+/// common rate and a sample of every common sound rate exactly. Exact
+/// fractions would outgrow 64 bits after a few cuts.
+const FLICK: i64 = 705_600_000;
+const SPEED_STEP: i128 = 1_000_000;
+
+fn whole(v: Rational, step: i128) -> i128 {
+    let (n, d) = (v.num() as i128 * step, v.den() as i128);
+    (2 * n.abs() + d) / (2 * d) * n.signum()
+}
+
+/// Source time played `t` after the start of a clip (or piece of one).
+pub fn ramp_offset(keys: &[SpeedKey], constant: Rational, t: Time) -> Time {
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
+        return t.mul(constant);
+    };
+    let at = |k: &SpeedKey| (whole(k.time, FLICK as i128), whole(k.speed, SPEED_STEP));
+    let t = whole(t, FLICK as i128);
+    let (lo, hi) = (t.min(0), t.max(0));
+    let (head, tail) = (at(first), at(last));
+    // rounded towards zero: a cut taken back lands where it was, and a clip
+    // never needs more than its source holds
+    let mut sum = (hi.min(head.0) - lo).max(0) * head.1 / SPEED_STEP
+        + (hi - lo.max(tail.0)).max(0) * tail.1 / SPEED_STEP;
+    for w in keys.windows(2) {
+        let (a, b) = (at(&w[0]), at(&w[1]));
+        let (x, y, span) = (lo.max(a.0), hi.min(b.0), b.0 - a.0);
+        if y > x {
+            let ends = 2 * a.1 * span + (b.1 - a.1) * (x + y - 2 * a.0);
+            sum += (y - x) * ends / (2 * span * SPEED_STEP);
+        }
+    }
+    Rational::new(sum as i64 * if t < 0 { -1 } else { 1 }, FLICK)
+}
+
+/// The same curve for sound, which needs places between samples.
+pub struct Ramp(Vec<(f64, f64)>);
+
+impl Ramp {
+    pub fn new(keys: &[SpeedKey], constant: Rational) -> Self {
+        Ramp(if keys.is_empty() {
+            vec![(0.0, constant.to_f64())]
+        } else {
+            keys.iter().map(|k| (k.time.to_f64(), k.speed.to_f64())).collect()
+        })
+    }
+
+    pub fn speed(&self, t: f64) -> f64 {
+        let k = &self.0;
+        match k.iter().position(|p| p.0 > t) {
+            Some(0) => k[0].1,
+            None => k[k.len() - 1].1,
+            Some(i) => {
+                let (a, b) = (k[i - 1], k[i]);
+                a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0)
+            }
+        }
+    }
+
+    /// Area under the curve from the first point to `t`.
+    fn area(&self, t: f64) -> f64 {
+        let k = &self.0;
+        if t <= k[0].0 {
+            return (t - k[0].0) * k[0].1;
+        }
+        let mut sum = 0.0;
+        for w in k.windows(2).take_while(|w| w[0].0 < t) {
+            let end = t.min(w[1].0);
+            sum += (end - w[0].0) * (w[0].1 + self.speed(end)) / 2.0;
+        }
+        let last = k[k.len() - 1];
+        sum + (t - last.0).max(0.0) * last.1
+    }
+
+    pub fn offset(&self, t: f64) -> f64 {
+        self.area(t) - self.area(0.0)
+    }
+
+    /// When the source is `offset` further on; the reverse of `offset`. Only
+    /// for speeds above 0.
+    pub fn time_at(&self, offset: f64) -> f64 {
+        let k = &self.0;
+        let want = offset + self.area(0.0);
+        if want <= 0.0 {
+            return k[0].0 + want / k[0].1;
+        }
+        let mut left = want;
+        for w in k.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let part = (b.0 - a.0) * (a.1 + b.1) / 2.0;
+            if left <= part {
+                let slope = (b.1 - a.1) / (b.0 - a.0);
+                return a.0 + 2.0 * left / (a.1 + (a.1 * a.1 + 2.0 * slope * left).max(0.0).sqrt());
+            }
+            left -= part;
+        }
+        let last = k[k.len() - 1];
+        last.0 + left / last.1
+    }
+}
+
+/// Keys counted from `d` later on.
+pub fn shift_speed_keys(keys: &[SpeedKey], d: Time) -> Vec<SpeedKey> {
+    keys.iter().map(|k| SpeedKey { time: k.time - d, ..*k }).collect()
+}
+
+/// Between 10 and 1000 %.
+pub fn speed_allowed(v: Rational) -> bool {
+    v >= Rational::new(1, 10) && v <= Rational::int(10)
+}
+
+pub fn speed_keys_valid(keys: &[SpeedKey]) -> bool {
+    keys.iter().all(|k| speed_allowed(k.speed)) && keys.windows(2).all(|w| w[0].time < w[1].time)
+}
+
 impl Clip {
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
@@ -154,13 +293,17 @@ impl Clip {
     }
     /// Map a sequence time inside this clip to source time.
     pub fn to_source(&self, t: Time) -> Time {
-        self.source_in + (t - self.start).mul(self.speed)
+        self.source_in + ramp_offset(&self.speed_keys, self.speed, t - self.start)
+    }
+    pub fn ramp(&self) -> Ramp {
+        Ramp::new(&self.speed_keys, self.speed)
     }
     /// Take `d` off the front, or put it back when negative. The clip's end
     /// stays where it is in the source; `start` is up to the caller.
     pub fn cut_front(&mut self, d: Time) {
-        self.source_in = self.source_in + d.mul(self.speed);
+        self.source_in = self.to_source(self.start + d);
         self.duration = self.duration - d;
+        self.speed_keys = shift_speed_keys(&self.speed_keys, d);
         for k in self.keys.iter_mut() {
             k.time = k.time - d;
         }
@@ -227,6 +370,37 @@ pub enum TextStyle {
     Title,
     /// a name, with what is on the next lines smaller
     LowerThird,
+    /// bars from lines like `Jakarta: 45`; see `motion::chart`
+    Chart,
+    /// a large number, with what it counts on the next lines
+    Counter,
+}
+
+/// How a text comes in; see `motion` for which one suits which style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    #[default]
+    None,
+    Fade,
+    /// line by line from below
+    Rise,
+    /// from the left, the panel first
+    Slide,
+    /// letter by letter
+    Type,
+    /// word by word
+    Words,
+    /// all there, the word being said in the accent colour
+    Highlight,
+    /// bars grow, numbers count up
+    Grow,
+}
+
+pub const ACCENT: [u8; 3] = [0xf2, 0xb2, 0x33];
+
+fn accent() -> [u8; 3] {
+    ACCENT
 }
 
 /// Text on the timeline.
@@ -237,6 +411,18 @@ pub struct Subtitle {
     pub text: String,
     #[serde(default)]
     pub style: TextStyle,
+    #[serde(default)]
+    pub motion: Motion,
+    /// Colour of bars and of the word being said.
+    #[serde(default = "accent")]
+    pub accent: [u8; 3],
+}
+
+impl Subtitle {
+    /// A text that stands still.
+    pub fn still(range: TimeRange, text: String, style: TextStyle) -> Self {
+        Subtitle { id: new_id(), range, text, style, motion: Motion::None, accent: ACCENT }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +467,15 @@ pub struct RundownItem {
 /// What is said in a recording, with source times.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptLine {
+    pub range: TimeRange,
+    pub text: String,
+    /// Each word with its own time; empty when the source had only lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<Word>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Word {
     pub range: TimeRange,
     pub text: String,
 }

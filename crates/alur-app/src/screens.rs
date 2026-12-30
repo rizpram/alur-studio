@@ -1,8 +1,8 @@
 //! Commands behind the Story, Multicam, Color and Mix screens.
 
 use crate::*;
-use alur_core::look::{place_at, Grade, Master, Place, TrackFx};
-use alur_core::text;
+use alur_core::look::{place_at, ChromaKey, Grade, Master, Place, TrackFx};
+use alur_core::{motion, text};
 use alur_media::export::{self, MediaRef};
 use alur_media::loudness::Loudness;
 use alur_media::lut::Cube;
@@ -67,6 +67,7 @@ pub fn extend(st: &AppState, s: &Session, seq: &Sequence, v: &mut Value) {
             json!({ "id": g.id, "name": g.name, "master": g.master_audio, "members": members })
         })
         .collect::<Vec<_>>());
+    v["transcribing"] = json!(*st.transcribing.lock().unwrap());
     v["exports"] = st.exports.lock().unwrap().json();
 }
 
@@ -171,6 +172,12 @@ pub fn import_lut(app: tauri::AppHandle, st: S, path: String) -> Result<Value, S
 }
 
 #[tauri::command]
+pub fn set_chroma(app: tauri::AppHandle, clip_id: Id, key: Option<ChromaKey>) -> Result<Value, String> {
+    let label = if key.is_some() { "Chroma key" } else { "Hapus chroma key" };
+    commit(&app, label, vec![Command::SetChromaKey { clip_id, key }])
+}
+
+#[tauri::command]
 pub fn set_grade(app: tauri::AppHandle, clip_id: Id, grade: Option<Grade>) -> Result<Value, String> {
     let label = if grade.is_some() {
         "Koreksi warna"
@@ -209,8 +216,11 @@ pub fn copy_attributes(
         let seq = s.editor.sequence(s.seq).ok_or(NO_PROJECT)?;
         let src = seq.clip(from).ok_or("Klip asal sudah tidak ada")?;
         if src.kind == StreamKind::Video {
-            let spot = src.place;
+            let (spot, key) = (src.place, src.chroma);
             for id in &to {
+                if seq.clip(*id).is_some_and(|c| c.nested.is_none()) {
+                    commands.push(Command::SetChromaKey { clip_id: *id, key });
+                }
                 commands.push(Command::SetClipPlace { clip_id: *id, place: spot, at: None });
                 if !src.keys.is_empty() {
                     commands.push(Command::SetPlaceKeys { clip_id: *id, keys: src.keys.clone(), linear: src.keys_linear });
@@ -260,6 +270,16 @@ pub fn set_speed(app: tauri::AppHandle, clip_id: Id, percent: f64, reverse: bool
     commit(&app, "Ubah kecepatan", vec![Command::SetClipSpeed { clip_id, speed, ripple: true }])
 }
 
+/// Let the speed change evenly from the first to the last frame of a clip.
+#[tauri::command]
+pub fn set_speed_ramp(app: tauri::AppHandle, clip_id: Id, from: f64, to: f64) -> Result<Value, String> {
+    if [from, to].iter().any(|p| !(10.0..=1000.0).contains(p)) {
+        return Err("Kecepatan harus antara 10 dan 1000 persen.".into());
+    }
+    let speed = |p: f64| Rational::new((p * 10.0).round() as i64, 1000);
+    commit(&app, "Ubah kecepatan bertahap", vec![Command::SetClipSpeedRamp { clip_id, from: speed(from), to: speed(to), ripple: true }])
+}
+
 /// Insert the picture under the playhead as a still of `frames` frames;
 /// everything after it moves back and stays in sync.
 #[tauri::command]
@@ -294,6 +314,7 @@ pub fn freeze_frame(app: tauri::AppHandle, st: S, clip_id: Id, at: i64, frames: 
             Command::ShiftSource { clip_id: id, delta: source },
             Command::SetClipGrade { clip_id: id, grade: c.grade.clone() },
             Command::SetClipPlace { clip_id: id, place, at: None },
+            Command::SetChromaKey { clip_id: id, key: c.chroma },
         ]
     };
     commit(&app, "Tahan gambar", commands)
@@ -807,7 +828,7 @@ pub fn import_transcript(
     Ok(snapshot(&st))
 }
 
-/// Every transcript, in seconds of its source.
+/// Every transcript, in seconds of its source: start, end, text, words.
 #[tauri::command]
 pub fn get_transcript(st: S) -> Result<Value, String> {
     let g = st.session.lock().unwrap();
@@ -820,7 +841,10 @@ pub fn get_transcript(st: S) -> Result<Value, String> {
             json!(a
                 .transcript
                 .iter()
-                .map(|l| json!([l.range.start.to_f64(), l.range.end().to_f64(), l.text]))
+                .map(|l| {
+                    let words: Vec<_> = l.words.iter().map(|w| (w.range.start.to_f64(), w.range.end().to_f64(), &w.text)).collect();
+                    json!([l.range.start.to_f64(), l.range.end().to_f64(), l.text, words])
+                })
                 .collect::<Vec<_>>())
         ))
         .collect::<serde_json::Map<_, _>>()))
@@ -919,82 +943,6 @@ pub fn add_quote(
     commit(&app, "Tambah kutipan", cmds)
 }
 
-/// Quiet stretches of the first audio track, in timeline frames, leaving a
-/// quarter second of air on both sides and anything under a Story Lock.
-#[tauri::command(async)]
-pub fn find_pauses(st: S, min_s: f64) -> Result<Value, String> {
-    let (clips, fps, locks) = {
-        let g = st.session.lock().unwrap();
-        let s = g.as_ref().ok_or(NO_PROJECT)?;
-        let seq = s.editor.sequence(s.seq).unwrap();
-        let t = seq.tracks.iter().find(|t| t.kind == StreamKind::Audio);
-        let clips = t.map(|t| t.clips.clone()).unwrap_or_default();
-        (clips, seq.frame_rate, seq.locks.clone())
-    };
-    let per_s = visuals::PEAKS_PER_SEC as f64;
-    let mut out = vec![];
-    for c in clips.iter().filter(|c| c.nested.is_none() && c.speed > Rational::ZERO) {
-        let r = peaks_response(&st, c.asset_id);
-        if r.status() != 200 {
-            continue;
-        }
-        let p = r.body();
-        let from = (c.source_in.to_f64() * per_s) as usize;
-        let to = (c.source_range().end().to_f64() * per_s) as usize;
-        let p = &p[from.min(p.len())..to.min(p.len())];
-        if p.is_empty() {
-            continue;
-        }
-        // quiet = near this clip's own room tone, and never above -30 dBFS
-        let mut sorted = p.to_vec();
-        sorted.sort_unstable();
-        let floor = sorted[sorted.len() / 10] as f64;
-        let limit = (floor * 2.0 + 1.0).min(8.0);
-        let mut run = None;
-        for i in 0..=p.len() {
-            let quiet = i < p.len() && p[i] as f64 <= limit;
-            match (quiet, run) {
-                (true, None) => run = Some(i),
-                (false, Some(a)) => {
-                    run = None;
-                    let speed = c.speed.to_f64() * per_s;
-                    let (a, b) = (a as f64 / speed + 0.25, i as f64 / speed - 0.25);
-                    if b - a + 0.5 < min_s || b <= a {
-                        continue;
-                    }
-                    let f = |s: f64| time_to_frame(c.start, fps) + (s * fps.to_f64()).round() as i64;
-                    let (x, y) = (f(a), f(b).min(time_to_frame(c.end(), fps)));
-                    let r = TimeRange::from_bounds(frames_to_time(x, fps), frames_to_time(y.max(x + 1), fps));
-                    if y > x && !locks.iter().any(|l| l.range.overlaps(&r)) {
-                        out.push(json!({ "start": x, "end": y }));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(json!(out))
-}
-
-/// Ripple out several ranges as one undo step.
-#[tauri::command]
-pub fn cut_pauses(app: tauri::AppHandle, st: S, ranges: Vec<(i64, i64)>) -> Result<Value, String> {
-    let fps = seq_fps(&st)?;
-    let mut ranges: Vec<_> = ranges.into_iter().filter(|(a, b)| b > a).collect();
-    if ranges.is_empty() {
-        return Err("Pilih minimal satu jeda.".into());
-    }
-    // from the back, so earlier positions stay valid
-    ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
-    let cmds = ranges
-        .into_iter()
-        .map(|(a, b)| Command::RippleDelete {
-            range: TimeRange::from_bounds(frames_to_time(a, fps), frames_to_time(b, fps)),
-        })
-        .collect();
-    commit(&app, "Potong jeda", cmds)
-}
-
 /// Write the rundown parts without footage to a text file.
 #[tauri::command]
 pub fn save_gaps(st: S, folder: String) -> Result<String, String> {
@@ -1031,6 +979,43 @@ fn texts(st: &S) -> Result<Vec<Subtitle>, String> {
     Ok(s.editor.sequence(s.seq).unwrap().subtitles.clone())
 }
 
+/// Charts and counters need numbers they can draw.
+fn check_numbers(text: &str, style: TextStyle) -> Result<(), String> {
+    match style {
+        TextStyle::Chart => match motion::chart(text) {
+            Ok(_) => Ok(()),
+            Err(0) => Err(format!("Grafik butuh 1 sampai {} baris seperti \"Jakarta: 45\".", motion::MAX_ROWS)),
+            Err(n) => Err(format!("Baris {n} belum punya angka. Tulis seperti \"Jakarta: 45\", tanpa angka minus.")),
+        },
+        TextStyle::Counter if motion::Number::read(text.lines().next().unwrap_or("")).is_none() => {
+            Err("Baris pertama harus berisi angka, misalnya \"1.250\" atau \"Rp 40 juta\", tanpa angka minus.".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Give the still texts of the timeline motion, and the story sections
+/// titles. One step in the history.
+#[tauri::command]
+pub fn auto_motion(app: tauri::AppHandle, st: S, moving: bool, titles: bool) -> Result<Value, String> {
+    let made = {
+        let g = st.session.lock().unwrap();
+        let s = g.as_ref().ok_or(NO_PROJECT)?;
+        motion::auto(s.editor.sequence(s.seq).unwrap(), moving, titles)
+    };
+    if made.moved + made.titles == 0 {
+        return Err(match (moving, titles) {
+            (false, false) => "Centang dulu yang mau dibuat.".into(),
+            (true, false) => "Tidak ada teks diam di timeline.".into(),
+            (false, true) => "Tidak ada bagian cerita yang butuh judul. Bagiannya harus punya nama, minimal satu detik, dan belum berjudul di awalnya.".to_string(),
+            _ => "Tidak ada teks diam atau bagian cerita tanpa judul.".into(),
+        });
+    }
+    let mut v = commit(&app, "Animasi otomatis", vec![Command::SetSubtitles { subtitles: made.texts }])?;
+    v["auto_motion"] = json!({ "moved": made.moved, "titles": made.titles });
+    Ok(v)
+}
+
 /// Add a text, change one, or take it away with an empty `text`.
 #[tauri::command]
 pub fn set_text(
@@ -1039,6 +1024,8 @@ pub fn set_text(
     id: Option<Id>,
     text: String,
     style: TextStyle,
+    motion: Motion,
+    accent: [u8; 3],
     start: i64,
     end: i64,
 ) -> Result<Value, String> {
@@ -1049,13 +1036,21 @@ pub fn set_text(
     if start < 0 || end <= start {
         return Err("Akhir teks harus setelah awalnya.".into());
     }
+    if !text.is_empty() {
+        check_numbers(&text, style)?;
+    }
+    // another style may not know the motion that was chosen
+    let motion = match motion {
+        m if style.motions().contains(&m) => m,
+        _ => style.usual_motion(),
+    };
     let fps = seq_fps(&st)?;
     let range = TimeRange::from_bounds(frames_to_time(start, fps), frames_to_time(end, fps));
     let mut subtitles = texts(&st)?;
     let label = match (id, text.is_empty()) {
         (None, true) => return Err("Tulis teksnya dulu.".into()),
         (None, false) => {
-            subtitles.push(Subtitle { id: new_id(), range, text, style });
+            subtitles.push(Subtitle { id: new_id(), range, text, style, motion, accent });
             "Tambah teks"
         }
         (Some(id), true) => {
@@ -1064,7 +1059,7 @@ pub fn set_text(
         }
         (Some(id), false) => {
             let t = subtitles.iter_mut().find(|t| t.id == id).ok_or("Teks itu sudah tidak ada")?;
-            *t = Subtitle { id, range, text, style };
+            *t = Subtitle { id, range, text, style, motion, accent };
             "Ubah teks"
         }
     };
@@ -1079,12 +1074,7 @@ pub fn import_subtitles(app: tauri::AppHandle, st: S, path: String) -> Result<Va
     let read = text::parse_cues(&read_text(&path)?)
         .map_err(|_| "File ini tidak berisi subtitle. Pakai .srt atau .vtt.".to_string())?
         .into_iter()
-        .map(|l| Subtitle {
-            id: new_id(),
-            range: l.range,
-            text: l.text,
-            style: TextStyle::Caption,
-        });
+        .map(|l| Subtitle::still(l.range, l.text, TextStyle::Caption));
     subtitles.extend(read);
     commit(&app, "Impor subtitle", vec![Command::SetSubtitles { subtitles }])
 }

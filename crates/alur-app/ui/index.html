@@ -16,6 +16,7 @@
       <button type="submit">Pilih folder lalu buat proyek</button>
     </form>
     <button type="button" id="open-btn">Buka proyek .alur</button>
+    <button type="button" id="conn-open-start">Koneksi AI</button>
     <p id="start-error" class="error" role="alert" hidden></p>
   </main>
 
@@ -33,6 +34,7 @@
         <button type="button" class="screen-tab" data-ws="deliver" title="Buat file jadi (Ctrl+6)">Deliver</button>
       </nav>
       <span class="save-state" id="save-state" aria-live="polite"></span>
+      <button type="button" id="conn-open" title="Kunci API untuk layanan AI">Koneksi AI</button>
     </header>
 
     <section class="bin" data-only="edit" aria-labelledby="bin-title">
@@ -100,20 +102,31 @@
         </div>
         <div class="row">
           <select id="tr-asset" aria-label="Rekaman untuk transkrip"></select>
+          <button type="button" id="tr-make">Buat transkrip</button>
           <button type="button" id="tr-import">Impor transkrip .srt atau .vtt</button>
         </div>
+        <div id="tr-ask" class="tr-ask" role="group" aria-label="Persetujuan mengirim suara" hidden>
+          <p id="tr-what"></p>
+          <p id="tr-cost" class="muted"></p>
+          <p id="tr-replace">Transkrip yang ada untuk rekaman ini akan diganti.</p>
+          <div class="row"><button type="button" id="tr-send">Kirim suara dan buat transkrip</button><button type="button" id="tr-cancel">Batal</button></div>
+        </div>
+        <div id="tr-state" class="row" hidden><span id="tr-text"></span><button type="button" id="tr-stop">Hentikan</button></div>
       </div>
       <div class="scroll" id="quotes-scroll"><ul id="quote-list" class="plain"></ul><p id="quotes-empty" class="empty"></p></div>
     </section>
     <section class="pauses" data-only="story" aria-labelledby="pauses-title">
-      <div class="panel-head"><h2 id="pauses-title">Jeda panjang</h2></div>
+      <div class="panel-head"><h2 id="pauses-title">Potong otomatis</h2></div>
       <div class="scroll pad stack">
-        <p class="muted">Bagian sunyi di track dialog, diukur di komputer ini. Bagian yang terkunci dilewati.</p>
-        <div class="field"><label for="pause-min">Minimal (dtk)</label><input id="pause-min" type="number" min="0.6" max="10" step="0.1" value="1"></div>
-        <button type="button" id="pause-find">Cari jeda</button>
+        <p id="pause-help" class="muted">Mencari bagian tanpa ucapan di track dialog, dihitung di komputer ini. Tidak ada yang dipotong sebelum kamu memilih.</p>
+        <div class="field"><label for="pause-min">Jeda minimal (dtk)</label><input id="pause-min" type="number" min="0.6" max="10" step="0.1" value="1.5"></div>
+        <div class="field"><label for="pause-keep">Sisakan (dtk)</label><input id="pause-keep" type="number" min="0" max="5" step="0.1" value="0.4"></div>
+        <div class="field"><label for="pause-quiet">Batas sunyi</label><select id="pause-quiet"><option value="6">Hati-hati</option><option value="10" selected>Biasa</option><option value="16">Longgar, ruangan berisik</option></select></div>
+        <button type="button" id="pause-find">Cari bagian tanpa ucapan</button>
         <ul id="pause-list" class="plain"></ul>
         <p id="pause-sum" class="muted" aria-live="polite"></p>
-        <button type="button" id="pause-cut" hidden>Potong jeda terpilih</button>
+        <label id="pause-music" class="check" hidden><input type="checkbox" id="pause-steady" checked> Musik tetap menyambung</label>
+        <div id="pause-do" class="row" hidden><button type="button" id="pause-cut">Potong yang dipilih</button><button type="button" id="pause-split" title="Belah klip di batas tiap bagian tanpa menghapus apa pun">Belah saja</button></div>
       </div>
     </section>
 
@@ -172,6 +185,12 @@
         <dl class="facts wide" id="loud-facts"></dl>
         <label class="field">Target <select id="loud-target"><option value="-14">Web, -14 LUFS</option><option value="-16">Podcast, -16 LUFS</option><option value="-23">Siaran, -23 LUFS</option></select></label>
         <p id="loud-note" class="muted"></p>
+        <div class="auto-mix">
+          <label class="field">Isi <select id="mix-kind"><option value="talk">Ucapan: podcast, wawancara</option><option value="event">Acara: seminar, panggung</option><option value="music">Musik: konser, DJ set</option></select></label>
+          <button type="button" id="mix-auto">Mix otomatis</button>
+          <p id="mix-note" class="muted"></p>
+          <ul id="mix-report" class="plain"></ul>
+        </div>
       </div>
     </section>
     <section class="fx" data-only="mix" aria-labelledby="fx-title">
@@ -227,6 +246,12 @@
         <div id="clip-none">
           <p class="muted">Pilih klip di timeline untuk melihat setelannya.</p>
           <dl class="facts" id="seq-facts"></dl>
+          <h4>Animasi otomatis</h4>
+          <form id="auto-form" class="stack">
+            <label class="check"><input type="checkbox" id="auto-moving" checked> Gerakkan teks yang masih diam</label>
+            <label class="check"><input type="checkbox" id="auto-titles" checked> Judul dari Alur cerita</label>
+            <button type="submit" id="auto-btn">Buat animasi</button>
+          </form>
           <h4>Arsip proyek</h4>
           <p class="muted">Salinan proyek dan media aslinya dalam satu folder, untuk dibuka di komputer lain.</p>
           <form id="archive-form" class="stack">
@@ -239,8 +264,13 @@
           <h3>Teks di gambar</h3>
           <label for="text-body">Isi</label>
           <textarea id="text-body" rows="4" maxlength="500"></textarea>
-          <div class="field"><label for="text-style">Gaya</label><select id="text-style"><option value="title">Judul</option><option value="lower_third">Nama</option><option value="caption">Subtitle</option></select></div>
+          <div class="field"><label for="text-style">Gaya</label><select id="text-style"><option value="title">Judul</option><option value="lower_third">Nama</option><option value="caption">Subtitle</option><option value="chart">Grafik batang</option><option value="counter">Angka berjalan</option></select></div>
           <p id="text-note" class="muted"></p>
+          <h4>Animasi</h4>
+          <div class="field"><label for="text-motion">Cara masuk</label><select id="text-motion"></select></div>
+          <div class="field" id="text-accent-row"><label for="text-accent">Warna</label><input id="text-accent" type="color"></div>
+          <p id="motion-note" class="muted"></p>
+          <button type="button" id="text-play">Putar dari awal teks</button>
           <h4>Waktu</h4>
           <dl class="facts" id="text-facts"></dl>
           <div class="field"><label for="text-len">Lama (dtk)</label><input id="text-len" type="number" min="0.1" step="0.1"></div>
@@ -279,11 +309,20 @@
             <div class="field" id="key-ease"><label for="key-linear">Gerak</label><select id="key-linear" title="Halus: mulai dan berhenti perlahan. Rata: kecepatan tetap."><option value="">Halus</option><option value="1">Rata</option></select></div>
             <p id="key-note" class="muted"></p>
             <button type="button" id="pl-reset">Kembali memenuhi bingkai</button>
+            <div id="chroma-block">
+              <h4>Chroma key</h4>
+              <label class="check"><input type="checkbox" id="chroma-on"> Buang warna latar dari klip ini</label>
+              <div class="field"><label for="chroma-color">Warna yang dibuang</label><input id="chroma-color" type="color" value="#3ca046"></div>
+              <div class="field two"><label for="chroma-similarity">Kemiripan, tepi halus (%)</label><input id="chroma-similarity" type="number" min="0" max="100" step="1" aria-label="Kemiripan warna (%)"><input id="chroma-smoothness" type="number" min="0" max="100" step="1" aria-label="Tepi halus (%)"></div>
+              <p id="chroma-note" class="muted"></p>
+            </div>
           </div>
           <div id="speed-block">
             <h4>Kecepatan</h4>
-            <div class="field"><label for="speed">Kecepatan (%)</label><input id="speed" type="number" min="10" max="1000" step="5"></div>
-            <label class="check"><input type="checkbox" id="speed-back"> Putar mundur</label>
+            <label class="check"><input type="checkbox" id="ramp-on"> Berubah bertahap di dalam klip</label>
+            <div class="field two" id="ramp-row" hidden><label for="ramp-from">Awal, akhir (%)</label><input id="ramp-from" type="number" min="10" max="1000" step="5" aria-label="Kecepatan awal (%)"><input id="ramp-to" type="number" min="10" max="1000" step="5" aria-label="Kecepatan akhir (%)"></div>
+            <div class="field" id="speed-row"><label for="speed">Kecepatan (%)</label><input id="speed" type="number" min="10" max="1000" step="5"></div>
+            <label class="check" id="speed-back-row"><input type="checkbox" id="speed-back"> Putar mundur</label>
             <button type="button" id="freeze-btn" title="Sisipkan gambar di playhead sebagai gambar diam selama dua detik">Tahan gambar 2 detik</button>
             <p id="speed-note" class="muted"></p>
           </div>
@@ -303,7 +342,7 @@
             </form>
             <button type="button" id="compound-btn">Jadikan compound</button>
             <button type="button" id="expand-btn" hidden>Buka compound</button>
-            <button type="button" id="copy-attr" title="Volume dan fade untuk klip suara, posisi dan koreksi warna untuk klip gambar">Salin setelan</button>
+            <button type="button" id="copy-attr" title="Volume dan fade untuk klip suara, posisi, koreksi warna, dan chroma key untuk klip gambar">Salin setelan</button>
             <button type="button" id="paste-attr">Tempel setelan</button>
             <button type="button" id="lock-btn">Kunci dari Alur AI</button>
             <button type="button" id="del-clip-btn" title="Hapus tanpa merapatkan (Delete)">Hapus klip</button>
@@ -382,6 +421,7 @@
 
     <footer class="status">
       <span id="status-proxy"></span>
+      <span id="status-tr" hidden></span>
       <span id="status-missing" class="error" hidden></span>
       <button type="button" id="relink-btn" class="link" hidden>Cari file</button>
       <span id="status-work" hidden></span>
@@ -391,6 +431,25 @@
 
     <p id="toast" class="toast" role="alert" hidden></p>
   </div>
+
+  <dialog id="conn-dialog" class="dialog" aria-labelledby="conn-title">
+    <header><h2 id="conn-title">Koneksi AI</h2><button type="button" id="conn-close">Tutup</button></header>
+    <div>
+      <p id="conn-kept" class="muted"></p>
+      <p id="conn-empty" hidden>Belum ada koneksi. Tanpa koneksi, semua alat edit tetap bisa dipakai.</p>
+      <ul id="conn-list" class="plain"></ul>
+      <p id="conn-msg" role="status"></p>
+      <form id="conn-form" class="inline-form edge">
+        <h3 id="conn-form-title"></h3>
+        <label for="conn-name">Nama</label><input id="conn-name" autocomplete="off" maxlength="60" placeholder="Misalnya: Gemini kantor" required>
+        <label for="conn-provider">Layanan</label>
+        <select id="conn-provider"><option value="gemini">Google Gemini</option><option value="other">Layanan lain (disimpan saja)</option></select>
+        <p id="conn-provider-note" class="muted"></p>
+        <label for="conn-key">Kunci API</label><input id="conn-key" type="password" autocomplete="off" spellcheck="false">
+        <div class="row"><button type="submit">Simpan koneksi</button><button type="button" id="conn-cancel" hidden>Batal mengubah</button></div>
+      </form>
+    </div>
+  </dialog>
 
   <script src="selftest.js"></script>
   <script src="state.js"></script>
@@ -403,6 +462,7 @@
   <script src="deliver.js"></script>
   <script src="multicam.js"></script>
   <script src="story.js"></script>
+  <script src="connections.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

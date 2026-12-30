@@ -142,7 +142,7 @@ pub fn deliver_checks(st: S, from: i64, to: i64, specs: Vec<Spec>) -> Result<Val
     let g = st.session.lock().unwrap();
     let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
     let seq = s.editor.sequence(s.seq).unwrap();
-    let p = render::plan(seq);
+    let p = render::plan_in(seq, &s.editor.project.assets);
     let fps = p.frame_rate;
     let mut out: Vec<Value> = vec![];
     let mut add = |level: &str, text: String, go: Option<&str>, at: Option<i64>| {
@@ -247,7 +247,7 @@ pub fn queue_exports(app: tauri::AppHandle, st: S, specs: Vec<Spec>) -> Result<V
         let g = st.session.lock().unwrap();
         let s = g.as_ref().ok_or("Tidak ada proyek yang terbuka")?;
         let seq = s.editor.sequence(s.seq).unwrap().clone();
-        let plan = render::plan(&seq);
+        let plan = render::plan_in(&seq, &s.editor.project.assets);
         (Arc::new(seq), Arc::new(plan), screens::lut_dir(&s.path))
     };
     let media = screens::plan_media(&st, &plan)

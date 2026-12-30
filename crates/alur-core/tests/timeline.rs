@@ -39,6 +39,7 @@ fn asset(name: &str, secs: i64) -> Asset {
                 vfr_suspected: false,
                 rotation_deg: 0,
                 color: None,
+                alpha: false,
             },
             MediaStream {
                 index: 1,
@@ -53,6 +54,7 @@ fn asset(name: &str, secs: i64) -> Asset {
                 vfr_suspected: false,
                 rotation_deg: 0,
                 color: None,
+                alpha: false,
             },
         ],
         proxies: vec![],
@@ -1308,9 +1310,11 @@ fn nesting_rejects_duplicates_and_cycles() {
         fade_out: Rational::ZERO,
         grade: None,
         place: None,
+        chroma: None,
         keys: vec![],
         keys_linear: false,
         speed: Rational::int(1),
+        speed_keys: vec![],
         dissolve: Rational::ZERO,
         multicam: None,
     };
@@ -1597,10 +1601,10 @@ fn old_projects_read_their_subtitles_and_text_reaches_the_plan() {
     let mut fx = fixture();
     let range = TimeRange::from_bounds(Rational::int(1), Rational::int(3));
     let style = |text: &str| serde_json::from_str::<Subtitle>(text).map(|s| s.style);
-    let mut json = serde_json::to_value(Subtitle { id: new_id(), range, text: "Halo".into(), style: TextStyle::Title }).unwrap();
+    let mut json = serde_json::to_value(Subtitle::still(range, "Halo".into(), TextStyle::Title)).unwrap();
     json.as_object_mut().unwrap().remove("style");
     assert_eq!(style(&json.to_string()).unwrap(), TextStyle::Caption);
-    let t = Subtitle { id: new_id(), range, text: "Judul".into(), style: TextStyle::Title };
+    let t = Subtitle::still(range, "Judul".into(), TextStyle::Title);
     fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SetSubtitles { subtitles: vec![t] }])).unwrap();
     let plan = render::plan(fx.ed.sequence(fx.seq).unwrap());
     assert_eq!((plan.texts[0].start_frame, plan.texts[0].end_frame, plan.texts[0].style), (25, 75, TextStyle::Title));
@@ -1650,12 +1654,93 @@ fn moves_stay_with_the_picture_through_split_and_trim() {
 }
 
 #[test]
+fn chroma_key_is_per_picture_clip_and_reaches_the_render_plan() {
+    use alur_core::look::ChromaKey;
+    let mut fx = fixture();
+    let (v, a) = place_main(&mut fx);
+    let seq_id = fx.seq;
+    let key = ChromaKey { color: [0, 255, 0], similarity: 0.3, smoothness: 0.2 };
+    let go = |fx: &mut Fx, c: Command| fx.ed.commit(tx(seq_id, Origin::User, vec![c])).map(|_| ());
+    go(&mut fx, Command::SetChromaKey { clip_id: v, key: Some(key) }).unwrap();
+    let cur = seq(&fx).clone();
+    assert_eq!(cur.clip(v).unwrap().chroma, Some(key));
+    assert_eq!(cur.clip(a).unwrap().chroma, None, "linked sound is untouched");
+    let plan = render::plan(&cur);
+    let layer = plan.video[0].layers.last().unwrap();
+    assert_eq!(layer.chroma, Some(key));
+    assert!(!layer.covers(), "a keyed picture cannot hide what is below it");
+    assert!(go(&mut fx, Command::SetChromaKey { clip_id: a, key: Some(key) }).is_err());
+    assert!(go(&mut fx, Command::SetChromaKey {
+        clip_id: v,
+        key: Some(ChromaKey { similarity: 1.5, ..key }),
+    }).is_err());
+    go(&mut fx, Command::SetChromaKey { clip_id: v, key: None }).unwrap();
+    assert_eq!(seq(&fx).clip(v).unwrap().chroma, None);
+}
+
+#[test]
+fn a_key_stays_with_its_own_clip() {
+    use alur_core::look::{ChromaKey, Grade};
+    let mut fx = fixture();
+    let (v, _) = place_main(&mut fx);
+    let q = fx.seq;
+    let go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(q, Origin::User, c)).map(|_| ()).unwrap();
+    let key = Some(ChromaKey::default());
+    let clips = |fx: &Fx| seq(fx).track(fx.v1).unwrap().clips.clone();
+    // copying a correction neither adds nor removes a key, also on a compound
+    go(&mut fx, vec![Command::Blade { track_ids: None, at: s(10) }]);
+    let second = clips(&fx)[1].id;
+    let look = Grade { exposure: 1.0, ..Grade::default() };
+    go(&mut fx, vec![
+        Command::SetChromaKey { clip_id: v, key },
+        Command::SetClipGrade { clip_id: v, grade: Some(look) },
+        Command::CopyAttributes { from: v, to: vec![second] },
+    ]);
+    assert!(clips(&fx)[1].grade.is_some() && clips(&fx)[1].chroma.is_none());
+    go(&mut fx, vec![Command::CopyAttributes { from: second, to: vec![v] }]);
+    assert_eq!(clips(&fx)[0].chroma, key);
+    go(&mut fx, vec![Command::CompoundClip { clip_id: second, compound_id: new_id(), name: "x".into() }]);
+    let compound = clips(&fx)[1].id;
+    go(&mut fx, vec![Command::CopyAttributes { from: v, to: vec![compound] }]);
+    assert_eq!(clips(&fx)[1].chroma, None);
+
+    // switching a keyed part back to the first camera does not spread the key
+    let mut fx = fixture();
+    let (v, _) = place_main(&mut fx);
+    let q = fx.seq;
+    let go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(q, Origin::User, c)).map(|_| ()).unwrap();
+    let angle = |fx: &Fx, cam| Command::SelectAngle {
+        track_id: fx.v1,
+        range: TimeRange::from_bounds(s(5), s(12)),
+        sync_group: fx.group,
+        angle_asset: cam,
+    };
+    let mark = Command::SetMulticam { clip_id: v, sync_group: Some(fx.group) };
+    let to_b = angle(&fx, fx.cam_b);
+    go(&mut fx, vec![mark, to_b]);
+    let mid = clips(&fx)[1].id;
+    let to_a = angle(&fx, fx.cam_a);
+    go(&mut fx, vec![Command::SetChromaKey { clip_id: mid, key }, to_a]);
+    let got: Vec<_> = clips(&fx).iter().map(|c| (c.start, c.duration, c.chroma.is_some())).collect();
+    assert_eq!(got, [(s(0), s(5), false), (s(5), s(7), true), (s(12), s(8), false)]);
+}
+
+#[test]
+fn projects_without_a_key_still_open() {
+    let mut fx = fixture();
+    let (v, _) = place_main(&mut fx);
+    let mut json = serde_json::to_value(seq(&fx).clip(v).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("chroma").is_some());
+    assert_eq!(serde_json::from_value::<Clip>(json).unwrap().chroma, None);
+}
+
+#[test]
 fn speed_keeps_the_source_part_and_ripples_the_rest() {
     let mut fx = fixture();
     let (v, a) = place_main(&mut fx);
     let id = |fx: &Fx| fx.ed.sequence(fx.seq).unwrap().clone();
     let seq = fx.seq;
-    let mut go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(seq, Origin::User, c)).map(|_| ());
+    let go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(seq, Origin::User, c)).map(|_| ());
     let whole = id(&fx).clip(v).unwrap().clone();
     go(&mut fx, vec![Command::Blade { at: whole.start + s(4), track_ids: None }]).unwrap();
     let part = id(&fx).clip(v).unwrap().source_range();
@@ -1692,4 +1777,167 @@ fn speed_keeps_the_source_part_and_ripples_the_rest() {
     let p = render::plan(&id(&fx));
     assert!(p.audio.iter().all(|x| x.start >= c.end()));
     assert!(go(&mut fx, vec![speed(20, 1)]).is_err());
+}
+
+#[test]
+fn a_ramp_keeps_picture_and_sound_together_through_cuts() {
+    let mut fx = fixture();
+    let (v, a) = place_main(&mut fx);
+    let q = fx.seq;
+    let go = |fx: &mut Fx, c: Vec<Command>| fx.ed.commit(tx(q, Origin::User, c)).map(|_| ());
+    go(&mut fx, vec![Command::Blade { at: s(4), track_ids: None }]).unwrap();
+    let part = seq(&fx).clip(v).unwrap().source_range();
+    let ramp = |id, from: Rational, to: Rational| Command::SetClipSpeedRamp { clip_id: id, from, to, ripple: true };
+    go(&mut fx, vec![ramp(v, r(1, 2), s(2))]).unwrap();
+    let (c, d) = (seq(&fx).clip(v).unwrap().clone(), seq(&fx).clip(a).unwrap().clone());
+    // four seconds at 125 % on average
+    assert_eq!((c.duration, c.source_range()), (f(80), part));
+    assert_eq!((d.duration, &d.speed_keys), (c.duration, &c.speed_keys));
+    assert_eq!(c.to_source(c.start + f(40)), part.start + r(7, 5));
+    let track = |fx: &Fx, id| seq(fx).track(id).unwrap().clips.clone();
+    assert_eq!(track(&fx, fx.v1)[1].start, c.end(), "the rest moves along");
+    let ramp_f = c.ramp();
+    for k in 0..=80 {
+        let t = k as f64 / 25.0;
+        let exact = (c.to_source(c.start + f(k)) - c.source_in).to_f64();
+        assert!((ramp_f.offset(t) - exact).abs() < 1e-7 && (ramp_f.time_at(exact) - t).abs() < 1e-6, "{k}");
+    }
+
+    let shown = |fx: &Fx| -> Vec<Rational> {
+        let p = render::plan(seq(fx));
+        (0..80)
+            .map(|k| {
+                let g = p.video.iter().find(|g| k >= g.start_frame && k < g.start_frame + g.frames).unwrap();
+                g.layers[0].source_time(k - g.start_frame, p.frame_rate)
+            })
+            .collect()
+    };
+    let whole = shown(&fx);
+    assert!(whole.windows(2).all(|w| w[1] > w[0]));
+    for at in [20, 33, 71] {
+        go(&mut fx, vec![Command::Blade { at: f(at), track_ids: None }]).unwrap();
+    }
+    for (x, y) in whole.iter().zip(shown(&fx)) {
+        assert!((*x - y).to_f64().abs() < 1e-7, "cutting moved the picture: {x} {y}");
+    }
+    let p = render::plan(seq(&fx));
+    assert!(p.audio[..4].iter().skip(1).all(|x| x.joined_in), "no click where a ramp is cut");
+
+    // an edge taken off and put back
+    let before = track(&fx, fx.v1)[0].clone();
+    let trim = |n: i64| Command::Trim { clip_id: v, edge: Edge::In, delta: f(n), ripple: false };
+    go(&mut fx, vec![trim(7)]).unwrap();
+    go(&mut fx, vec![trim(-7)]).unwrap();
+    assert_eq!(track(&fx, fx.v1)[0], before);
+
+    // one speed again
+    go(&mut fx, vec![Command::SetClipSpeed { clip_id: v, speed: s(1), ripple: true }]).unwrap();
+    assert!(seq(&fx).clip(v).unwrap().speed_keys.is_empty() && seq(&fx).clip(a).unwrap().speed_keys.is_empty());
+    assert!(go(&mut fx, vec![ramp(v, r(1, 20), s(1))]).is_err());
+}
+
+#[test]
+fn a_ramp_needs_linked_clips_of_one_length_and_old_projects_have_none() {
+    let mut fx = fixture();
+    let (v, a) = place_main(&mut fx);
+    let q = fx.seq;
+    let mut json = serde_json::to_value(seq(&fx).clip(v).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("speed_keys").is_some());
+    assert!(serde_json::from_value::<Clip>(json).unwrap().speed_keys.is_empty());
+    let mut one = seq(&fx).clone();
+    let ti = one.find_clip(a).unwrap().0;
+    one.tracks[ti].clips[0].duration = s(10);
+    let ramp = Command::SetClipSpeedRamp { clip_id: v, from: s(1), to: s(2), ripple: true };
+    let ctx = Ctx { assets: &fx.ed.project.assets, sync_groups: &fx.ed.project.sync_groups };
+    assert!(matches!(apply(&mut one, &ctx, &ramp, Origin::User), Err(EditError::LinkedLengths)));
+
+    // cut and ramped over and over: exact fractions would overflow here
+    let mut x = 7u64;
+    let mut next = |n: u64| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (x >> 33) % n };
+    for _ in 0..150 {
+        let clips = seq(&fx).track(fx.v1).unwrap().clips.clone();
+        let c = &clips[next(clips.len() as u64) as usize];
+        let n = time_to_frame(c.duration, s(25));
+        if n > 4 {
+            let at = c.start + f(1 + next(n as u64 - 2) as i64);
+            fx.ed.commit(tx(q, Origin::User, vec![Command::Blade { at, track_ids: None }])).unwrap();
+        }
+        let speed = |v: u64| Rational::new(100 + v as i64, 1000);
+        let cmd = Command::SetClipSpeedRamp { clip_id: c.id, from: speed(next(3000)), to: speed(next(3000)), ripple: true };
+        fx.ed.commit(tx(q, Origin::User, vec![cmd])).unwrap();
+        for (p, w) in seq(&fx).track(fx.v1).unwrap().clips.iter().zip(&seq(&fx).track(fx.a1).unwrap().clips) {
+            assert_eq!((p.range(), &p.speed_keys), (w.range(), &w.speed_keys));
+        }
+        render::plan(seq(&fx));
+    }
+    let mut ids: Vec<Id> = seq(&fx).tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+    let n = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert!(n > 50 && ids.len() == n, "every piece is its own clip");
+}
+
+#[test]
+fn automatic_motion_moves_still_texts_and_titles_the_sections_in_one_step() {
+    use alur_core::motion::auto;
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let range = |a, b| TimeRange::from_bounds(Rational::int(a), Rational::int(b));
+    let kept = Subtitle { motion: Motion::Type, ..Subtitle::still(range(4, 6), "Dipilih sendiri".into(), TextStyle::Title) };
+    let said = Subtitle::still(range(0, 2), "Halo semua".into(), TextStyle::Caption);
+    let beat = |t: i64, title: &str| Command::AddStoryBeat { beat_id: new_id(), time: Rational::int(t), title: title.into() };
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![beat(0, "Pembuka"), beat(4, "Isi"), Command::SetSubtitles { subtitles: vec![said, kept.clone()] }])).unwrap();
+    let seq = fx.ed.sequence(fx.seq).unwrap();
+    let a = auto(seq, true, true);
+    assert_eq!((a.moved, a.titles, a.texts.len()), (1, 1, 3));
+    assert!(a.texts.iter().any(|t| t.text == "Pembuka" && t.motion == Motion::Rise && t.range == range(0, 3)));
+    assert!(a.texts.contains(&kept) && a.texts.iter().any(|t| t.motion == Motion::Highlight));
+    let before = seq.subtitles.clone();
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![Command::SetSubtitles { subtitles: a.texts }])).unwrap();
+    let again = auto(fx.ed.sequence(fx.seq).unwrap(), true, true);
+    assert_eq!((again.moved, again.titles), (0, 0));
+    fx.ed.undo().unwrap();
+    assert_eq!(fx.ed.sequence(fx.seq).unwrap().subtitles, before);
+}
+
+#[test]
+fn pauses_come_out_together_and_music_plays_on() {
+    let mut fx = fixture();
+    place_main(&mut fx);
+    let (music, before_len) = (new_id(), seq(&fx).duration());
+    let clip = new_id();
+    let song = *fx.ed.project.assets.keys().next().unwrap();
+    fx.ed
+        .commit(tx(
+            fx.seq,
+            Origin::User,
+            vec![
+                Command::AddTrack { track_id: music, name: "A3 Musik".into(), kind: StreamKind::Audio },
+                Command::PlaceClips {
+                    clips: vec![ClipSpec { clip_id: clip, track_id: music, asset_id: song, kind: StreamKind::Audio, source_in: s(0) }],
+                    at: s(0),
+                    duration: s(10),
+                    mode: PlaceMode::Overwrite,
+                },
+                Command::SetClipFades { clip_id: clip, fade_in: s(0), fade_out: s(2) },
+            ],
+        ))
+        .unwrap();
+    let before = seq(&fx).clone();
+    let ranges = vec![TimeRange::new(s(5), s(1)), TimeRange::new(s(2), s(1))];
+    let cut = |ranges, steady| Command::CutRanges { ranges, steady };
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![cut(ranges.clone(), vec![music])])).unwrap();
+    let after = seq(&fx);
+    let m = &after.track(music).unwrap().clips;
+    assert_eq!((m.len(), m[0].source_in, m[0].duration, m[0].fade_out), (1, s(0), s(8), s(2)));
+    let spoken = after.tracks.iter().find(|t| t.id != music && !t.clips.is_empty()).unwrap();
+    assert!(spoken.clips.len() >= 3, "the speech itself is cut");
+    assert_eq!(after.duration(), before_len.max(s(10)) - s(2));
+    fx.ed.undo().unwrap();
+    assert!(same_content(seq(&fx), &before));
+    // without it the music is cut like everything else
+    fx.ed.commit(tx(fx.seq, Origin::User, vec![cut(ranges, vec![])])).unwrap();
+    assert_eq!(seq(&fx).track(music).unwrap().clips.len(), 3);
+    let overlapping = vec![TimeRange::new(s(1), s(2)), TimeRange::new(s(2), s(2))];
+    assert!(fx.ed.commit(tx(fx.seq, Origin::User, vec![cut(overlapping, vec![])])).is_err());
 }

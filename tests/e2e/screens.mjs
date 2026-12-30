@@ -17,6 +17,8 @@ const put = (name, text) => { const p = path.join(OUT, name); fs.writeFileSync(p
 const script = put('naskah.md', '# Pembuka (5 detik)\nSalam dan topik\n# Cerita utama (6 detik)\n# Penutup\n');
 const srt = put('recorder.srt', '1\n00:00:02,000 --> 00:00:05,000\nSelamat pagi dari pelabuhan\n\n2\n00:00:10,000 --> 00:00:14,000\nNelayan berangkat sebelum subuh\n\n3\n00:00:20,000 --> 00:00:23,000\nHarga ikan turun lagi\n');
 const subs = put('subtitle.srt', '1\n00:00:01,000 --> 00:00:03,000\nPelabuhan pagi hari\n');
+const overlayFile = path.join(OUT, 'lapisan.mov');
+execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black@0:s=1280x720:r=25:d=2,format=rgba,drawbox=x=480:y=260:w=320:h=200:color=red@1:t=fill:replace=1', '-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', overlayFile]);
 let cube = 'LUT_3D_SIZE 2\n';
 for (let i = 0; i < 8; i += 1) cube += `${1 - (i & 1)} ${1 - ((i >> 1) & 1)} ${1 - ((i >> 2) & 1)}\n`;
 const lut = put('Balik.cube', cube);
@@ -101,10 +103,10 @@ try {
   await fill('#find-text', 'nelayan'); await sleep(300);
   record('Transcript search finds the spoken word', (await b.$$('#quote-list .quote')).length === 1 && (await text('#quote-list')).includes('Nelayan berangkat'));
   await fill('#find-text', 'selamat'); await sleep(200);
-  await click('#quote-list .quote > button'); await sleep(500);
+  await click('#quote-list .quote .acts button'); await sleep(500);
   await fill('#find-text', 'nelayan');
   await b.execute(() => { const e = document.getElementById('find-section'); e.value = e.options[1].value; });
-  await click('#quote-list .quote > button'); await sleep(500);
+  await click('#quote-list .quote .acts button'); await sleep(500);
   st = await state();
   record('Quotes land in their sections, back to back', st.story.length === 2 && st.story[0].start === 0 && st.story[1].start === 75 && st.duration_frames === 175, JSON.stringify([st.story.map((x) => x.start), st.duration_frames]));
   await click('#find-toggle'); await sleep(300);
@@ -151,6 +153,14 @@ try {
   await click('#pause-find');
   await until(async () => (await b.$$('#pause-list li')).length > 0, 20000, 'pauses');
   const found = (await b.$$('#pause-list li')).length;
+  // the fixture's made-up voice: no chosen cut may touch it
+  const fps = await b.execute(() => fpsNum()), said = JSON.parse(fs.readFileSync(path.join(FIX, 'fixture.json'), 'utf8')).speech;
+  const chosen = await b.execute(() => pauses.slices.filter((p) => p.on).map((p) => [p.start, p.end]));
+  const heard = chosen.filter(([from, to]) => tr(st, 'A1').clips.some((c) => {
+    const at = (f) => (Math.min(Math.max(f, c.start), c.start + c.frames) - c.start + c.source_in) / fps;
+    return at(to) > at(from) && said.some((x) => at(to) > x.start_s && at(from) < x.end_s);
+  }));
+  record('Chosen cuts touch no speech', chosen.length > 1 && !heard.length, JSON.stringify([chosen, heard]));
   await click('#pause-list li input'); await sleep(200);
   await click('#pause-cut'); await sleep(800);
   st = await state();
@@ -255,6 +265,14 @@ try {
   await click('#mk-invert'); await sleep(300);
   await b.saveScreenshot(path.join(OUT, '6-edit-mask.png'));
   await click('#pl-reset'); await sleep(400);
+  // chroma key control, only on this picture clip
+  await click('#chroma-on'); await sleep(400);
+  const chromaKeyed = (await spot()).chroma;
+  record('Chroma key turns on for this picture clip', !!chromaKeyed && tr(await state(), 'A1').clips.every((c) => !c.chroma), JSON.stringify(chromaKeyed));
+  await fill('#chroma-similarity', '40'); await b.keys('Tab'); await sleep(400);
+  record('Chroma similarity changes and is remembered', Math.abs((await spot()).chroma.similarity - 0.4) < 1e-6, String((await spot()).chroma.similarity));
+  await click('#chroma-on'); await sleep(400);
+  record('Chroma key can be removed again', (await spot()).chroma === null);
   await seekTo(cut.start); await click('#key-btn'); await sleep(400);
   await seekTo(cut.start + 40); await fill('#pl-scale', '50'); await b.keys('Tab'); await sleep(400);
   let keyed = await spot();
@@ -318,6 +336,45 @@ try {
   record('Delete removes the text, the subtitle stays', (await state()).subtitles.length === 1);
   await b.keys(['Control', 'z']); await sleep(400);
   record('Undo brings it back', (await state()).subtitles.length === 2);
+  // moving texts
+  const picked = async (id, v) => { await b.execute((i, x) => { const e = document.getElementById(i); e.value = x; e.dispatchEvent(new Event('change')); }, id, v); await sleep(500); };
+  const shot = async () => { await until(() => b.execute(() => !inflight && pending === null && !draftBusy), 10000, 'picture'); return b.execute(() => { const c = document.getElementById('screen'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) >>> 0; return h; }); };
+  const strapId = words.id;
+  await b.execute((id) => { showTab('clip'); selectText(id); }, strapId);
+  await picked('text-motion', 'slide');
+  await seekTo(61); const early = await shot(); await seekTo(64); const later = await shot();
+  record('Name slides in: the picture differs from frame to frame', (await state()).subtitles.find((t) => t.id === strapId).motion === 'slide' && early !== later);
+  await picked('text-style', 'chart');
+  words = (await state()).subtitles.find((t) => t.id === strapId);
+  record('Changing to a chart gives rows to type over and lets them grow', words.style === 'chart' && words.motion === 'grow' && words.text.includes('Contoh A: 40'), JSON.stringify(words));
+  await b.execute(() => { const e = document.getElementById('text-body'); e.value = 'Penonton\nJakarta: tiga'; e.dispatchEvent(new Event('change')); }); await sleep(400);
+  record('A row without a number is refused with the line that needs one', (await text('#toast')).includes('Baris 2') && (await state()).subtitles.find((t) => t.id === strapId).text === words.text, await text('#toast'));
+  await b.execute(() => { const e = document.getElementById('text-body'); e.value = 'Penonton per kota\nJakarta: 45%\nBandung: 30%\nSurabaya: 25%'; e.dispatchEvent(new Event('change')); }); await sleep(400);
+  await picked('text-accent', '#5aa9e6'); await seekTo(80);
+  await b.saveScreenshot(path.join(OUT, '6-edit-grafik.png'));
+  await b.execute(() => { stop(); select(null); });
+  // a section with a text at its start gets no second one on top of it
+  const chartText = (await state()).subtitles.find((t) => t.id === strapId);
+  await b.execute((t) => call('set_text', { ...t, start: 100, end: 160 }), chartText); await sleep(400);
+  const beforeAuto = (await state()).subtitles;
+  await click('#auto-btn'); await sleep(600);
+  let autoTexts = (await state()).subtitles;
+  record('Automatic motion: every text moves, sections get titles', autoTexts.every((t) => t.motion !== 'none') && autoTexts.length > beforeAuto.length, `${await text('#toast')} ${JSON.stringify(autoTexts.map((t) => [t.style, t.motion, t.text]))}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-animasi-otomatis.png'));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys(['Control', 'z']); await sleep(400);
+  record('One undo takes all of it back', JSON.stringify((await state()).subtitles) === JSON.stringify(beforeAuto));
+  await b.execute((id) => selectText(id), strapId); await b.execute(() => document.getElementById('tl').focus()); await b.keys('Delete'); await sleep(400);
+  // transparent media, as Remotion and HyperFrames write it
+  await next([overlayFile]); await click('#import-btn');
+  await until(async () => (await state()).assets.some((a) => a.name === 'lapisan'), 10000, 'overlay');
+  const layer = (await state()).assets.find((a) => a.name === 'lapisan');
+  record('Transparent video is recognised and gets no proxy', layer.alpha && layer.proxy.state === 'none', JSON.stringify([layer.video, layer.proxy]));
+  await seekTo(10); const under = await mean('#screen');
+  await b.execute((id, v2) => window.__TAURI__.core.invoke('insert_asset', { assetId: id, atFrame: 0, videoTrack: v2, audioTrack: null, overwrite: true }), layer.id, tr(await state(), 'V2').id); await sleep(800);
+  await seekTo(11); const over = await mean('#screen');
+  record('The picture below stays visible around it', over.every((v, i) => Math.abs(v - under[i]) < 45) && String(over) !== String(under) && over.some((v) => v > 20), `${under} -> ${over}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-transparan.png'));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys(['Control', 'z']); await sleep(400);
   // loop In..Out
   await b.execute(() => { markIn = 40; markOut = 70; updateInOut(); setLoop(true); });
   await seekTo(40); await b.keys(' '); await sleep(3500);
@@ -373,6 +430,57 @@ try {
   await go('mix');
   const ring = await b.execute(() => { const f = document.querySelector('.fader'); f.focus({ focusVisible: true }); const s = getComputedStyle(f); return s.outlineStyle + s.outlineWidth; });
   record('Custom fader shows its focus ring', ring === 'solid2px', ring);
+
+  // a speed that changes inside a clip, with its linked sound
+  await go('edit');
+  const rampAt = await b.execute(() => S.tracks.find((t) => t.name.startsWith('V1')).clips.findIndex((c) => c.linked && c.speed === 1 && c.frames > 20));
+  const pair = async () => { const q = await state(), v = tr(q, 'V1').clips[rampAt]; return { v, a: tr(q, 'A1').clips.find((c) => c.link === v.link), next: tr(q, 'V1').clips[rampAt + 1], n: q.duration_frames }; };
+  const flat = await pair();
+  await b.execute((id) => select(id), flat.v.id); await seekTo(flat.v.start + 2);
+  await click('#ramp-on'); await sleep(500);
+  let rp = await pair();
+  record('Ramp starts at the speed the clip has', rp.v.ramp.length === 2 && rp.v.frames === flat.v.frames && (await shown('#ramp-row')) && !(await shown('#speed-row')), JSON.stringify(rp.v.ramp));
+  await fill('#ramp-to', '300'); await b.keys('Tab'); await sleep(600);
+  rp = await pair();
+  record('100% to 300%: half as long, sound and the rest follow', Math.abs(rp.v.frames - flat.v.frames / 2) <= 1 && rp.a.frames === rp.v.frames && JSON.stringify(rp.a.ramp) === JSON.stringify(rp.v.ramp) && (!flat.next || rp.next.start === rp.v.start + rp.v.frames), `${flat.v.frames} -> ${rp.v.frames}, ${await text('#speed-note')}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-ramp.png'));
+  await fill('#ramp-from', '5'); await b.keys('Tab'); await sleep(500);
+  record('A speed out of range is refused with a reason', JSON.stringify((await pair()).v.ramp) === JSON.stringify(rp.v.ramp) && (await text('#toast')).includes('10 dan 1000') && (await (await b.$('#ramp-from')).getValue()) === '100', await text('#toast'));
+  await click('#ramp-on'); await sleep(500);
+  rp = await pair();
+  record('Ramp off leaves its average speed', rp.v.ramp.length === 0 && rp.a.ramp.length === 0 && Math.abs(rp.v.speed - 2) < 0.1, String(rp.v.speed));
+  await b.execute(() => document.getElementById('tl').focus());
+  for (let i = 0; i < 3; i += 1) { await b.keys(['Control', 'z']); await sleep(300); }
+  record('Undo brings the clip back', (await pair()).v.frames === flat.v.frames && (await state()).duration_frames === flat.n);
+
+  // chroma key seen on the picture: a green screen on V2 over the cameras
+  await go('edit');
+  const green = path.join(media, 'hijau.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=0x3ca046:s=1280x720:r=25:d=4,format=gbrp,drawbox=x=480:y=300:w=320:h=420:color=0x808080:t=fill,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', '-colorspace', 'bt709', green]);
+  const had = (await state()).assets.length;
+  await next([green]); await click('#import-btn');
+  await until(async () => (await state()).assets.length === had + 1, 20000, 'green import');
+  const dot = async (x, y) => { await mean('#screen'); return b.execute((u, v) => { const c = document.getElementById('screen'); return [...c.getContext('2d').getImageData(Math.round(c.width * u), Math.round(c.height * v), 1, 1).data].slice(0, 3); }, x, y); };
+  const near = (p, q, tol = 14) => p.every((v, i) => Math.abs(v - q[i]) <= tol);
+  await seekTo(26); await sleep(400);
+  const below = await dot(0.1, 0.8);
+  await b.execute(() => call('insert_asset', { assetId: S.assets.find((x) => x.name === 'hijau').id, atFrame: 0, videoTrack: S.tracks.find((t) => t.name.startsWith('V2')).id, audioTrack: null, overwrite: true }));
+  await sleep(500); await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('V2')).clips[0].id));
+  await seekTo(25); await sleep(400);
+  const unkeyed = await dot(0.1, 0.8);
+  await click('#chroma-on'); await sleep(500); await seekTo(26);
+  const through = await dot(0.1, 0.8), person = await dot(0.5, 0.8);
+  record('Chroma key: the track below shows where the green was, the person stays', near(unkeyed, [60, 160, 70]) && !near(below, unkeyed) && near(through, below) && near(person, [128, 128, 128]), `${unkeyed} -> ${through}, below ${below}, person ${person}`);
+  await b.saveScreenshot(path.join(OUT, '6-edit-chroma.png'));
+  await seekTo(50); await click('#freeze-btn'); await sleep(600);
+  const held = tr(await state(), 'V2').clips.find((c) => c.speed === 0);
+  record('A held picture keeps the key', !!held && !!held.chroma, JSON.stringify(held && held.chroma));
+  await b.execute(() => document.getElementById('tl').focus()); await b.keys(['Control', 'z']); await sleep(400);
+  await b.execute(() => select(S.tracks.find((t) => t.name.startsWith('V2')).clips[0].id));
+  await seekTo(10); await go('color'); await click('#copy-all'); await sleep(600);
+  st = await state();
+  record('Copying a correction to all clips leaves keys alone', !!tr(st, 'V2').clips[0].chroma && tr(st, 'V1').clips.every((c) => !c.chroma), await text('#toast'));
+  await go('mix');
   const errs = await errors();
   record('No script errors', errs.length === 0, JSON.stringify(errs));
 

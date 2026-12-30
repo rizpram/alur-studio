@@ -1,7 +1,7 @@
 //! Reading and writing the text files around an edit: subtitles (SRT, VTT)
 //! and scripts or rundowns (plain text, Markdown, CSV).
 
-use crate::model::{new_id, RundownItem, TranscriptLine};
+use crate::model::{new_id, RundownItem, TranscriptLine, Word};
 use crate::time::{Rational, Time, TimeRange};
 
 /// `HH:MM:SS,mmm`, `MM:SS.mmm`; milliseconds are optional.
@@ -49,6 +49,7 @@ pub fn parse_cues(text: &str) -> Result<Vec<TranscriptLine>, String> {
                 out.push(TranscriptLine {
                     range: TimeRange::from_bounds(a, b),
                     text,
+                    words: vec![],
                 });
             }
         }
@@ -70,6 +71,46 @@ pub fn parse_cues(text: &str) -> Result<Vec<TranscriptLine>, String> {
     }
     out.sort_by_key(|l| l.range.start);
     Ok(out)
+}
+
+/// Readable lines out of recognised words: a new line after a sentence, a
+/// pause, or when the line gets long. Times are made to run forward and stay
+/// inside `end`; recognisers return words of no length and small overlaps.
+pub fn lines_from_words(words: Vec<Word>, end: Time) -> Vec<TranscriptLine> {
+    let pause = Rational::new(8, 10);
+    let mut out: Vec<TranscriptLine> = vec![];
+    let mut last = Rational::ZERO;
+    for w in words {
+        let text = w.text.trim();
+        let a = w.range.start.max(last);
+        if text.is_empty() || a >= end {
+            continue;
+        }
+        let b = w.range.end().max(a).min(end);
+        let fits = out.last().is_some_and(|l| {
+            let long = l.text.chars().count() + text.chars().count() > 160;
+            !l.text.ends_with(['.', '?', '!', '…']) && !long && a - last < pause
+        });
+        let word = Word { range: TimeRange::from_bounds(a, b), text: text.into() };
+        last = b;
+        match out.last_mut().filter(|_| fits) {
+            Some(l) => {
+                l.text.push(' ');
+                l.text.push_str(text);
+                l.words.push(word);
+            }
+            None => out.push(TranscriptLine { range: word.range, text: text.into(), words: vec![word] }),
+        }
+    }
+    let starts: Vec<Time> = out.iter().skip(1).map(|l| l.range.start).chain([end]).collect();
+    for (l, next) in out.iter_mut().zip(starts) {
+        let a = l.range.start;
+        let b = l.words.last().map_or(a, |w| w.range.end());
+        // a line of one zero-length word still has to be visible
+        l.range = TimeRange::from_bounds(a, if b > a { b } else { (a + Rational::new(1, 5)).min(next) });
+    }
+    out.retain(|l| l.range.end() > l.range.start);
+    out
 }
 
 fn stamp(t: Time) -> String {
@@ -268,6 +309,25 @@ mod tests {
         let all = write_srt(c.iter().map(|l| (l.range, l.text.as_str())), Rational::int(2), Rational::int(9999));
         assert!(all.starts_with("1\n00:00:00,000 --> 00:00:01,000\nHalo semua baris dua\n\n2\n00:59:58,000 --> 00:59:59,250\nakhir"), "{all}");
         assert!(parse_cues("bukan subtitle").is_err());
+    }
+
+    #[test]
+    fn words_become_lines_that_run_forward() {
+        let w = |a: i64, b: i64, t: &str| Word { range: TimeRange::from_bounds(Rational::new(a, 1000), Rational::new(b, 1000)), text: t.into() };
+        let l = lines_from_words(
+            vec![w(100, 400, "Selamat"), w(350, 700, "pagi."), w(750, 750, "Kita"), w(750, 900, "meeting"), w(2000, 2000, "ya"), w(9000, 9500, "lewat")],
+            Rational::int(3),
+        );
+        let got: Vec<_> = l.iter().map(|l| (l.text.as_str(), l.words.len())).collect();
+        assert_eq!(got, [("Selamat pagi.", 2), ("Kita meeting", 2), ("ya", 1)]);
+        assert_eq!(l[0].words[1].range.start, Rational::new(400, 1000), "overlap removed");
+        assert_eq!(l[2].range.end(), Rational::new(2200, 1000), "a word without length keeps its line visible");
+        let all: Vec<_> = l.iter().flat_map(|l| &l.words).collect();
+        assert!(all.windows(2).all(|p| p[0].range.end() <= p[1].range.start));
+        // projects saved before words existed still open
+        let old = serde_json::to_string(&TranscriptLine { words: vec![], ..l[0].clone() }).unwrap();
+        assert!(!old.contains("words"));
+        assert!(serde_json::from_str::<TranscriptLine>(&old).unwrap().words.is_empty());
     }
 
     #[test]

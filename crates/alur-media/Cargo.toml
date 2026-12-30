@@ -11,9 +11,12 @@ alur-core = { path = "../alur-core" }
 ffmpeg-next = "9"
 rustfft = "6"
 blake3 = "1"
+earshot = "2"
 ebur128 = "0.1"
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+# system TLS (Schannel, Security.framework, OpenSSL 3), no bundled crypto
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "json"] }

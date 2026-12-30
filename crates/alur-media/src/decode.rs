@@ -15,6 +15,28 @@ pub fn init() {
     });
 }
 
+/// WebM keeps transparency beside the picture, and only libvpx reads it;
+/// FFmpeg's own VP8 and VP9 decoders would show such a file on black.
+pub fn alpha_decoder(st: &ff::format::stream::Stream) -> Option<ff::Codec> {
+    if st.metadata().get("alpha_mode") != Some("1") {
+        return None;
+    }
+    ff::decoder::find_by_name(match st.parameters().id() {
+        ff::codec::Id::VP8 => "libvpx",
+        ff::codec::Id::VP9 => "libvpx-vp9",
+        _ => return None,
+    })
+}
+
+/// Whether the pixel format itself has transparency.
+pub fn has_alpha(p: Pixel) -> bool {
+    // SAFETY: the descriptors are static tables; unknown formats give null.
+    unsafe {
+        let d = ff::sys::av_pix_fmt_desc_get(p.into());
+        !d.is_null() && (*d).flags & ff::sys::AV_PIX_FMT_FLAG_ALPHA as u64 != 0
+    }
+}
+
 pub struct VideoFrame {
     /// Frame index in source frame numbering (pts * fps).
     pub index: i64,
@@ -56,11 +78,15 @@ impl VideoReader {
         let time_base = st.time_base();
         let start_pts = if st.start_time() == i64::MIN { 0 } else { st.start_time() };
         let r = st.avg_frame_rate();
+        let see_through = alpha_decoder(&st);
         let mut cctx = ff::codec::context::Context::from_parameters(st.parameters())?;
         if threads != 1 {
             cctx.set_threading(ff::threading::Config { kind: ff::threading::Type::Frame, count: threads });
         }
-        let decoder = cctx.decoder().video()?;
+        let decoder = match see_through {
+            Some(c) => cctx.decoder().open_as(c)?.video()?,
+            None => cctx.decoder().video()?,
+        };
         Ok(VideoReader {
             ictx,
             stream_index,

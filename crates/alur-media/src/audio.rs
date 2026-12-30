@@ -4,7 +4,7 @@
 //! what is heard is what is written.
 
 use crate::decode::init;
-use alur_core::model::Id;
+use alur_core::model::{Id, Ramp};
 use crate::fx::{gain, TrackChain, Limiter};
 use alur_core::render::{AudioSegment, RenderPlan, TrackMix};
 use alur_core::time::{Rational, Time};
@@ -183,22 +183,58 @@ impl AudioReader {
 /// every block.
 type Chunks = HashMap<i64, Vec<f32>>;
 
-/// `n` stereo frames from `at` on, at `speed` source samples per sample. The
-/// pitch follows the speed, as on tape.
-fn retimed(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, speed: f64, at: i64, n: usize, rate: u32) -> Result<Vec<f32>> {
+/// `n` stereo frames of a clip whose speed changes, `at` seconds after the
+/// segment starts; `src` is its source position there, in samples.
+fn ramped(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, ramp: &Ramp, at: f64, n: usize, rate: u32) -> Result<Vec<f32>> {
+    let r = rate as f64;
+    let pos = |i: usize| src + ramp.offset(at + i as f64 / r) * r;
+    let widest = ramp.speed(at).max(ramp.speed(at + n as f64 / r)).max(1.0).ceil() as i64;
+    load(reader, chunks, pos(0).floor() as i64 - 1, pos(n).ceil() as i64 + widest + 2, rate)?;
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let x = pos(i);
+        // the stretch averaged grows with the speed without steps, which
+        // would be heard
+        let wide = ramp.speed(at + i as f64 / r).max(1.0);
+        let (x0, f) = (x.floor() as i64, (x - x.floor()) as f32);
+        for c in 0..2 {
+            let mut v = 0.0;
+            for t in 0..wide.ceil() as i64 {
+                let share = (wide - t as f64).min(1.0) as f32;
+                v += share * (sample(chunks, x0 + t, c, rate) * (1.0 - f) + sample(chunks, x0 + t + 1, c, rate) * f);
+            }
+            out.push(v / wide as f32);
+        }
+    }
+    Ok(out)
+}
+
+fn sample(chunks: &Chunks, x: i64, c: usize, rate: u32) -> f32 {
     let size = rate as i64;
-    let pos = |i: i64| src + (at + i) as f64 * speed - if speed < 0.0 { 1.0 } else { 0.0 };
-    let (p, q) = (pos(0), pos(n as i64));
-    // faster than normal averages what it skips, so high sounds do not alias
-    let taps = speed.abs().ceil() as i64;
-    let (first, last) = (((p.min(q)).floor() as i64 - 1).div_euclid(size), ((p.max(q)).ceil() as i64 + taps + 1).div_euclid(size));
+    chunks[&x.div_euclid(size)][x.rem_euclid(size) as usize * 2 + c]
+}
+
+/// Read the chunks that hold source samples `from..=to`.
+fn load(reader: &mut AudioReader, chunks: &mut Chunks, from: i64, to: i64, rate: u32) -> Result<()> {
+    let size = rate as i64;
+    let (first, last) = (from.div_euclid(size), to.div_euclid(size));
     chunks.retain(|k, _| *k >= first - 1 && *k <= last + 1);
     for k in first..=last {
         if !chunks.contains_key(&k) {
             chunks.insert(k, reader.read(k * size, size as usize)?);
         }
     }
-    let sample = |x: i64, c: usize| chunks[&x.div_euclid(size)][x.rem_euclid(size) as usize * 2 + c];
+    Ok(())
+}
+
+/// `n` stereo frames from `at` on, at `speed` source samples per sample. The
+/// pitch follows the speed, as on tape.
+fn retimed(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, speed: f64, at: i64, n: usize, rate: u32) -> Result<Vec<f32>> {
+    let pos = |i: i64| src + (at + i) as f64 * speed - if speed < 0.0 { 1.0 } else { 0.0 };
+    let (p, q) = (pos(0), pos(n as i64));
+    // faster than normal averages what it skips, so high sounds do not alias
+    let taps = speed.abs().ceil() as i64;
+    load(reader, chunks, p.min(q).floor() as i64 - 1, p.max(q).ceil() as i64 + taps + 1, rate)?;
     let mut out = Vec::with_capacity(n * 2);
     for i in 0..n as i64 {
         let x = pos(i);
@@ -206,7 +242,7 @@ fn retimed(reader: &mut AudioReader, chunks: &mut Chunks, src: f64, speed: f64, 
         for c in 0..2 {
             let mut v = 0.0;
             for t in 0..taps {
-                v += sample(x0 + t, c) * (1.0 - f) + sample(x0 + t + 1, c) * f;
+                v += sample(chunks, x0 + t, c, rate) * (1.0 - f) + sample(chunks, x0 + t + 1, c, rate) * f;
             }
             out.push(v / taps as f32);
         }
@@ -293,7 +329,12 @@ impl AudioMix {
         }
         let reader = self.readers.get_mut(&key).unwrap();
         let src = samples(seg.source_in, rate);
-        let block = if seg.speed == Rational::int(1) {
+        let block = if !seg.speed_keys.is_empty() {
+            let chunks = self.chunks.entry(key).or_default();
+            let ramp = Ramp::new(&seg.speed_keys, seg.speed);
+            let at = a as f64 / rate as f64 - seg.start.to_f64();
+            ramped(reader, chunks, seg.source_in.to_f64() * rate as f64, &ramp, at, (b - a) as usize, rate)?
+        } else if seg.speed == Rational::int(1) {
             reader.read(src + (a - s0), (b - a) as usize)?
         } else {
             let chunks = self.chunks.entry(key).or_default();
@@ -357,11 +398,17 @@ impl AudioMix {
         }
         let mut out = vec![0.0f32; n * 2];
         let mut levels = Levels::default();
-        // the first audio track (dialogue) keys the ducking of the others
-        let mut key: Vec<f32> = vec![];
-        for (i, t) in tracks.iter().enumerate() {
-            let ducks = !t.fx.bypass && t.fx.duck_db.is_some();
-            if stem.is_some_and(|x| x != t.index) && !(i == 0 && tracks.iter().any(|t| t.fx.duck_db.is_some())) {
+        // speech goes first: its sound tells the others when to duck
+        if !tracks.iter().any(|t| t.fx.speech) {
+            if let Some(t) = tracks.first_mut() {
+                t.fx.speech = true;
+            }
+        }
+        tracks.sort_by_key(|t| !t.fx.speech);
+        let ducking = tracks.iter().any(|t| !t.fx.speech && t.fx.duck_db.is_some());
+        let mut key = vec![0.0f32; n * 2];
+        for t in &tracks {
+            if stem.is_some_and(|x| x != t.index) && !(t.fx.speech && ducking) {
                 continue;
             }
             let mut buf = vec![0.0f32; n * 2];
@@ -370,7 +417,7 @@ impl AudioMix {
             }
             let rate = self.rate;
             let chain = self.chains.entry(t.index).or_insert_with(|| TrackChain::new(rate));
-            chain.run(&t.fx, &mut buf, if ducks && i > 0 { Some(&key) } else { None });
+            chain.run(&t.fx, &mut buf, (!t.fx.speech).then_some(&key[..]));
             let g = gain(t.gain_db);
             // balance: the far side falls, the near side keeps its level
             let (l, r) = (g * (1.0 - t.pan.max(0.0)), g * (1.0 + t.pan.min(0.0)));
@@ -381,8 +428,10 @@ impl AudioMix {
                 peak = [peak[0].max(v[0].abs()), peak[1].max(v[1].abs())];
             }
             levels.tracks.push((t.index, peak));
-            if i == 0 {
-                key = buf.clone();
+            if t.fx.speech {
+                for (k, v) in key.iter_mut().zip(&buf) {
+                    *k += v;
+                }
             }
             if stem.is_none_or(|x| x == t.index) {
                 for (o, v) in out.iter_mut().zip(&buf) {

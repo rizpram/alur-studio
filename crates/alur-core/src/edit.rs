@@ -1,7 +1,7 @@
 //! Timeline commands. Every change to a sequence goes through `Command`,
 //! which is also the allowlist that AI proposals are restricted to.
 
-use crate::look::{Grade, Master, TrackFx, Place, PlaceKey};
+use crate::look::{ChromaKey, Grade, Master, TrackFx, Place, PlaceKey};
 use crate::model::*;
 use crate::time::{is_on_frame_boundary, Rational, Time, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -96,6 +96,14 @@ pub enum Command {
     RippleDelete {
         range: TimeRange,
     },
+    /// Ripple out several ranges at once. On the `steady` tracks a clip that
+    /// plays through a whole range is not cut there: it plays on and ends
+    /// earlier, so music does not jump at every pause taken out.
+    CutRanges {
+        ranges: Vec<TimeRange>,
+        #[serde(default)]
+        steady: Vec<Id>,
+    },
     DeleteClip {
         clip_id: Id,
         ripple: bool,
@@ -115,6 +123,11 @@ pub enum Command {
         clip_id: Id,
         grade: Option<Grade>,
     },
+    /// `None` removes the chroma key. Only on a picture clip, not a compound.
+    SetChromaKey {
+        clip_id: Id,
+        key: Option<ChromaKey>,
+    },
     /// `None` fills the frame again.
     SetClipPlace {
         clip_id: Id,
@@ -131,6 +144,14 @@ pub enum Command {
         clip_id: Id,
         speed: Rational,
         /// move everything after the clip along with its new end
+        ripple: bool,
+    },
+    /// Play a clip and the clips linked to it at a speed that changes evenly
+    /// from `from` to `to`, forwards. The part of the source stays the same.
+    SetClipSpeedRamp {
+        clip_id: Id,
+        from: Rational,
+        to: Rational,
         ripple: bool,
     },
     SetPlaceKeys {
@@ -258,13 +279,16 @@ impl Command {
             Command::Slide { .. } => "slide",
             Command::Replace { .. } => "replace",
             Command::RippleDelete { .. } => "ripple_delete",
+            Command::CutRanges { .. } => "cut_ranges",
             Command::DeleteClip { .. } => "delete_clip",
             Command::SetClipGain { .. } => "set_clip_gain",
             Command::SetClipFades { .. } => "set_clip_fades",
             Command::SetClipGrade { .. } => "set_clip_grade",
+            Command::SetChromaKey { .. } => "set_chroma_key",
             Command::SetClipPlace { .. } => "set_clip_place",
             Command::SetPlaceKeys { .. } => "set_place_keys",
             Command::SetClipSpeed { .. } => "set_clip_speed",
+            Command::SetClipSpeedRamp { .. } => "set_clip_speed_ramp",
             Command::SetDissolve { .. } => "set_dissolve",
             Command::CopyAttributes { .. } => "copy_attributes",
             Command::SetTrackMix { .. } => "set_track_mix",
@@ -360,6 +384,8 @@ pub enum EditError {
     MarkerNotFound(Id),
     #[error("a setting is out of range")]
     BadSetting,
+    #[error("linked clips do not cover the same stretch")]
+    LinkedLengths,
     #[error("story section title is empty")]
     EmptyTitle,
     #[error("invariant broken: {0}")]
@@ -498,13 +524,19 @@ fn split_track_at(track: &mut Track, t: Time, link_map: &mut HashMap<Id, Id>) {
         let left_d = t - c.start;
         let mut right = c.clone();
         // deterministic ids so journal replay reproduces the same state
-        right.id = derive_id(c.id, &format!("split@{t:?}"));
+        let mut salt = format!("split@{t:?}");
+        // after a change of speed or a trim the same clip can be cut at the
+        // same time again
+        while track.clips.iter().any(|x| x.id == derive_id(c.id, &salt)) {
+            salt.push('+');
+        }
+        right.id = derive_id(c.id, &salt);
         right.start = t;
         right.cut_front(left_d);
         right.link = c.link.map(|l| {
             *link_map
                 .entry(l)
-                .or_insert_with(|| derive_id(l, &format!("split@{t:?}")))
+                .or_insert_with(|| derive_id(l, &salt))
         });
         track.clips[i].duration = left_d;
         track.clips[i].fade_out = Rational::ZERO;
@@ -523,9 +555,11 @@ fn join_multicam(seq: &mut Sequence, track_id: Id, group: Id) {
             && a.asset_id == b.asset_id
             && a.to_source(a.end()) == b.source_in
             && a.speed == b.speed
+            && shift_speed_keys(&a.speed_keys, a.duration) == b.speed_keys
             && a.gain_db == b.gain_db
             && a.grade == b.grade
             && a.place == b.place
+            && a.chroma == b.chroma
             && a.keys.len() == b.keys.len()
             && a.keys.iter().zip(&b.keys).all(|(x, y)| x.place == y.place && x.time == y.time + a.duration)
             && a.keys_linear == b.keys_linear
@@ -706,6 +740,37 @@ fn ripple_delete_metadata(seq: &mut Sequence, r: &TimeRange) {
         .collect();
 }
 
+fn ripple_delete(seq: &mut Sequence, r: TimeRange, steady: &[Id], ai: bool) -> EditResult {
+    check_frame(r.start, seq)?;
+    check_frame(r.duration, seq)?;
+    if r.duration <= Rational::ZERO {
+        return Err(EditError::InvalidDuration);
+    }
+    if ai {
+        check_locks(seq, r)?;
+    }
+    check_ripple_locked(seq, r.start)?;
+    let mut lm = HashMap::new();
+    for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+        let over = t
+            .clips
+            .iter_mut()
+            .find(|c| c.start <= r.start && r.end() <= c.end() && r.duration < c.duration)
+            .filter(|c| c.link.is_none() && steady.contains(&t.id));
+        match over {
+            Some(c) => {
+                c.duration = c.duration - r.duration;
+                c.fade_in = c.fade_in.min(c.duration);
+                c.fade_out = c.fade_out.min(c.duration - c.fade_in);
+            }
+            None => remove_range_on_track(t, r, &mut lm),
+        }
+        shift_track(t, r.end(), -r.duration, &[]);
+    }
+    ripple_delete_metadata(seq, &r);
+    Ok(())
+}
+
 /// Every unlocked track will be rippled from `from`; a locked track with
 /// material at/after `from` would drift out of sync, so refuse.
 fn check_ripple_locked(seq: &Sequence, from: Time) -> EditResult {
@@ -766,6 +831,53 @@ fn check_clips(seq: &Sequence, ctx: &Ctx, touched: &[(usize, usize)]) -> EditRes
             return Err(EditError::InvalidDuration);
         }
         check_clip_source(seq, ctx, c)?;
+    }
+    Ok(())
+}
+
+/// Keep position keys on the picture they were set on when the speed changes.
+fn move_keys(c: &mut Clip, old: &Clip) {
+    if old.speed.is_negative() {
+        for k in c.keys.iter_mut() {
+            k.time = k.time.mul(c.duration).div(old.duration);
+        }
+        return;
+    }
+    let (from, to) = (old.ramp(), c.ramp());
+    for k in c.keys.iter_mut() {
+        k.time = Rational::from_f64(to.time_at(from.offset(k.time.to_f64())), 48_000);
+    }
+}
+
+/// After clips of a link group went from ending at `ends.0` to `ends.1`:
+/// move what follows, and refuse what does not fit.
+fn settle_length(
+    seq: &mut Sequence,
+    ctx: &Ctx,
+    group: &[Id],
+    touched: &[(usize, usize)],
+    (old_end, end): (Time, Time),
+    ripple: bool,
+) -> EditResult {
+    let shift = end - old_end;
+    if ripple && !shift.is_zero() {
+        check_ripple_locked(seq, old_end)?;
+        for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+            shift_track(t, old_end, shift, group);
+        }
+        if shift.is_negative() {
+            ripple_delete_metadata(seq, &TimeRange::new(end, -shift));
+        } else {
+            ripple_insert_metadata(seq, old_end, shift);
+        }
+    }
+    check_clips(seq, ctx, touched)?;
+    for t in &seq.tracks {
+        for w in t.clips.windows(2) {
+            if w[0].end() > w[1].start {
+                return Err(EditError::Overlap(t.name.clone()));
+            }
+        }
     }
     Ok(())
 }
@@ -869,9 +981,11 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     fade_out: Rational::ZERO,
                     grade: None,
                     place: None,
+                    chroma: None,
                     keys: vec![],
                     keys_linear: false,
                 speed: Rational::int(1),
+                    speed_keys: vec![],
                     dissolve: Rational::ZERO,
                     multicam: None,
                 };
@@ -1087,22 +1201,17 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             check_clips(seq, ctx, &touched)?;
         }
-        Command::RippleDelete { range } => {
-            check_frame(range.start, seq)?;
-            check_frame(range.duration, seq)?;
-            if range.duration <= Rational::ZERO {
+        Command::RippleDelete { range } => ripple_delete(seq, *range, &[], ai)?,
+        Command::CutRanges { ranges, steady } => {
+            let mut ranges = ranges.clone();
+            ranges.sort_by_key(|r| r.start);
+            if ranges.is_empty() || ranges.windows(2).any(|w| w[0].end() > w[1].start) {
                 return Err(EditError::InvalidDuration);
             }
-            if ai {
-                check_locks(seq, *range)?;
+            // from the back, so earlier positions stay valid
+            for r in ranges.iter().rev() {
+                ripple_delete(seq, *r, steady, ai)?;
             }
-            check_ripple_locked(seq, range.start)?;
-            let mut lm = HashMap::new();
-            for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
-                remove_range_on_track(t, *range, &mut lm);
-                shift_track(t, range.end(), -range.duration, &[]);
-            }
-            ripple_delete_metadata(seq, range);
         }
         Command::DeleteClip { clip_id, ripple } => {
             let group = link_group(seq, *clip_id)?;
@@ -1172,13 +1281,27 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
             }
             seq.tracks[ti].clips[ci].grade = grade.clone();
         }
+        Command::SetChromaKey { clip_id, key } => {
+            check_group_unlocked(seq, &[*clip_id])?;
+            let (ti, ci) = seq.find_clip(*clip_id).unwrap();
+            if seq.tracks[ti].kind != StreamKind::Video {
+                return Err(EditError::KindMismatch);
+            }
+            if seq.tracks[ti].clips[ci].nested.is_some() {
+                return Err(EditError::BadSetting);
+            }
+            if key.as_ref().is_some_and(|k| !k.valid()) {
+                return Err(EditError::BadSetting);
+            }
+            seq.tracks[ti].clips[ci].chroma = *key;
+        }
         Command::SetClipSpeed { clip_id, speed, ripple } => {
             let group = link_group(seq, *clip_id)?;
             check_group_unlocked(seq, &group)?;
             let first = seq.clip(*clip_id).unwrap().clone();
             let speed = *speed;
             let fast = speed.max(-speed);
-            if !speed.is_zero() && (fast < Rational::new(1, 10) || fast > Rational::int(10)) {
+            if !speed.is_zero() && !speed_allowed(fast) {
                 return Err(EditError::BadSetting);
             }
             if ai {
@@ -1194,6 +1317,7 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     return Err(EditError::BadSetting);
                 }
                 let part = c.source_range();
+                let old = c.clone();
                 if !speed.is_zero() && !c.speed.is_zero() {
                     // whole frames, never more than the source part holds
                     let n = part.duration.div(fast).mul(seq.frame_rate).floor().max(1);
@@ -1215,6 +1339,11 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                     c.source_in
                 };
                 c.speed = speed;
+                c.speed_keys.clear();
+                if !old.speed_keys.is_empty() && speed > Rational::ZERO {
+                    c.keys = old.keys.clone();
+                    move_keys(c, &old);
+                }
                 c.fade_in = c.fade_in.min(c.duration);
                 c.fade_out = c.fade_out.min(c.duration - c.fade_in);
                 c.dissolve = c.dissolve.min(c.duration);
@@ -1223,26 +1352,52 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 }
                 touched.push((ti, ci));
             }
-            let shift = end - old_end;
-            if *ripple && !shift.is_zero() {
-                check_ripple_locked(seq, old_end)?;
-                for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
-                    shift_track(t, old_end, shift, &group);
-                }
-                if shift.is_negative() {
-                    ripple_delete_metadata(seq, &TimeRange::new(end, -shift));
-                } else {
-                    ripple_insert_metadata(seq, old_end, shift);
-                }
+            settle_length(seq, ctx, &group, &touched, (old_end, end), *ripple)?;
+        }
+        Command::SetClipSpeedRamp { clip_id, from, to, ripple } => {
+            let group = link_group(seq, *clip_id)?;
+            check_group_unlocked(seq, &group)?;
+            let first = seq.clip(*clip_id).unwrap().clone();
+            let (from, to) = (*from, *to);
+            if !speed_allowed(from) || !speed_allowed(to) || first.speed.is_zero() {
+                return Err(EditError::BadSetting);
             }
-            check_clips(seq, ctx, &touched)?;
-            for t in &seq.tracks {
-                for w in t.clips.windows(2) {
-                    if w[0].end() > w[1].start {
-                        return Err(EditError::Overlap(t.name.clone()));
-                    }
-                }
+            if ai {
+                check_locks(seq, first.range())?;
             }
+            let average = (from + to).div(Rational::int(2));
+            let length = first.source_range().duration;
+            // whole frames, never more than the source part holds
+            let n = length.div(average).mul(seq.frame_rate).floor().max(1);
+            let d = Rational::int(n).div(seq.frame_rate);
+            let old_end = first.end();
+            let mut touched = vec![];
+            for id in &group {
+                let (ti, ci) = seq.find_clip(*id).unwrap();
+                let c = &mut seq.tracks[ti].clips[ci];
+                if c.nested.is_some() {
+                    return Err(EditError::BadSetting);
+                }
+                let part = c.source_range();
+                // the same curve only fits both when they run side by side
+                if c.range() != first.range() || part.duration != length {
+                    return Err(EditError::LinkedLengths);
+                }
+                let old = c.clone();
+                c.source_in = part.start;
+                c.duration = d;
+                c.speed = average;
+                c.speed_keys = vec![
+                    SpeedKey { time: Rational::ZERO, speed: from },
+                    SpeedKey { time: d, speed: to },
+                ];
+                move_keys(c, &old);
+                c.fade_in = c.fade_in.min(c.duration);
+                c.fade_out = c.fade_out.min(c.duration - c.fade_in);
+                c.dissolve = c.dissolve.min(c.duration);
+                touched.push((ti, ci));
+            }
+            settle_length(seq, ctx, &group, &touched, (old_end, first.start + d), *ripple)?;
         }
         Command::SetPlaceKeys { clip_id, keys, linear } => {
             check_group_unlocked(seq, &[*clip_id])?;
@@ -1625,9 +1780,11 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 fade_out: Rational::ZERO,
                 grade: None,
                 place: None,
+                chroma: None,
                 keys: vec![],
                 keys_linear: false,
                 speed: Rational::int(1),
+                speed_keys: vec![],
                 dissolve: Rational::ZERO,
                 multicam: None,
             };
@@ -1712,6 +1869,8 @@ fn apply_inner(seq: &mut Sequence, ctx: &Ctx, cmd: &Command, origin: Origin) -> 
                 range: *range,
                 text: text.clone(),
                 style: TextStyle::Caption,
+                motion: Motion::None,
+                accent: ACCENT,
             });
             seq.subtitles.sort_by_key(|s| s.range.start);
         }
@@ -1808,6 +1967,12 @@ pub fn check_invariants(seq: &Sequence) -> EditResult {
             {
                 return Err(EditError::Invariant(format!(
                     "clip {} off frame grid",
+                    c.id
+                )));
+            }
+            if !speed_keys_valid(&c.speed_keys) {
+                return Err(EditError::Invariant(format!(
+                    "clip {} has an invalid speed ramp",
                     c.id
                 )));
             }

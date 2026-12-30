@@ -29,6 +29,7 @@ fn asset(name: &str, secs: i64) -> Asset {
             vfr_suspected: false,
             rotation_deg: 0,
             color: None,
+            alpha: false,
         }],
         proxies: vec![],
         offline: false,

@@ -127,13 +127,15 @@ html.native .screen canvas { display: none; }
 .field.two { grid-template-columns: 94px 1fr 1fr; gap: 0 4px; }
 #clip-pane .field { margin-bottom: 4px; }
 #pl-reset { width: 100%; }
-#place-block > .field { grid-template-columns: 126px 1fr; }
+#place-block > .field, #chroma-block .field { grid-template-columns: 126px 1fr; }
 #place-block .field.two { grid-template-columns: 126px 1fr 1fr; }
 #mask-block { margin-bottom: 4px; }
 .keys-row { display: grid; grid-template-columns: auto 1fr auto; gap: 4px; margin: 8px 0 4px; }
 #speed-block .field, #speed-block .check { margin-bottom: 6px; }
 #freeze-btn { width: 100%; }
 #speed-note { margin-top: 6px; }
+#speed-block .field, #speed-block .field.two { grid-template-columns: 126px 1fr; }
+#speed-block .field.two { grid-template-columns: 126px 1fr 1fr; }
 #key-note { margin: 4px 0 8px; }
 .field label, .inline-form label { color: var(--muted); }
 .stack, .inline-form { display: grid; gap: 6px; align-content: start; }
@@ -286,6 +288,9 @@ ol { margin: 0; padding: 0; list-style: none; }
 .flag[aria-pressed="true"] { background: var(--text); color: var(--on-accent); font-weight: 600; }
 .facts.wide { grid-template-columns: 1fr auto; gap: 8px 0; margin-bottom: 10px; }
 .facts.wide dd { font-weight: 600; font-size: 15px; }
+.auto-mix { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--gap); }
+#mix-report li { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 2px 8px; padding: 6px 0; border-top: 1px solid var(--gap); align-items: center; }
+#mix-report p { grid-column: 1 / -1; }
 .fx-block { border-bottom: 1px solid var(--gap); padding: 6px 0; display: grid; gap: 4px; }
 .fx-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 58px; gap: 8px; align-items: center; }
 .fx-row label { color: var(--muted); }
@@ -390,6 +395,8 @@ button.rd-row:focus-visible { outline-offset: -2px; }
 .find-box input { flex: 1; }
 .find-box select { max-width: 220px; }
 #pause-list label { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--gap); align-items: center; }
+#pause-list label > :nth-child(2) { justify-self: start; }
+#pause-list .kind { grid-column: 2 / -1; font-size: 12px; color: var(--muted); }
 #pause-list input { min-height: 0; margin: 0; accent-color: var(--muted); }
 .app:not([data-ws="edit"]) :is(#blade-btn, #ripple-btn, #marker-btn, #subs-btn, [aria-label="Alat"]) { display: none; }
 .app[data-ws="multicam"] [aria-label="Alat"] { display: flex; }
@@ -400,7 +407,7 @@ button.rd-row:focus-visible { outline-offset: -2px; }
 .app[data-ws="mix"] .meter { display: none; }
 
 .app:is([data-ws="story"], [data-ws="mix"]) :is(#duration, #quality-btn) { display: none; }
-.quote > button { align-self: start; }
+.quote > button, .quote .acts { align-self: start; }
 .quote canvas.none { visibility: hidden; }
 
 @media (max-width: 1240px) { .app[data-ws="multicam"] #duration { display: none; } .scope-body p { display: none; } .tl-toolbar kbd { display: none; } }
@@ -410,3 +417,18 @@ button.rd-row:focus-visible { outline-offset: -2px; }
   .app[data-ws="mix"] .ch-fx { white-space: nowrap; text-overflow: ellipsis; }
   .app[data-ws="deliver"] { grid-template-rows: 36px minmax(0, 1fr) 130px 160px 26px; }
 }
+
+/* AI connections */
+.dialog { width: min(520px, 92vw); max-height: 88vh; padding: 0; border: 1px solid var(--field-line); border-radius: 2px; background: var(--panel); color: var(--text); overflow: auto; }
+.dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+.dialog > header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 14px; background: var(--bg); }
+.dialog > header h2 { font-size: 15px; }
+.dialog > div { padding: 12px 14px; display: grid; gap: 10px; }
+#conn-list li { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--field-line); }
+#conn-list .row { margin-top: 4px; }
+#conn-msg:empty { display: none; }
+#conn-form { padding-top: 12px; }
+.tr-ask { display: grid; gap: 6px; padding: 8px; background: var(--bg); }
+.quote .picks { font-size: 16px; line-height: 1.6; }
+.quote button.say[aria-pressed="true"] { background: var(--story-active); }
+.quote .acts { display: grid; gap: 4px; align-content: start; }

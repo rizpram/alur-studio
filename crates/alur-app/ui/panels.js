@@ -145,24 +145,42 @@ const TEXT_NOTE = {
   title: 'Besar di tengah gambar.',
   lower_third: 'Kiri bawah. Baris pertama nama, baris berikutnya lebih kecil untuk jabatan.',
   caption: 'Bawah tengah. Di Deliver dipilih per versi: masuk ke gambar atau jadi file SRT.',
+  chart: 'Satu baris per batang, misalnya "Jakarta: 45%". Baris pertama tanpa angka jadi judul.',
+  counter: 'Baris pertama angkanya, misalnya "Rp 1.250.000". Baris berikutnya keterangan.',
 };
 function selectText(id) { select(null); selectedText = id; renderInspector(); drawTimeline(); }
+const TEXT_MOTIONS = [['none', 'Diam'], ['fade', 'Muncul pelan'], ['rise', 'Naik per baris'], ['slide', 'Geser dari kiri'], ['type', 'Diketik'], ['words', 'Kata demi kata'], ['highlight', 'Sorot kata']];
+const NUMBER_MOTIONS = [['none', 'Diam'], ['grow', 'Tumbuh dari nol']];
+const hexOf = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+function motionNote(t) {
+  if (t.style === 'caption' && (t.motion === 'words' || t.motion === 'highlight')) return 'Waktu tiap kata dikira-kira dari panjang katanya.';
+  return t.motion === 'none' ? '' : 'Keluar dengan memudar.';
+}
 const currentText = () => S.subtitles.find((t) => t.id === selectedText);
 function renderText(t) {
   const e = $('text-body');
   if (document.activeElement !== e) e.value = t.text;
   $('text-style').value = t.style;
   $('text-note').textContent = TEXT_NOTE[t.style];
+  const numbers = t.style === 'chart' || t.style === 'counter', m = $('text-motion');
+  if (m.dataset.numbers !== String(numbers)) {
+    m.dataset.numbers = String(numbers);
+    m.replaceChildren(...(numbers ? NUMBER_MOTIONS : TEXT_MOTIONS).map(([v, l]) => el('option', { value: v }, l)));
+  }
+  m.value = t.motion;
+  $('text-accent-row').hidden = t.style !== 'chart' && t.motion !== 'highlight';
+  $('text-accent').value = hexOf(t.accent);
+  $('motion-note').textContent = motionNote(t);
   facts($('text-facts'), [['Mulai', tc(t.start)], ['Selesai', tc(t.end)]]);
   if (document.activeElement !== $('text-len')) $('text-len').value = String(+((t.end - t.start) / fpsNum()).toFixed(2));
 }
 function saveText(change) {
   const t = { ...currentText(), ...change };
-  return call('set_text', { id: t.id, text: t.text, style: t.style, start: t.start, end: t.end });
+  return call('set_text', { id: t.id, text: t.text, style: t.style, motion: t.motion, accent: t.accent, start: t.start, end: t.end });
 }
 async function addTitle() {
   const old = new Set(S.subtitles.map((t) => t.id));
-  const r = await call('set_text', { id: null, text: 'Judul baru', style: 'title', start: playhead, end: playhead + Math.round(3 * fpsNum()) });
+  const r = await call('set_text', { id: null, text: 'Judul baru', style: 'title', motion: 'none', accent: [242, 178, 51], start: playhead, end: playhead + Math.round(3 * fpsNum()) });
   if (!r) return;
   showTab('clip');
   selectText(r.subtitles.find((t) => !old.has(t.id)).id);
@@ -170,7 +188,27 @@ async function addTitle() {
 }
 $('title-btn').addEventListener('click', addTitle);
 $('text-body').addEventListener('change', (e) => { if (e.target.value.trim()) saveText({ text: e.target.value }); else { e.target.value = currentText().text; toast('Teks tidak boleh kosong. Pakai Hapus teks untuk membuangnya.'); } });
-$('text-style').addEventListener('change', (e) => saveText({ style: e.target.value }));
+// A chart or counter needs numbers: a text without them gets rows to type over.
+$('text-style').addEventListener('change', async (e) => {
+  const style = e.target.value, t = currentText(), first = t.text.split('\n')[0];
+  const change = { style };
+  if (style === 'chart' && !/:.*\d/.test(t.text)) change.text = `${first}\nContoh A: 40\nContoh B: 25`;
+  if (style === 'counter' && !/\d/.test(first)) change.text = `100\n${t.text}`;
+  if ((style === 'chart' || style === 'counter') && t.motion === 'none') change.motion = 'grow';
+  if (!await saveText(change)) renderInspector();
+});
+$('text-motion').addEventListener('change', (e) => saveText({ motion: e.target.value }));
+$('text-accent').addEventListener('change', (e) => saveText({ accent: [1, 3, 5].map((i) => parseInt(e.target.value.slice(i, i + 2), 16)) }));
+$('text-play').addEventListener('click', () => { stop(); seek(currentText().start); play(1); });
+$('auto-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await call('auto_motion', { moving: $('auto-moving').checked, titles: $('auto-titles').checked });
+  if (!r) return;
+  const { moved, titles } = r.auto_motion;
+  const parts = [titles && `${titles} judul ditambahkan`, moved && `${moved} teks digerakkan`].filter(Boolean).join(', ');
+  toast(`${parts[0].toUpperCase()}${parts.slice(1)}. Tekan Urungkan untuk membatalkan.`, true);
+  requestFrame(playhead);
+});
 $('text-len').addEventListener('change', (e) => { const n = Math.round(parseFloat(e.target.value) * fpsNum()); if (n > 0) saveText({ end: currentText().start + n }); });
 $('text-in').addEventListener('click', () => saveText({ start: playhead }));
 $('text-out').addEventListener('click', () => saveText({ end: playhead }));
@@ -211,14 +249,37 @@ function renderInspector() {
   if (document.activeElement !== $('speed')) $('speed').value = held ? '' : String(+(Math.abs(cl.speed) * 100).toFixed(1));
   $('speed-back').checked = cl.speed < 0;
   $('speed').disabled = $('speed-back').disabled = t.locked || held;
+  const ramped = cl.ramp.length > 0;
+  $('ramp-on').checked = ramped;
+  $('ramp-on').disabled = t.locked || held || cl.speed < 0;
+  $('ramp-row').hidden = !ramped;
+  $('speed-row').hidden = $('speed-back-row').hidden = ramped;
+  if (ramped) for (const [id, at] of [['ramp-from', 0], ['ramp-to', cl.frames]]) {
+    if (document.activeElement !== $(id)) $(id).value = String(rampPercent(cl, at));
+    $(id).disabled = t.locked;
+  }
   $('freeze-btn').hidden = !video || held;
   $('freeze-btn').disabled = t.locked;
   $('speed-note').textContent = held ? 'Gambar diam. Tarik ujung klip untuk mengatur lamanya.'
-    : `Klip sesudahnya ikut bergeser${cl.linked || !video ? ', dan nada suara ikut berubah' : ''}.`;
+    : `${cl.speed < 0 ? 'Matikan Putar mundur untuk memakai kecepatan bertahap. ' : ''}Klip sesudahnya ikut bergeser${cl.linked || !video ? ', dan nada suara ikut berubah' : ''}.`;
   $('place-block').hidden = $('blend-row').hidden = !video;
   $('blend-note').hidden = !video;
   if (video) {
     renderPlace(cl, t);
+    const chroma = cl.chroma || { color: [60, 160, 70], similarity: 0.15, smoothness: 0.08 };
+    $('chroma-block').hidden = !!cl.compound;
+    $('chroma-on').checked = !!cl.chroma;
+    $('chroma-on').disabled = t.locked;
+    const hex = '#' + chroma.color.map((v) => v.toString(16).padStart(2, '0')).join('');
+    if (document.activeElement !== $('chroma-color')) $('chroma-color').value = hex;
+    for (const [id, v] of [['chroma-similarity', chroma.similarity], ['chroma-smoothness', chroma.smoothness]]) {
+      if (document.activeElement !== $(id)) $(id).value = String(+(v * 100).toFixed(1));
+      $(id).disabled = t.locked || !cl.chroma;
+    }
+    $('chroma-color').disabled = t.locked || !cl.chroma;
+    $('chroma-note').textContent = cl.compound
+      ? 'Chroma key belum berlaku untuk compound clip. Buka dulu klipnya.'
+      : 'Warna yang cocok menjadi transparan dan gambar di track bawahnya terlihat.';
     const prev = t.clips.find((x) => x.start + x.frames === cl.start);
     const why = !prev ? 'Lebur butuh klip lain yang menempel di depannya pada track yang sama.' : prev.compound ? 'Klip di depannya compound. Buka dulu untuk memakai lebur.' : '';
     if (document.activeElement !== $('blend')) $('blend').value = String(+(cl.dissolve / fpsNum()).toFixed(2));
@@ -346,6 +407,27 @@ $('key-prev').addEventListener('click', () => jumpKey(-1));
 $('key-next').addEventListener('click', () => jumpKey(1));
 $('key-linear').addEventListener('change', (e) => call('set_keys', { clipId: selectedClip, remove: null, linear: e.target.value === '1' }));
 $('pl-reset').addEventListener('click', () => call('set_place', { clipId: selectedClip, place: null, at: null }));
+async function saveChroma() {
+  if (!$('chroma-on').checked) {
+    if (await call('set_chroma', { clipId: selectedClip, key: null })) seek(playhead);
+    else renderInspector();
+    return;
+  }
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec($('chroma-color').value);
+  const similarity = parseFloat($('chroma-similarity').value) / 100;
+  const smoothness = parseFloat($('chroma-smoothness').value) / 100;
+  if (!m || !Number.isFinite(similarity) || !Number.isFinite(smoothness)
+      || similarity < 0 || similarity > 1 || smoothness < 0 || smoothness > 1) {
+    renderInspector();
+    return;
+  }
+  const key = { color: [1, 2, 3].map((i) => parseInt(m[i], 16)), similarity, smoothness };
+  if (await call('set_chroma', { clipId: selectedClip, key })) seek(playhead);
+  else renderInspector();
+}
+$('chroma-on').addEventListener('change', saveChroma);
+for (const id of ['chroma-color', 'chroma-similarity', 'chroma-smoothness']) $(id).addEventListener('change', saveChroma);
+
 async function saveSpeed() {
   const percent = parseFloat($('speed').value);
   if (!Number.isFinite(percent) || !await call('set_speed', { clipId: selectedClip, percent, reverse: $('speed-back').checked })) renderInspector();
@@ -353,6 +435,17 @@ async function saveSpeed() {
 }
 $('speed').addEventListener('change', saveSpeed);
 $('speed-back').addEventListener('change', saveSpeed);
+async function saveRamp(from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !await call('set_speed_ramp', { clipId: selectedClip, from, to })) renderInspector();
+  else seek(playhead);
+}
+// on: starts at the speed the clip has, so nothing jumps; off: its average
+$('ramp-on').addEventListener('change', (e) => {
+  const now = +(findClip(selectedClip).speed * 100).toFixed(1);
+  if (e.target.checked) saveRamp(now, now);
+  else { $('speed').value = String(now); $('speed-back').checked = false; saveSpeed(); }
+});
+for (const id of ['ramp-from', 'ramp-to']) $(id).addEventListener('change', () => saveRamp(parseFloat($('ramp-from').value), parseFloat($('ramp-to').value)));
 $('freeze-btn').addEventListener('click', async () => {
   if (await call('freeze_frame', { clipId: selectedClip, at: playhead, frames: Math.round(2 * fpsNum()) })) seek(playhead);
 });
@@ -485,6 +578,8 @@ function renderWork(w) {
   if (w && w.kind === 'relink') $('status-work').textContent = `Mencari: ${w.files.toLocaleString('id-ID')} file diperiksa`;
   if (w && w.kind === 'archive') $('status-work').textContent = `Membuat arsip: ${w.name}, ${bytes(w.done)} dari ${bytes(w.total)}`;
   if (w && w.kind === 'loudness') $('status-work').textContent = `Mengukur loudness, ${Math.floor(w.progress * 100)}%`;
+  if (w && w.kind === 'listen') $('status-work').textContent = `Mendengarkan ${w.name}, ${Math.floor(w.progress * 100)}%`;
+  if (w && w.kind === 'automix') $('status-work').textContent = `Menghitung mix, ${Math.floor(w.progress * 100)}%`;
   if (w && w.kind === 'sync') $('status-work').textContent = `Mencocokkan suara ${w.name}`;
   if (S && S.open) renderStatus();
 }
