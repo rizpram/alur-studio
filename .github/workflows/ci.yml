@@ -63,6 +63,8 @@ jobs:
         with: { name: g1-report-windows-x64, path: work/g1_report.json }
   app-build:
     strategy:
+      # one system's failure says nothing about the other
+      fail-fast: false
       matrix:
         os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -86,7 +88,10 @@ jobs:
         name: Vulkan SDK
         shell: pwsh
         run: |
-          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe" -OutFile vulkan-sdk.exe
+          # not the newest: the shader compiler of 1.4.370 refuses the shaders
+          # of whisper.cpp 1.8.3
+          $v = "1.4.313.2"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe" -OutFile vulkan-sdk.exe
           Start-Process .\vulkan-sdk.exe -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install" -Wait
           $sdk = (Get-ChildItem C:\VulkanSDK)[0].FullName
           "VULKAN_SDK=$sdk" | Out-File -Append $env:GITHUB_ENV

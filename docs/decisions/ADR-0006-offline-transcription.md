@@ -23,7 +23,8 @@ by Claude.
 * **Word times** come from the model's attention (DTW in whisper.cpp). A word
   ends at the next word, or where the voice stops.
 * The Windows build needs a short target folder: the shader build of
-  whisper.cpp nests folders past 260 characters.
+  whisper.cpp nests folders past 260 characters. It also needs an older Vulkan
+  SDK (1.4.313.2 in CI): the compiler in 1.4.370 refuses these shaders.
 * **One language per recording**, Indonesian or English, heard at up to three
   places. English words inside Indonesian speech stay as they are spoken.
 * Processor code is built for AVX2, not for the machine that compiles it.
