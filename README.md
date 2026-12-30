@@ -39,6 +39,18 @@ and [`docs/PROGRESS.md`](docs/PROGRESS.md) for what was done last.
 
 Alur Studio is free software under the GNU General Public License, version 3 or later (`LICENSE`). It links FFmpeg built with `--enable-gpl` (including libx264), so any binary we distribute must come with its complete source code. See `docs/decisions/ADR-0003-licence.md`.
 
+## Installers
+
+The `package` workflow builds a Windows x64 installer (`.exe`) and a Mac Apple
+Silicon `.dmg`, both with FFmpeg and all licence texts inside, then installs
+each one on a runner and tests the installed copy (`packaging/*/test_installed.*`).
+Download them from the run's artifacts while signed in to GitHub. They are not
+signed with a certificate yet, so Windows SmartScreen and macOS Gatekeeper warn;
+the steps for Mac are in `packaging/macos/Cara membuka.txt`.
+
+An app looks for `ffmpeg` and `ffprobe` next to its own executable first and on
+`PATH` second (`crates/alur-media/src/tools.rs`).
+
 ## Run the app (G2 draft, Edit workspace)
 
 ```sh

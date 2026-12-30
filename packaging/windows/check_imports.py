@@ -14,6 +14,8 @@ folder = Path(sys.argv[1])
 own = {p.name.lower() for p in folder.iterdir()}
 system = Path(os.environ["SystemRoot"]) / "System32"
 extra = re.compile(r"^(vcruntime|msvcp|concrt|vcomp|mfc)\d", re.I)
+# comes with the graphics driver; only allowed when the program starts without it
+OPTIONAL = {"vulkan-1.dll"}
 bad = []
 for p in sorted(folder.iterdir()):
     if p.suffix.lower() not in (".exe", ".dll"):
@@ -25,7 +27,8 @@ for p in sorted(folder.iterdir()):
     ])
     names = {e.dll.decode().lower() for k in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT") for e in getattr(pe, k, [])}
     print(f"{p.name}: {' '.join(sorted(names))}")
-    for n in names - own:
+    delayed = {e.dll.decode().lower() for e in getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", [])}
+    for n in names - own - (OPTIONAL & delayed):
         if extra.match(n) or not (n.startswith("api-ms-win-") or (system / n).exists()):
             bad.append(f"{p.name} needs {n}")
 if bad:

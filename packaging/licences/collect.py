@@ -20,7 +20,9 @@ a = a.parse_args()
 a.out.mkdir(parents=True, exist_ok=True)
 
 shutil.copy(root / "LICENSE", a.out / "GPL-3.0.txt")
-shutil.copy(root / "crates/alur-app/ui/fonts/OFL.txt", a.out / "IBM-Plex-OFL.txt")
+for where in ("alur-app/ui", "alur-media"):
+    for f in (root / "crates" / where / "fonts").glob("OFL*.txt"):
+        shutil.copy(f, a.out / f"HURUF-{where.split('/')[0]}-{f.name}")
 for f in a.ffmpeg_licence:
     shutil.copy(f, a.out / f.name)
 
