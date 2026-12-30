@@ -48,9 +48,11 @@ function apply(snap) {
   }
   for (const kind of ['video', 'audio']) if (!snap.tracks.some((t) => t.id === target[kind])) target[kind] = null;
   $('project-name').textContent = snap.project;
+  $('ver-btn').textContent = snap.snapshots.length ? `${snap.snapshots.length} versi tersimpan` : 'Simpan versi';
   $('seq-name').textContent = snap.sequence;
   const ss = $('save-state');
   ss.classList.toggle('error', !!snap.save_error);
+  ss.title = snap.save_error || '';
   ss.textContent = snap.save_error ? snap.save_error : snap.saved ? 'Tersimpan' : 'Menyimpan otomatis';
   $('duration').textContent = tc(snap.duration_frames);
   $('quality-btn').textContent = snap.preview_original ? 'File asli' : 'Proxy';
@@ -243,7 +245,43 @@ document.addEventListener('keydown', (e) => {
   if (handled) e.preventDefault();
 });
 
+// ---------- shortcuts to other screens ----------
+$('ver-btn').addEventListener('click', () => { setWorkspace('edit'); showTab('versions'); $('tab-versions').focus(); });
+$('ai-pause').addEventListener('click', () => { setWorkspace('story'); $('pause-find').scrollIntoView({ block: 'center' }); $('pause-find').focus(); });
+$('ai-transcript').addEventListener('click', () => { setWorkspace('story'); setFinding(true); $('tr-make').focus(); });
+$('ai-motion').addEventListener('click', () => { select(null); showTab('clip'); $('auto-form').scrollIntoView({ block: 'center' }); $('auto-btn').focus(); });
+$('ai-mix').addEventListener('click', () => { setWorkspace('mix'); $('mix-auto').scrollIntoView({ block: 'center' }); $('mix-auto').focus(); });
+
 // ---------- boot ----------
 T.event.listen('state', (ev) => apply(ev.payload));
 T.event.listen('work', (ev) => renderWork(ev.payload));
-invoke('get_state').then(apply);
+// The splash stays exactly as long as starting takes: the bar moves when a
+// step has finished, and nothing waits for it.
+async function boot() {
+  const t0 = performance.now(), steps = 5;
+  let done = 0;
+  const step = (next) => {
+    done += 1;
+    $('boot-fill').style.transform = `scaleX(${done / steps})`;
+    $('boot-bar').setAttribute('aria-valuenow', String(Math.round(done / steps * 100)));
+    if (next) $('boot-text').textContent = next;
+  };
+  T.app.getVersion().then((v) => { $('boot-version').textContent = $('start-version').textContent = `Versi ${v}`; });
+  try {
+    const off = await T.event.listen('boot', (ev) => step({ viewer: 'Memeriksa perangkat audio', audio: 'Membaca proyek' }[ev.payload] || 'Membuka ruang kerja'));
+    const fonts = Promise.all([FONT, FONT_BOLD, '600 40px Montserrat'].map((f) => document.fonts.load(f))).catch(() => {}).then(() => step());
+    $('boot-text').textContent = 'Menyiapkan layar video';
+    await Promise.all([invoke('boot'), fonts]);
+    off();
+    await Promise.all([startViewer(), startAudio()]);
+    apply(await invoke('get_state'));
+    step();
+  } catch (e) {
+    $('boot-text').textContent = `Alur Studio tidak bisa dimulai: ${e}`;
+    return;
+  }
+  $('splash').classList.add('gone');
+  setTimeout(() => { $('splash').hidden = true; }, 200);
+  invoke('report_metrics', { m: { kind: 'boot', ms: Math.round(performance.now() - t0) } });
+}
+boot();

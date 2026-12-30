@@ -85,10 +85,10 @@ try {
   await click('.bin-item[title="camB"]');
   await click('#fav-btn'); await sleep(300);
   await fill('#bin-name', 'Hari 1'); await b.keys('Tab'); await sleep(400);
-  await b.execute(() => { const e = document.getElementById('bin-filter'); e.value = 'fav'; e.dispatchEvent(new Event('change')); });
+  await click('[data-bin="fav"]');
   let a = (await state()).assets.find((x) => x.name === 'camB');
   record('Bin: favourite and folder saved, filter shows only favourites', a.favorite && a.bin === 'Hari 1' && (await b.$$('.bin-item')).length === 1, `${a.bin}`);
-  await b.execute(() => { const e = document.getElementById('bin-filter'); e.value = 'all'; e.dispatchEvent(new Event('change')); });
+  await click('[data-bin="all"]');
 
   // ---------- Story ----------
   await b.keys(['Control', '1']); await sleep(400);

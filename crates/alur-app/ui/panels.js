@@ -11,39 +11,65 @@ function assetStatus(a) {
   if (p.state === 'failed') return { short: 'Proxy gagal', bad: true, long: p.error || 'Proxy gagal dibuat.', retry: true };
   return { short: 'Siap' };
 }
+let binWant = 'all'; // which part of the media is listed
+const ICON = {
+  all: 'M2 3.5h12v9H2zM2 6h12',
+  fav: 'm8 2.2 1.8 3.7 4.1.6-3 2.9.7 4L8 11.5l-3.6 1.9.7-4-3-2.9 4.1-.6z',
+  video: 'M2 4h8.5v8H2zM10.5 7 14 5v6l-3.5-2',
+  audio: 'M2.5 6.5v3M5.3 4v8M8 2.5v11M10.7 5v6M13.5 6.5v3',
+  folder: 'M1.5 4V13h13V5.2H7.8L6.4 3.5H1.5z',
+  eye: 'M1.5 8C4 3.8 12 3.8 14.5 8 12 12.2 4 12.2 1.5 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z',
+  hidden: 'M1.5 8C4 3.8 12 3.8 14.5 8 12 12.2 4 12.2 1.5 8zM2.5 13.5l11-11',
+  ok: 'M2.5 8.5 6 12l7.5-8',
+  warn: 'M8 2 15 14H1zM8 6.5v3.5M8 11.6v.9',
+  lock: 'M4 7V5a4 4 0 0 1 8 0v2M3 7h10v7H3z',
+  sound: 'M2 6v4h2.5L8 13V3L4.5 6zM10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.3 6.3 0 0 1 0 9',
+  text: 'M2 3.5h12v9H2zM4.5 8.2h7M4.5 10.3h4',
+};
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+  s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('aria-hidden', 'true');
+  p.setAttribute('d', ICON[name]);
+  s.append(p);
+  return s;
+}
 function renderBin() {
   const q = $('bin-search').value.trim().toLowerCase();
-  const pickBox = $('bin-filter'), was = pickBox.value || 'all';
   const folders = [...new Set(S.assets.map((a) => a.bin).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  if (!pickBox.matches(':focus') || !pickBox.options.length) {
-    pickBox.textContent = '';
-    for (const [v, t] of [['all', 'Semua'], ['fav', 'Favorit'], ['video', 'Video'], ['audio', 'Audio'], ...folders.map((f) => ['bin:' + f, f])]) pickBox.append(el('option', { value: v, selected: v === was }, t));
-  }
   $('bin-names').textContent = '';
   for (const f of folders) $('bin-names').append(el('option', { value: f }));
-  const want = pickBox.value;
-  const keep = (a) => (want === 'fav' ? a.favorite : want === 'video' ? a.has_video : want === 'audio' ? !a.has_video : want.startsWith('bin:') ? a.bin === want.slice(4) : true);
-  const list = S.assets.filter((a) => a.name.toLowerCase().includes(q) && keep(a));
+  if (binWant.startsWith('bin:') && !folders.includes(binWant.slice(4))) binWant = 'all';
+  const keepIn = (a, want) => (want === 'fav' ? a.favorite : want === 'video' ? a.has_video : want === 'audio' ? !a.has_video : want.startsWith('bin:') ? a.bin === want.slice(4) : true);
+  const list = S.assets.filter((a) => a.name.toLowerCase().includes(q) && keepIn(a, binWant));
+  const box = $('bin-folders'), held = box.contains(document.activeElement) ? document.activeElement.dataset.bin : null;
+  box.textContent = '';
+  for (const [v, t] of [['all', 'Semua'], ['fav', 'Favorit'], ['video', 'Video'], ['audio', 'Audio'], ...folders.map((f) => ['bin:' + f, f])]) {
+    const b = el('button', { type: 'button', title: t }, icon(v.startsWith('bin:') ? 'folder' : v), el('span', {}, t), el('span', { className: 'n' }, String(S.assets.filter((a) => keepIn(a, v)).length)));
+    b.dataset.bin = v;
+    b.setAttribute('aria-pressed', String(v === binWant));
+    b.addEventListener('click', () => { binWant = v; renderBin(); });
+    box.append(el('li', {}, b));
+    if (held === v) b.focus();
+  }
   const ul = $('bin-list');
   const focus = ul.contains(document.activeElement) ? document.activeElement.dataset.id : null;
   ul.textContent = '';
   $('bin-empty').hidden = S.assets.length > 0;
-  $('bin-cols').hidden = list.length === 0;
   $('bin-nomatch').hidden = !(S.assets.length && !list.length);
-  $('bin-nomatch').textContent = q ? `Tidak ada media bernama "${$('bin-search').value.trim()}"${want === 'all' ? '' : ' di pilihan ini'}.` : want === 'fav' ? 'Belum ada favorit. Pilih media, lalu tekan Favorit.' : 'Tidak ada media di pilihan ini.';
+  $('bin-nomatch').textContent = q ? `Tidak ada media bernama "${$('bin-search').value.trim()}"${binWant === 'all' ? '' : ' di pilihan ini'}.` : binWant === 'fav' ? 'Belum ada favorit. Pilih media, lalu tekan Favorit.' : 'Tidak ada media di pilihan ini.';
   if (selectedAsset && !assetById(selectedAsset)) selectedAsset = null;
   for (const a of list) {
     const st = assetStatus(a);
-    const pic = el('canvas', { className: 'bin-thumb' + (a.offline ? ' missing' : ''), width: 88, height: 50 });
+    const pic = el('canvas', { className: 'bin-thumb' + (a.offline ? ' missing' : ''), width: 160, height: 90 });
     pic.dataset.asset = a.id;
     pic.setAttribute('aria-hidden', 'true');
     const b = el('button', { type: 'button', className: 'bin-item', title: a.name },
-      el('span', { className: 'bin-name' }, pic, el('span', {}, a.name)),
-      el('span', { className: 'tnum' }, shortTime(a.duration_frames)),
+      pic, el('span', { className: 'bin-name' }, a.name),
+      el('span', { className: 'bin-time tnum' }, shortTime(a.duration_frames)),
       el('span', { className: 'bin-status ' + (st.bad ? 'error' : 'muted') }, st.short));
     b.dataset.id = a.id;
     b.setAttribute('aria-pressed', String(a.id === selectedAsset));
-    b.addEventListener('click', () => { selectedAsset = a.id; renderBin(); renderInspector(); });
+    b.addEventListener('click', () => { selectedAsset = a.id; renderBin(); renderInspector(); showPicked(); });
     b.addEventListener('dblclick', () => place(false));
     ul.append(el('li', {}, b));
     if (focus === a.id) b.focus();
@@ -51,6 +77,8 @@ function renderBin() {
   renderBinThumbs();
   renderBinDetail();
 }
+// the details below take room, which must not hide what was just picked
+function showPicked() { const b = $('bin-list').querySelector('[aria-pressed="true"]'); if (b) b.scrollIntoView({ block: 'nearest' }); }
 function renderBinThumbs() {
   if (!S || !S.open) return;
   for (const pic of document.querySelectorAll('.bin-thumb')) {
@@ -60,18 +88,18 @@ function renderBinThumbs() {
     if (a.has_video) {
       const im = thumb(a.id, Math.min(25, Math.floor(a.duration_frames / 2)));
       if (!im) continue;
-      c.drawImage(im, 0, 0, 88, 50);
+      c.drawImage(im, 0, 0, 160, 90);
     } else {
       const p = wave(a.id);
       if (!p) continue;
-      c.fillStyle = COL['clip-audio']; c.fillRect(0, 0, 88, 50);
+      c.fillStyle = COL['clip-audio']; c.fillRect(0, 0, 160, 90);
       c.fillStyle = COL.wave;
-      const n = p.length / 88;
-      for (let x = 0; x < 88; x += 1) {
+      const n = p.length / 160;
+      for (let x = 0; x < 160; x += 1) {
         let m = 0;
         for (let i = Math.floor(x * n); i < (x + 1) * n; i += 1) if (p[i] > m) m = p[i];
-        const v = Math.max(1, m / 255 * 46);
-        c.fillRect(x, 25 - v / 2, 1, v);
+        const v = Math.max(1, m / 255 * 78);
+        c.fillRect(x, 45 - v / 2, 1, v);
       }
     }
     pic.dataset.done = '1';
@@ -107,7 +135,6 @@ $('insert-btn').addEventListener('click', () => place(false));
 $('overwrite-btn').addEventListener('click', () => place(true));
 $('retry-btn').addEventListener('click', () => call('retry_proxy', { assetId: selectedAsset }));
 $('bin-search').addEventListener('input', renderBin);
-$('bin-filter').addEventListener('change', renderBin);
 $('fav-btn').addEventListener('click', () => call('set_asset_meta', { assetId: selectedAsset, favorite: !assetById(selectedAsset).favorite }));
 $('bin-name').addEventListener('change', (e) => call('set_asset_meta', { assetId: e.target.dataset.for, bin: e.target.value.trim() }));
 $('import-btn').addEventListener('click', async () => {
@@ -178,15 +205,27 @@ function saveText(change) {
   const t = { ...currentText(), ...change };
   return call('set_text', { id: t.id, text: t.text, style: t.style, motion: t.motion, accent: t.accent, start: t.start, end: t.end });
 }
-async function addTitle() {
+const TITLES = [
+  ['title', 'Judul', 'Judul baru', 'none', ''], ['lower_third', 'Nama', 'Nama lengkap\nJabatan', 'slide', 'low'], ['caption', 'Subtitle', 'Subtitle baru', 'none', 'cap'],
+  ['chart', 'Grafik batang', 'Judul grafik\nContoh A: 40\nContoh B: 25', 'grow', 'bars'], ['counter', 'Angka berjalan', '100\nKeterangan', 'grow', ''],
+];
+for (const [style, name, , , look] of TITLES) {
+  const face = el('span', { className: `face ${look}` }, ...(look === 'bars' ? [el('i'), el('i'), el('i')] : [style === 'counter' ? '100' : style === 'caption' ? 'Baris subtitle' : name]));
+  face.setAttribute('aria-hidden', 'true');
+  const b = el('button', { type: 'button' }, face, el('b', {}, name));
+  b.addEventListener('click', () => addTitle(style));
+  $('title-list').append(el('li', {}, b));
+}
+async function addTitle(style = 'title') {
+  const [, , text, motion] = TITLES.find((t) => t[0] === style);
   const old = new Set(S.subtitles.map((t) => t.id));
-  const r = await call('set_text', { id: null, text: 'Judul baru', style: 'title', motion: 'none', accent: [242, 178, 51], start: playhead, end: playhead + Math.round(3 * fpsNum()) });
+  const r = await call('set_text', { id: null, text, style, motion, accent: [242, 178, 51], start: playhead, end: playhead + Math.round(3 * fpsNum()) });
   if (!r) return;
   showTab('clip');
   selectText(r.subtitles.find((t) => !old.has(t.id)).id);
   $('text-body').focus(); $('text-body').select();
 }
-$('title-btn').addEventListener('click', addTitle);
+$('title-btn').addEventListener('click', () => addTitle());
 $('text-body').addEventListener('change', (e) => { if (e.target.value.trim()) saveText({ text: e.target.value }); else { e.target.value = currentText().text; toast('Teks tidak boleh kosong. Pakai Hapus teks untuk membuangnya.'); } });
 // A chart or counter needs numbers: a text without them gets rows to type over.
 $('text-style').addEventListener('change', async (e) => {
@@ -494,21 +533,21 @@ $('expand-btn').addEventListener('click', async () => {
 });
 
 // ---------- tabs ----------
-const TABS = ['clip', 'versions'];
+const TABS = [['clip', 'versions'], ['media', 'titles'], ['basic', 'curve']];
 function showTab(name) {
-  for (const t of TABS) {
+  for (const t of TABS.find((g) => g.includes(name))) {
     const on = t === name;
     $('tab-' + t).setAttribute('aria-selected', String(on));
     $('tab-' + t).tabIndex = on ? 0 : -1;
     $('pane-' + t).hidden = !on;
   }
 }
-for (const t of TABS) {
+for (const group of TABS) for (const t of group) {
   $('tab-' + t).addEventListener('click', () => showTab(t));
   $('tab-' + t).addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.stopPropagation();
-    const n = TABS[(TABS.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length];
+    const n = group[(group.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1) + group.length) % group.length];
     showTab(n);
     $('tab-' + n).focus();
   });

@@ -61,6 +61,7 @@ struct Job {
 
 #[derive(Default)]
 struct AppState {
+    booted: AtomicBool,
     session: Mutex<Option<Session>>,
     preview: Mutex<Option<Preview>>,
     /// small program pictures for scopes and reframing
@@ -1696,6 +1697,54 @@ fn viewer_selftest(app: tauri::AppHandle, out: PathBuf, media: PathBuf) {
     app.exit(if report["ok"] == json!(true) { 0 } else { 1 });
 }
 
+fn show_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Everything slow about starting, run once the splash is on screen. Each
+/// finished step is reported, so the splash bar shows what really happened.
+#[tauri::command]
+async fn boot(app: tauri::AppHandle) {
+    let st: S = app.state();
+    if st.booted.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return; // the page was reloaded
+    }
+    // The window is transparent, so it stays hidden until the splash exists.
+    show_window(&app);
+    let done = |step: &str| {
+        let _ = app.emit("boot", step);
+    };
+    // the GPU surface belongs to the window, so it is made on its thread
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            init_viewer(&handle);
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.recv();
+    }
+    done("viewer");
+    init_audio(&app);
+    done("audio");
+    if let Ok(p) = std::env::var("ALUR_OPEN") {
+        if let Ok((ed, _)) = persist::open_with_recovery(Path::new(&p)) {
+            let _ = install_session(&st, ed, PathBuf::from(p));
+            queue_missing_proxies(&app);
+        }
+    }
+    done("project");
+    if let (Ok(out), Ok(media)) = (std::env::var("ALUR_VIEWER_SELFTEST"), std::env::var("ALUR_SELFTEST_MEDIA")) {
+        let h = app.clone();
+        std::thread::spawn(move || viewer_selftest(h, PathBuf::from(out), PathBuf::from(media)));
+    }
+}
+
 fn main() {
     let state = Arc::new(AppState::default());
     let autosave_state = state.clone();
@@ -1731,7 +1780,11 @@ fn main() {
                     parts.next().and_then(|x| x.parse::<Id>().ok()),
                 );
                 let arg = parts.next().and_then(|x| x.parse::<i64>().ok());
+                let index = parts.next().and_then(|x| x.parse::<usize>().ok());
                 match (what, id, arg) {
+                    ("lut", Some(id), Some(f)) => {
+                        return responder.respond(screens::lut_response(&st, id, f, index))
+                    }
                     ("thumb", Some(id), Some(f)) => {
                         return responder.respond(thumb_response(&st, id, f))
                     }
@@ -1773,12 +1826,19 @@ fn main() {
             }
         })
         .setup(move |app| {
-            init_viewer(app.handle());
-            init_audio(app.handle());
             // Autosave: the journal is written on every commit; the full
             // manifest is rewritten at most every 10 s when something changed.
             let handle = app.handle().clone();
+            let shown = app.handle().clone();
             let st = autosave_state.clone();
+            std::thread::spawn(move || {
+                // a page that never starts must not leave an invisible app
+                std::thread::sleep(Duration::from_secs(5));
+                let st: S = shown.state();
+                if !st.booted.load(std::sync::atomic::Ordering::SeqCst) {
+                    show_window(&shown);
+                }
+            });
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(2));
                 let due = st
@@ -1793,25 +1853,10 @@ fn main() {
                     notify(&handle);
                 }
             });
-            if let Ok(p) = std::env::var("ALUR_OPEN") {
-                let st: S = app.state();
-                if let Ok((ed, _)) = persist::open_with_recovery(Path::new(&p)) {
-                    let _ = install_session(&st, ed, PathBuf::from(p));
-                    queue_missing_proxies(app.handle());
-                }
-            }
-            if let (Ok(out), Ok(media)) = (
-                std::env::var("ALUR_VIEWER_SELFTEST"),
-                std::env::var("ALUR_SELFTEST_MEDIA"),
-            ) {
-                let h = app.handle().clone();
-                std::thread::spawn(move || {
-                    viewer_selftest(h, PathBuf::from(out), PathBuf::from(media))
-                });
-            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            boot,
             create_project,
             open_project,
             get_state,

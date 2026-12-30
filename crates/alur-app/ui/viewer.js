@@ -27,7 +27,9 @@ function reportViewerRect() {
   const d = window.devicePixelRatio || 1;
   invoke('viewer_rect', { x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d, pageH: window.innerHeight * d });
 }
-invoke('viewer_info').then((v) => {
+// Both run from boot() in app.js, when the engine has opened its devices.
+async function startViewer() {
+  const v = await invoke('viewer_info');
   nativeViewer = !!v.native;
   window.__ALUR_VIEWER = v;
   if (!nativeViewer) return;
@@ -35,8 +37,7 @@ invoke('viewer_info').then((v) => {
   new ResizeObserver(reportViewerRect).observe(document.querySelector('.screen'));
   window.addEventListener('resize', reportViewerRect);
   reportViewerRect();
-  if (S && S.open) requestFrame(playhead);
-});
+}
 function showNative(k, t0) {
   return invoke('viewer_show', { k }).then((r) => {
     decodeMs.push(r.decode_ms);
@@ -77,10 +78,11 @@ function requestFrame(k) {
 // samples the device has played (picture follows sound). Without audio,
 // or in reverse, the wall clock drives it.
 let audioOk = false, audioClock = false, audioPos = null, audioPosAt = 0, audioPolling = false;
-invoke('audio_info').then((a) => {
+async function startAudio() {
+  const a = await invoke('audio_info');
   audioOk = !!a.ok;
   $('audio-note').textContent = a.ok ? `Audio: ${a.device}, ${a.rate / 1000} kHz` : `Audio tidak tersedia: ${a.error}`;
-});
+}
 function pollAudio() {
   if (audioPolling) return;
   audioPolling = true;
@@ -142,6 +144,7 @@ function stop() {
   $('play-shape').setAttribute('d', PLAY);
   $('play').setAttribute('aria-label', 'Putar');
   playheadMoved();
+  drawTimeline(); // film strips load only while stopped
   const pq = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.round((s.length - 1) * p))] : null; };
   invoke('report_metrics', { m: { kind: 'playback', wanted, shown: shownDuringPlay.size, dropped: wanted - shownDuringPlay.size, native: nativeViewer, width: nativeViewer ? 1280 : screenCanvas.width, height: nativeViewer ? 720 : screenCanvas.height, fetch_ms_p50: pq(fetchMs, 0.5), fetch_ms_p95: pq(fetchMs, 0.95), engine_ms_p50: pq(decodeMs, 0.5), engine_ms_p95: pq(decodeMs, 0.95), audio_clock: audioClock, audio_underruns: audioPos ? audioPos.underruns : null, meter_peak_db: ((h) => (Number.isFinite(h) ? h : null))(Math.max(-Infinity, ...((meterCh.get('master') || {}).hold || []))) } });
 }
@@ -198,3 +201,5 @@ $('quality-btn').addEventListener('click', async () => {
 });
 $('step-back').addEventListener('click', () => { stop(); seek(playhead - 1); });
 $('step-fwd').addEventListener('click', () => { stop(); seek(playhead + 1); });
+$('go-start').addEventListener('click', () => { stop(); seek(0); });
+$('go-end').addEventListener('click', () => { stop(); seek(S.duration_frames - 1); });

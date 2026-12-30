@@ -3,12 +3,13 @@
 
 const tl = $('tl'), tlBody = $('tl-body');
 const RULER = 22, STORY = 24, ADD_ROW = 28;
+const PX_MIN = 0.002, PX_MAX = 40;
 let pxPerFrame = 1, scrollFrame = 0, fitMode = true;
 
 const css = getComputedStyle(document.documentElement);
-const COL = Object.fromEntries(['gap', 'panel', 'lane', 'text', 'muted', 'accent', 'danger', 'clip-video', 'clip-audio', 'wave', 'clip-text', 'story-active', 'on-accent']
+const COL = Object.fromEntries(['gap', 'panel', 'panel-2', 'lane', 'line', 'text', 'muted', 'accent', 'accent-text', 'on-accent', 'play', 'on-play', 'select', 'danger', 'warn', 'ok', 'clip-video', 'clip-title', 'clip-audio', 'wave', 'clip-music', 'wave-music', 'clip-ambience', 'wave-ambience']
   .map((n) => [n, css.getPropertyValue('--' + n).trim()]));
-const FONT = '12px "IBM Plex Sans Condensed"', FONT_BOLD = '600 ' + FONT;
+const FONT = '12px "Noto Sans SemiCondensed"', FONT_BOLD = '600 ' + FONT;
 
 // ---------- layout ----------
 // Rows from top to bottom: subtitles when there are any, video tracks with
@@ -21,7 +22,7 @@ function layout() {
   const video = S.tracks.filter((t) => t.kind === 'video');
   const audio = S.tracks.filter((t) => t.kind === 'audio');
   [...video].reverse().forEach((t) => list.push({ track: t, w: t === video[0] ? 72 : 46 }));
-  audio.forEach((t, i) => list.push({ track: t, w: i === 0 ? 66 : 40 }));
+  audio.forEach((t, i) => list.push({ track: t, w: i === 0 ? 58 : 40 }));
   // the other screens show only the rows their work needs
   const main = video.find((t) => t.clips.length) || video[0], rowOf = (t) => list.find((r) => r.track === t);
   if (ws === 'mix') list = list.filter((r) => r.track.kind === 'audio');
@@ -56,11 +57,12 @@ function updateScroll() {
   scrollFrame = Math.max(0, Math.min(scrollFrame, max));
   sc.value = String(Math.floor(scrollFrame));
   sc.disabled = max <= 0;
+  $('zoom-range').value = String(100 * Math.log(pxPerFrame / PX_MIN) / Math.log(PX_MAX / PX_MIN));
 }
 function zoom(f, anchor = playhead) {
   fitMode = false;
   const px = Math.max(0, Math.min(tl.clientWidth, xOf(anchor)));
-  pxPerFrame = Math.max(0.002, Math.min(40, pxPerFrame * f));
+  pxPerFrame = Math.max(PX_MIN, Math.min(PX_MAX, pxPerFrame * f));
   scrollFrame = anchor - px / pxPerFrame;
   updateScroll();
   drawTimeline();
@@ -69,6 +71,7 @@ function zoom(f, anchor = playhead) {
 function zoomFit() { fitMode = true; fit(); drawTimeline(); saveLayout(); }
 $('zoom-in').addEventListener('click', () => zoom(1.6));
 $('zoom-out').addEventListener('click', () => zoom(1 / 1.6));
+$('zoom-range').addEventListener('input', (e) => zoom(PX_MIN * (PX_MAX / PX_MIN) ** (e.target.value / 100) / pxPerFrame));
 $('zoom-fit').addEventListener('click', zoomFit);
 $('tl-scroll').addEventListener('input', (e) => { fitMode = false; scrollFrame = +e.target.value; drawTimeline(); saveLayout(); });
 tl.addEventListener('wheel', (e) => {
@@ -89,7 +92,7 @@ tl.addEventListener('wheel', (e) => {
 // Loaded one at a time so a long timeline does not start dozens of
 // decoders; `null` marks a picture that could not be made.
 const thumbs = new Map(), peaks = new Map();
-const wantedMedia = [];
+const wantedMedia = [], filmWant = [];
 let mediaBusy = false;
 function wantMedia(map, key, url, decode) {
   if (map.has(key)) return map.get(key);
@@ -101,8 +104,8 @@ function wantMedia(map, key, url, decode) {
 async function pumpMedia() {
   if (mediaBusy) return;
   mediaBusy = true;
-  while (wantedMedia.length) {
-    const j = wantedMedia.shift();
+  while (wantedMedia.length || (filmWant.length && !playing)) {
+    const j = wantedMedia.shift() || filmWant.shift();
     try {
       const r = await fetch(alurUrl(j.url));
       if (!r.ok) throw new Error(r.headers.get('X-Error') || String(r.status));
@@ -124,7 +127,15 @@ function decodeThumb(buf) {
 }
 function thumb(asset, frame) { return wantMedia(thumbs, asset + '/' + frame, `thumb/${asset}/${frame}`, decodeThumb); }
 function wave(asset) { return wantMedia(peaks, asset, `peaks/${asset}`, (b) => new Uint8Array(b)); }
-function forgetMedia() { thumbs.clear(); peaks.clear(); wantedMedia.length = 0; }
+function forgetMedia() { thumbs.clear(); peaks.clear(); wantedMedia.length = filmWant.length = 0; }
+// A picture along a clip. Until it is there, the nearest one already loaded
+// stands in; pictures scrolled out of view are dropped from the queue.
+function film(asset, frame) {
+  const key = `${asset}/${frame}`;
+  if (thumbs.has(key)) return thumbs.get(key);
+  if (!filmWant.some((j) => j.key === key)) filmWant.push({ map: thumbs, key, url: 'thumb/' + key, decode: decodeThumb });
+  return undefined;
+}
 
 // ---------- drawing ----------
 function label(c, text, x, y, maxW, color) {
@@ -138,18 +149,35 @@ function label(c, text, x, y, maxW, color) {
   c.fillStyle = color || COL.text;
   c.fillText(s, x, y);
 }
+function box(c, x, y, w, h, r = 4) { c.beginPath(); c.roundRect(x, y, Math.max(1, w), h, Math.max(0, Math.min(r, w / 2))); }
+// Sound is coloured by what the track holds, read from its name.
+function soundColor(t) {
+  if (/musik|music|bgm|lagu/i.test(t.name)) return ['clip-music', 'wave-music'];
+  if (/suasana|ambien|atmos|sfx|efek/i.test(t.name)) return ['clip-ambience', 'wave-ambience'];
+  return ['clip-audio', 'wave'];
+}
+function drawFilm(c, cl, x0, x1, y, h, w) {
+  const iw = h * 16 / 9, fps = fpsNum(), head = thumb(cl.thumb.asset, cl.thumb.frame);
+  const grid = Math.max(1, Math.round(2 ** Math.ceil(Math.log2(iw / pxPerFrame / fps)) * fps));
+  for (let x = x0 + Math.max(0, Math.floor(-x0 / iw)) * iw; x < Math.min(x1, w); x += iw) {
+    const at = (x - x0) / pxPerFrame, src = Math.max(0, cl.source_in + sourceOffset(cl, at));
+    const im = x === x0 || cl.compound || !cl.speed ? head : film(cl.asset_id, Math.floor(src / grid) * grid) || head;
+    if (im) c.drawImage(im, x, y, iw, h);
+    c.fillStyle = COL.gap; c.globalAlpha *= 0.5; c.fillRect(x, y, 1, h); c.globalAlpha *= 2;
+  }
+}
 function drawPadlock(c, x, y) {
   c.fillStyle = COL.text;
   c.fillRect(x, y + 4, 9, 7);
   c.strokeStyle = COL.text; c.lineWidth = 1.5;
   c.beginPath(); c.arc(x + 4.5, y + 4, 2.7, Math.PI, 0); c.stroke();
 }
-function drawWave(c, cl, x0, x1, y, h, w) {
+function drawWave(c, cl, x0, x1, y, h, w, color) {
   const p = wave(cl.asset_id);
   if (!p || !cl.speed) return;
   const perFrame = 50 / fpsNum(), gain = Math.pow(10, cl.gain_db / 20);
   const mid = y + h / 2, amp = h / 2 - 2;
-  c.fillStyle = COL.wave;
+  c.fillStyle = COL[color];
   c.beginPath();
   for (let px = Math.max(0, Math.floor(x0)); px < Math.min(w, x1); px += 1) {
     const from = px / pxPerFrame + scrollFrame - cl.start;
@@ -170,8 +198,9 @@ function drawClip(c, t, cl, r, w) {
   const y = r.y, h = r.h - 1, bw = Math.max(1, cw - 1);
   const isVideo = t.kind === 'video';
   c.save();
-  c.beginPath(); c.rect(x0, y, bw, h); c.clip();
-  c.globalAlpha = t.muted ? 0.45 : 1;
+  box(c, x0, y, bw, h); c.clip();
+  const alpha = t.muted ? 0.45 : 1;
+  c.globalAlpha = alpha;
   if (cl.offline) {
     c.setLineDash([4, 3]); c.strokeStyle = COL.danger; c.lineWidth = 1;
     c.strokeRect(x0 + 0.5, y + 0.5, bw - 1, h - 1);
@@ -181,31 +210,27 @@ function drawClip(c, t, cl, r, w) {
     c.restore();
     return;
   }
-  c.fillStyle = COL[isVideo ? 'clip-video' : 'clip-audio'];
+  const [ground, wave_] = isVideo ? ['clip-video'] : soundColor(t);
+  c.fillStyle = COL[ground];
   c.fillRect(x0, y, bw, h);
-  let tx = x0 + 5;
-  if (isVideo && cl.thumb && cw > 24) {
-    const im = thumb(cl.thumb.asset, cl.thumb.frame);
-    const iw = Math.min(h * 16 / 9, 96);
-    if (im) {
-      const sw = Math.min(160, 90 * iw / h);
-      c.drawImage(im, (160 - sw) / 2, 0, sw, 90, x0, y, iw, h);
-    }
-    tx = x0 + iw + 5;
-  }
-  if (!isVideo && !cl.compound) drawWave(c, cl, x0, x1, y, h, w);
+  // the name sits on a strip of its own, above the pictures or the wave
+  const bar = h > 30 ? 16 : 0;
+  if (isVideo && cl.thumb && cw > 12) drawFilm(c, cl, x0, x1, y + bar, h - bar, w);
+  if (!isVideo && !cl.compound) drawWave(c, cl, x0, x1, y + bar, h - bar, w, wave_);
+  // a name whose start is scrolled away moves along with the view
+  const tx = Math.max(x0, 0) + 6;
   const room = x1 - tx - 6;
   const pace = cl.ramp.length ? `${rampPercent(cl, 0)}% ke ${rampPercent(cl, cl.frames)}%`.replaceAll('.', ',') : cl.speed === 0 ? 'Gambar diam' : cl.speed !== 1 ? `${+(Math.abs(cl.speed) * 100).toFixed(1)}%${cl.speed < 0 ? ' mundur' : ''}`.replace('.', ',') : '';
-  const name = pace && !isVideo ? `${cl.name}, ${pace}` : cl.name;
-  if (!isVideo && room > 14) {
-    c.fillStyle = COL['clip-audio'];
-    c.fillRect(x0, y, Math.min(room, c.measureText(name).width) + 10, 17);
+  const name = [cl.name, pace, cl.compound && `Compound, ${cl.compound} klip`].filter(Boolean).join(', ');
+  if (!bar && room > 14) {
+    c.fillStyle = COL[ground];
+    c.fillRect(tx - 6, y, Math.min(room, c.measureText(name).width) + 12, 16);
   }
   if (cl.dissolve) {
     // a wedge at the cut: the previous picture still shows here
     c.fillStyle = COL.gap; c.globalAlpha = 0.6;
     c.beginPath(); c.moveTo(x0, y); c.lineTo(x0 + cl.dissolve * pxPerFrame, y); c.lineTo(x0, y + h); c.fill();
-    c.globalAlpha = t.muted ? 0.45 : 1;
+    c.globalAlpha = alpha;
   }
   if (cl.fade_in || cl.fade_out) {
     c.strokeStyle = COL.text; c.lineWidth = 1;
@@ -221,12 +246,11 @@ function drawClip(c, t, cl, r, w) {
       c.beginPath(); c.moveTo(x, m - 4); c.lineTo(x + 4, m); c.lineTo(x, m + 4); c.lineTo(x - 4, m); c.fill();
     }
   }
-  label(c, name, tx, y + 13, room);
-  if (pace && isVideo && h > 30) label(c, pace, tx, y + 27, room);
-  if (cl.compound && h > 30) label(c, `Compound, ${cl.compound} klip`, tx, y + 27, room);
+  label(c, name, tx, y + 12, room);
   if (isVideo && h > 44 && room > 60 && lockOver(cl.start, cl.start + cl.frames)) {
-    drawPadlock(c, tx, y + h - 17);
-    label(c, 'Terkunci', tx + 14, y + h - 7, room - 14);
+    c.fillStyle = COL.panel; box(c, tx - 2, y + h - 21, Math.min(room, 72), 18); c.fill();
+    drawPadlock(c, tx + 3, y + h - 18);
+    label(c, 'Terkunci', tx + 17, y + h - 8, room - 20);
   }
   c.restore();
 }
@@ -237,12 +261,12 @@ function drawStory(c, w) {
     const end = i + 1 < S.story.length ? S.story[i + 1].start : Math.max(S.duration_frames, b.start);
     const x0 = xOf(b.start), x1 = xOf(end);
     if (x0 > w || x1 < 0) return;
-    if (playhead >= b.start && playhead < end) { c.fillStyle = COL['story-active']; c.fillRect(x0, RULER, x1 - x0, STORY); }
-    c.fillStyle = COL.gap; c.fillRect(x0, RULER, 1, STORY);
-    c.save(); c.beginPath(); c.rect(x0, RULER, Math.max(0, x1 - x0 - 2), STORY); c.clip();
-    c.font = FONT_BOLD; c.fillStyle = COL.accent; c.fillText(String(i + 1), x0 + 6, RULER + 16);
+    const here = playhead >= b.start && playhead < end;
+    c.save(); box(c, x0 + 1, RULER + 2, x1 - x0 - 2, STORY - 4); c.clip();
+    c.fillStyle = COL[here ? 'accent' : 'clip-title']; c.fillRect(x0, RULER, x1 - x0, STORY);
+    c.font = FONT_BOLD; c.fillStyle = COL['on-accent']; c.fillText(String(i + 1), x0 + 8, RULER + 16);
     c.font = FONT;
-    label(c, b.title, x0 + 20, RULER + 16, x1 - x0 - 26);
+    label(c, b.title, x0 + 22, RULER + 16, x1 - x0 - 28);
     c.restore();
   });
   if (!S.story.length && S.duration_frames) label(c, 'Belum ada bagian cerita. Tekan M di awal setiap bagian.', 8, RULER + 16, w - 16, COL.muted);
@@ -250,13 +274,19 @@ function drawStory(c, w) {
 }
 // Proposed cuts, dashed until they are applied.
 function drawPauses(c, w) {
-  if (ws !== 'story' || !pauses || pausesFor !== S.revision) return;
+  if ((ws !== 'story' && ws !== 'multicam') || !pauses || pausesFor !== S.revision) return;
   c.lineWidth = 1; c.setLineDash([4, 3]);
   for (const p of pauses.slices) {
     const x = xOf(p.start), pw = (p.end - p.start) * pxPerFrame;
     if (x > w || x + pw < 0) continue;
-    if (p.on) { c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(x, RULER + STORY, pw, tlHeight); }
-    c.strokeStyle = p.on ? COL.text : COL.muted;
+    if (p.on) {
+      c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(x, RULER + STORY, pw, tlHeight);
+      c.save(); c.beginPath(); c.rect(x, RULER + STORY, pw, tlHeight); c.clip();
+      c.setLineDash([]); c.strokeStyle = COL.warn; c.globalAlpha = 0.55; c.beginPath();
+      for (let q = Math.max(x, 0) - tlHeight; q < Math.min(x + pw, w); q += 9) { c.moveTo(q, tlHeight); c.lineTo(q + tlHeight, 0); }
+      c.stroke(); c.restore();
+    }
+    c.strokeStyle = p.on ? COL.warn : COL.muted;
     c.strokeRect(x + 0.5, RULER + STORY + 0.5, Math.max(1, pw - 1), tlHeight - RULER - STORY - 2);
   }
   c.setLineDash([]);
@@ -266,7 +296,7 @@ function drawGhost(c, w) {
   const cl = findClip(drag.clipId);
   if (!cl) return;
   const d = drag.delta, op = drag.op;
-  c.strokeStyle = COL.accent; c.lineWidth = 2; c.setLineDash([5, 3]);
+  c.strokeStyle = COL.select; c.lineWidth = 2; c.setLineDash([5, 3]);
   for (const r of rows) {
     if (!r.track) continue;
     for (const x of rowClips(r)) {
@@ -322,21 +352,30 @@ function paintTimeline() {
     c.beginPath(); c.moveTo(x - 4, RULER - 9); c.lineTo(x + 4, RULER - 9); c.lineTo(x + 4, RULER - 4); c.lineTo(x, RULER); c.lineTo(x - 4, RULER - 4); c.fill();
   }
   drawStory(c, w);
+  filmWant.length = 0;
   for (const r of rows) {
     c.fillStyle = COL.gap; c.fillRect(0, r.y + r.h - 1, w, 1);
     if (r.subs) {
       for (const s of S.subtitles) {
         const x0 = xOf(s.start), sw = (s.end - s.start) * pxPerFrame - 1;
         if (x0 > w || x0 + sw < 0) continue;
-        c.fillStyle = COL['clip-text']; c.fillRect(x0, r.y, Math.max(1, sw), r.h - 1);
+        c.fillStyle = COL['clip-title']; box(c, x0, r.y + 1, sw, r.h - 3); c.fill();
         label(c, s.text, x0 + 5, r.y + r.h / 2 + 4, sw - 8);
-        if (s.id === selectedText) { c.strokeStyle = COL.accent; c.lineWidth = 2; c.strokeRect(x0 + 1, r.y + 1, Math.max(1, sw - 2), r.h - 3); }
+        if (s.id === selectedText) { c.strokeStyle = COL.select; c.lineWidth = 2; box(c, x0 + 1, r.y + 2, sw - 2, r.h - 5); c.stroke(); }
       }
       continue;
     }
     if (r.angle) {
-      c.fillStyle = '#2c3339';
-      for (const cl of r.track.clips) if (cl.multicam && cl.asset_id !== r.angle) c.fillRect(xOf(cl.start), r.y, cl.frames * pxPerFrame - 1, r.h - 1);
+      // what this camera recorded while another one is used, dimmed
+      for (const cl of r.track.clips) {
+        const x = xOf(cl.start), cw = cl.frames * pxPerFrame - 1;
+        if (!cl.multicam || cl.asset_id === r.angle || x > w || x + cw < 0) continue;
+        c.save(); box(c, x, r.y, cw, r.h - 1); c.clip();
+        c.fillStyle = COL['panel-2']; c.fillRect(x, r.y, cw, r.h);
+        const from = Math.round((cl.multicam.master_in + r.offset) * fpsNum());
+        if (from >= 0) { c.globalAlpha = 0.28; drawFilm(c, { ...cl, asset_id: r.angle, source_in: from, ramp: [], speed: 1, thumb: { asset: r.angle, frame: from } }, x, x + cw, r.y, r.h - 1, w); }
+        c.restore();
+      }
     }
     for (const cl of rowClips(r)) drawClip(c, r.track, cl, r, w);
     if (r.track.locked) { c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(0, r.y, w, r.h - 1); }
@@ -344,27 +383,28 @@ function paintTimeline() {
   // selection last, so a neighbour never covers the outline
   const sel = selectedClip && findClip(selectedClip);
   if (sel) {
-    c.strokeStyle = COL.accent; c.lineWidth = 2;
+    c.strokeStyle = COL.select; c.lineWidth = 2;
     for (const r of rows) for (const cl of rowClips(r)) {
-      if (cl.id === sel.id || (sel.link && cl.link === sel.link)) c.strokeRect(xOf(cl.start) + 1, r.y + 1, Math.max(1, cl.frames * pxPerFrame - 3), r.h - 3);
+      if (cl.id === sel.id || (sel.link && cl.link === sel.link)) { box(c, xOf(cl.start) + 1, r.y + 1, cl.frames * pxPerFrame - 3, r.h - 3); c.stroke(); }
     }
   }
   if (S.duration_frames === 0) label(c, 'Timeline kosong. Pilih media di panel kiri, lalu Sisipkan.', 12, RULER + STORY + 24, w - 24, COL.muted);
   if (markIn !== null || markOut !== null) {
     const a = markIn ?? 0, b = markOut ?? S.duration_frames;
-    c.fillStyle = COL.accent;
-    c.globalAlpha = 0.14; c.fillRect(xOf(a), RULER + STORY, (b - a) * pxPerFrame, h);
+    c.fillStyle = COL.play;
+    c.globalAlpha = 0.12; c.fillRect(xOf(a), RULER + STORY, (b - a) * pxPerFrame, h);
     c.globalAlpha = 1;
     c.fillRect(xOf(a), RULER - 3, (b - a) * pxPerFrame, 3);
     if (markIn !== null) c.fillRect(xOf(markIn), 0, 2, h);
     if (markOut !== null) c.fillRect(xOf(markOut) - 2, 0, 2, h);
   }
+  pumpMedia();
   drawPauses(c, w);
   drawGhost(c, w);
   const px = xOf(playhead);
-  c.fillStyle = COL.accent;
+  c.fillStyle = COL.play;
   c.fillRect(px - 1, 0, 2, h);
-  c.beginPath(); c.moveTo(px - 6, 0); c.lineTo(px + 6, 0); c.lineTo(px, 9); c.fill();
+  c.beginPath(); c.moveTo(px - 6, 0); c.lineTo(px + 6, 0); c.lineTo(px + 6, 7); c.lineTo(px, 13); c.lineTo(px - 6, 7); c.fill();
 }
 
 // ---------- track heads ----------
@@ -383,11 +423,11 @@ function renderHeads() {
   const focus = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   box.textContent = '';
   const place = (e, y, h) => { e.style.top = y + 'px'; e.style.height = h + 'px'; box.append(e); return e; };
-  place(el('div', { className: 'tl-head label-row' }, 'Alur cerita'), RULER, STORY);
+  place(el('div', { className: 'tl-head label-row' }, icon('text'), 'Alur cerita'), RULER, STORY);
   for (const r of rows) {
-    if (r.subs) { place(el('div', { className: 'tl-head label-row' }, 'T1 Teks'), r.y, r.h); continue; }
+    if (r.subs) { place(el('div', { className: 'tl-head label-row' }, icon('text'), 'T1 Teks'), r.y, r.h); continue; }
     if (r.angle) {
-      place(el('div', { className: 'tl-head label-row' }, el('b', {}, r.name), el('span', { className: 'role', title: r.role }, r.role)), r.y, r.h);
+      place(el('div', { className: `tl-head label-row${multicamAt(playhead)?.c.asset_id === r.angle ? ' on' : ''}` }, icon('video'), el('b', {}, r.name), el('span', { className: 'role', title: r.role }, r.role)), r.y, r.h);
       continue;
     }
     const t = r.track, sp = t.name.indexOf(' ');
@@ -395,7 +435,7 @@ function renderHeads() {
     const btn = (key, text, pressed, title, fn, cls) => {
       const b = el('button', { type: 'button', className: cls || 'flag', title });
       b.dataset.key = t.id + key;
-      b.setAttribute('aria-pressed', String(pressed));
+      if (key !== 'fx') b.setAttribute('aria-pressed', String(pressed));
       b.setAttribute('aria-label', `${title}, track ${t.name}`);
       b.append(text);
       b.addEventListener('click', fn);
@@ -408,10 +448,11 @@ function renderHeads() {
         renderHeads(); renderBinDetail();
       }, 'tname'),
       el('span', { className: 'role', title: role }, role));
-    if (t.kind === 'video') head.append(btn('mute', 'T', !t.muted, 'Tampilkan', () => call('set_track', { trackId: t.id, muted: !t.muted })));
+    if (t.kind === 'video') head.append(btn('mute', icon(t.muted ? 'hidden' : 'eye'), !t.muted, 'Tampilkan', () => call('set_track', { trackId: t.id, muted: !t.muted }), 'eye'));
     else head.append(
       btn('mute', 'M', t.muted, 'Bisukan', () => call('set_track', { trackId: t.id, muted: !t.muted })),
-      btn('solo', 'S', t.solo, 'Dengar track ini saja', () => call('set_track', { trackId: t.id, solo: !t.solo })));
+      btn('solo', 'S', t.solo, 'Dengar track ini saja', () => call('set_track', { trackId: t.id, solo: !t.solo })),
+      ...(ws === 'mix' ? [] : [btn('fx', 'fx', false, 'Buka efek di Mix', () => { mixTrack = t.id; setWorkspace('mix'); }, 'fx')]));
     head.append(btn('lock', lockIcon(t.locked), t.locked, 'Kunci', () => call('set_track', { trackId: t.id, locked: !t.locked })));
     place(head, r.y, r.h);
   }

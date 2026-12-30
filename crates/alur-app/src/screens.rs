@@ -101,6 +101,23 @@ pub fn source_response(st: &AppState, id: Id, ms: i64) -> tauri::http::Response<
 
 // ---------- colour ----------
 
+/// /lut/<asset>/<frame>/<index>: a thumbnail seen through one of the
+/// project's LUTs, in the order of `luts` in the state.
+pub fn lut_response(st: &AppState, id: Id, frame: i64, index: Option<usize>) -> tauri::http::Response<Vec<u8>> {
+    let name = index.and_then(|i| st.luts.lock().unwrap().get(i).map(|l| l.0.clone()));
+    let (Some(name), Ok(project)) = (name, project_path(st)) else {
+        return raw(404, vec![], "no lut");
+    };
+    let mut r = thumb_response(st, id, frame);
+    if r.status() == 200 {
+        match Cube::load(&lut_dir(&project).join(name)) {
+            Ok(c) => c.apply_rgba(r.body_mut(), 160, 0),
+            Err(e) => return raw(500, vec![], &format!("{e:#}")),
+        }
+    }
+    r
+}
+
 pub fn lut_dir(project: &Path) -> PathBuf {
     project.parent().unwrap_or(Path::new(".")).join("luts")
 }

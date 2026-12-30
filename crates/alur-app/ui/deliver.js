@@ -41,7 +41,8 @@ function renderVersionsList() {
     b.setAttribute('aria-pressed', String(v.id === currentVersion));
     b.className = 'ver-open';
     b.addEventListener('click', () => { currentVersion = v.id; renderDeliver(); });
-    const li = el('li', { className: 'ver' + (v.id === currentVersion ? ' current' : '') }, box, b);
+    const shape = v.kind === 'video' ? el('i', { className: `s${v.ratio[0]}` }) : icon(v.kind === 'srt' ? 'text' : 'audio');
+    const li = el('li', { className: 'ver' + (v.id === currentVersion ? ' current' : '') }, box, el('span', { className: 'ver-shape' }, shape), b);
     li.dataset.id = v.id;
     ul.append(li);
   }
@@ -171,7 +172,7 @@ function renderChecks() {
   ul.textContent = '';
   if (!checks) { ul.append(el('li', { className: 'muted' }, 'Memeriksa timeline')); return; }
   for (const c of checks) {
-    const li = el('li', { className: 'chk' }, el('b', { className: c.level === 'hold' ? 'error' : c.level === 'ok' ? 'muted' : '' }, LEVEL[c.level]),
+    const li = el('li', { className: 'chk' }, el('b', { className: c.level === 'hold' ? 'error' : `lv-${c.level}` }, icon(c.level === 'ok' ? 'ok' : 'warn'), LEVEL[c.level]),
       el('span', { className: c.level === 'ok' ? 'muted' : '' }, c.text + (c.at !== null && c.level !== 'ok' ? `, ${tc(c.at)}` : '')));
     if (c.go) {
       const b = el('button', { type: 'button', className: 'link' }, FIX[c.go]);
@@ -207,7 +208,8 @@ function renderQueue() {
   ul.textContent = '';
   $('q-empty').hidden = q.length > 0;
   $('q-clear').hidden = !q.some((j) => !['queued', 'running'].includes(j.state));
-  for (const j of q) {
+  if (q.length) ul.append(el('li', { className: 'q-item q-cols muted' }, ...['#', 'Nama', 'Format', 'Kemajuan', ''].map((n) => el('span', {}, n))));
+  q.forEach((j, i) => {
     let mid, act = null;
     const button = (text, fn) => { act = el('button', { type: 'button', className: 'link' }, text); act.dataset.id = j.id; act.addEventListener('click', fn); };
     if (j.state === 'running') {
@@ -223,8 +225,8 @@ function renderQueue() {
       mid = el('span', { className: 'muted' }, `Selesai dalam ${j.took_s < 90 ? `${Math.max(1, Math.round(j.took_s))} detik` : `${Math.round(j.took_s / 60)} menit`}${l}`);
       button('Buka folder', () => call('show_folder', { id: j.id }));
     }
-    ul.append(el('li', { className: 'q-item' }, el('span', { title: j.path || '' }, `${j.name}, ${j.label}`), mid, act || el('span')));
-  }
+    ul.append(el('li', { className: 'q-item' }, el('span', { className: 'muted tnum' }, String(i + 1)), el('span', { title: j.path || '' }, j.name), el('span', { className: 'muted' }, j.label), mid, act || el('span')));
+  });
   if (focus) for (const b of ul.querySelectorAll('button')) if (b.dataset.id === focus) b.focus();
 }
 $('q-clear').addEventListener('click', () => call('clear_exports'));

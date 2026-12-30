@@ -30,16 +30,16 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Window background, matches `--bg` in CSS (seen wherever the page is
+/// Window background, matches `--gap` in CSS (seen wherever the page is
 /// transparent outside the viewer panel).
 const BG: wgpu::Color = wgpu::Color {
-    r: 0x1b as f64 / 255.0,
-    g: 0x1c as f64 / 255.0,
-    b: 0x1e as f64 / 255.0,
+    r: 0x14 as f64 / 255.0,
+    g: 0x15 as f64 / 255.0,
+    b: 0x1b as f64 / 255.0,
     a: 1.0,
 };
 /// Viewer panel surround around the letterboxed picture; matches `.screen`.
-const PANEL_RGBA: [u8; 4] = [0x10, 0x11, 0x12, 0xff];
+const PANEL_RGBA: [u8; 4] = [0x0c, 0x0d, 0x11, 0xff];
 
 struct FrameTex {
     tex: wgpu::Texture,
