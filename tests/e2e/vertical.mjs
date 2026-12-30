@@ -87,7 +87,7 @@ const bring = async (file, at) => {
   const n = (await state()).assets.length;
   await next([file]); await click('#import-btn');
   await until(async () => (await state()).assets.length > n, 20000, 'import');
-  await until(async () => (await state()).assets.every((a) => a.proxy.state === 'ready' || a.proxy === 'ready'), 60000, 'proxy').catch(() => {});
+  await until(async () => (await state()).assets.every((a) => a.proxy.state === 'completed'), 60000, 'proxy');
   await seekTo(at);
   await b.execute((name) => { selectedAsset = S.assets.find((a) => a.name.startsWith(name)).id; renderBin(); }, path.parse(file).name);
   await click('#insert-btn'); await sleep(500);
@@ -140,6 +140,15 @@ try {
   record('Phone footage stands upright and fills the frame', near(c[0], YELLOW) && near(c[1], TEAL), JSON.stringify(c));
   await b.execute(() => select(S.tracks.find((t) => t.kind === 'video' && t.clips.length > 1).clips[1].id)); await sleep(300);
   record('A clip already in the shape needs no framing controls', !(await shown('#frame-block')));
+
+  // ---------- picking media while a proxy is being made ----------
+  await click('.bin-item[title="HP"]');
+  const row = await b.$('.bin-item[title="Kamera"]'), spot = b.action('pointer');
+  await spot.move({ origin: row }).down().perform(true);
+  const told = await b.execute(() => { const s = structuredClone(S); s.assets.forEach((a) => { a.proxy = { state: 'running', progress: 0.42 }; }); apply(s); return document.querySelector('.bin-item[title="Kamera"] .bin-status').textContent; });
+  await b.action('pointer').move({ origin: await b.$('.bin-item[title="Kamera"]') }).up().perform(); await sleep(300);
+  record('A click on media counts while proxies report progress', told === 'Proxy 42%' && await b.execute(() => assetById(selectedAsset).name === 'Kamera'), told);
+  await b.execute(async () => { apply(await invoke('get_state')); });
 
   // ---------- text and safe areas ----------
   await next(subs); await click('#subs-btn'); await sleep(600);

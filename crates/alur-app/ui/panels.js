@@ -41,10 +41,15 @@ function renderBin() {
   if (binWant.startsWith('bin:') && !folders.includes(binWant.slice(4))) binWant = 'all';
   const keepIn = (a, want) => (want === 'fav' ? a.favorite : want === 'video' ? a.has_video : want === 'audio' ? !a.has_video : want.startsWith('bin:') ? a.bin === want.slice(4) : true);
   const list = S.assets.filter((a) => a.name.toLowerCase().includes(q) && keepIn(a, binWant));
+  // Proxy progress brings a new state several times a second. A button that is
+  // replaced between press and release loses its click, so what is still right
+  // stays in the page.
+  const parts = [['all', 'Semua'], ['fav', 'Favorit'], ['video', 'Video'], ['audio', 'Audio'], ...folders.map((f) => ['bin:' + f, f])].map(([v, t]) => [v, t, S.assets.filter((a) => keepIn(a, v)).length]);
   const box = $('bin-folders'), held = box.contains(document.activeElement) ? document.activeElement.dataset.bin : null;
-  box.textContent = '';
-  for (const [v, t] of [['all', 'Semua'], ['fav', 'Favorit'], ['video', 'Video'], ['audio', 'Audio'], ...folders.map((f) => ['bin:' + f, f])]) {
-    const b = el('button', { type: 'button', title: t }, icon(v.startsWith('bin:') ? 'folder' : v), el('span', {}, t), el('span', { className: 'n' }, String(S.assets.filter((a) => keepIn(a, v)).length)));
+  const same = box.dataset.shown === JSON.stringify([parts, binWant]);
+  if (!same) { box.textContent = ''; box.dataset.shown = JSON.stringify([parts, binWant]); }
+  for (const [v, t, n] of same ? [] : parts) {
+    const b = el('button', { type: 'button', title: t }, icon(v.startsWith('bin:') ? 'folder' : v), el('span', {}, t), el('span', { className: 'n' }, String(n)));
     b.dataset.bin = v;
     b.setAttribute('aria-pressed', String(v === binWant));
     b.addEventListener('click', () => { binWant = v; renderBin(); });
@@ -53,29 +58,45 @@ function renderBin() {
   }
   const ul = $('bin-list');
   const focus = ul.contains(document.activeElement) ? document.activeElement.dataset.id : null;
-  ul.textContent = '';
+  const old = new Map([...ul.querySelectorAll('.bin-item')].map((b) => [b.dataset.id, b]));
   $('bin-empty').hidden = S.assets.length > 0;
   $('bin-nomatch').hidden = !(S.assets.length && !list.length);
   $('bin-nomatch').textContent = q ? `Tidak ada media bernama "${$('bin-search').value.trim()}"${binWant === 'all' ? '' : ' di pilihan ini'}.` : binWant === 'fav' ? 'Belum ada favorit. Pilih media, lalu tekan Favorit.' : 'Tidak ada media di pilihan ini.';
   if (selectedAsset && !assetById(selectedAsset)) selectedAsset = null;
-  for (const a of list) {
-    const st = assetStatus(a);
-    const pic = el('canvas', { className: 'bin-thumb' + (a.offline ? ' missing' : ''), width: 160, height: 90 });
-    pic.dataset.asset = a.id;
-    pic.setAttribute('aria-hidden', 'true');
-    const b = el('button', { type: 'button', className: 'bin-item', title: a.name },
-      pic, el('span', { className: 'bin-name' }, a.name),
-      el('span', { className: 'bin-time tnum' }, shortTime(a.duration_frames)),
-      el('span', { className: 'bin-status ' + (st.bad ? 'error' : 'muted') }, st.short));
-    b.dataset.id = a.id;
+  const rows = list.map((a) => {
+    let b = old.get(a.id);
+    // a file that went missing or came back gets a new picture
+    if (!b || b.dataset.offline !== String(!!a.offline)) b = binRow(a);
+    const st = assetStatus(a), put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
+    b.title = a.name;
+    put(b.querySelector('.bin-name'), a.name);
+    put(b.querySelector('.bin-time'), shortTime(a.duration_frames));
+    const status = b.querySelector('.bin-status');
+    put(status, st.short);
+    status.className = 'bin-status ' + (st.bad ? 'error' : 'muted');
     b.setAttribute('aria-pressed', String(a.id === selectedAsset));
-    b.addEventListener('click', () => { selectedAsset = a.id; renderBin(); renderInspector(); showPicked(); });
-    b.addEventListener('dblclick', () => place(false));
-    ul.append(el('li', {}, b));
-    if (focus === a.id) b.focus();
+    return b;
+  });
+  const now = [...ul.querySelectorAll('.bin-item')];
+  if (now.length !== rows.length || rows.some((b, i) => b !== now[i])) {
+    ul.replaceChildren(...rows.map((b) => el('li', {}, b)));
+    const b = focus && rows.find((x) => x.dataset.id === focus);
+    if (b) b.focus();
   }
   renderBinThumbs();
   renderBinDetail();
+}
+function binRow(a) {
+  const pic = el('canvas', { className: 'bin-thumb' + (a.offline ? ' missing' : ''), width: 160, height: 90 });
+  pic.dataset.asset = a.id;
+  pic.setAttribute('aria-hidden', 'true');
+  const b = el('button', { type: 'button', className: 'bin-item' },
+    pic, el('span', { className: 'bin-name' }), el('span', { className: 'bin-time tnum' }), el('span', { className: 'bin-status' }));
+  b.dataset.id = a.id;
+  b.dataset.offline = String(!!a.offline);
+  b.addEventListener('click', () => { selectedAsset = a.id; renderBin(); renderInspector(); showPicked(); });
+  b.addEventListener('dblclick', () => place(false));
+  return b;
 }
 // the details below take room, which must not hide what was just picked
 function showPicked() { const b = $('bin-list').querySelector('[aria-pressed="true"]'); if (b) b.scrollIntoView({ block: 'nearest' }); }

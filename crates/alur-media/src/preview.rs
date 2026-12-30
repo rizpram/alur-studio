@@ -4,7 +4,7 @@
 
 use crate::decode::{VideoFrame, VideoReader};
 use crate::lut::Grader;
-use crate::titles::Titles;
+use crate::titles::{self, Titles};
 use alur_core::look::{Blend, ChromaKey, Fit, Framing, MaskShape, Place};
 use alur_core::model::Id;
 use alur_core::render::RenderPlan;
@@ -495,7 +495,8 @@ impl Preview {
         if self.text {
             let fps = plan.frame_rate.to_f64();
             for cue in plan.texts.iter().filter(|c| k >= c.start_frame && k < c.end_frame) {
-                self.titles.draw(&mut out.rgba, self.width, self.height, cue, k, fps);
+                let lift = titles::lift(cue, &plan.texts, self.width, self.height);
+                self.titles.draw(&mut out.rgba, (self.width, self.height), cue, lift, k, fps);
             }
         }
         Ok(out)
